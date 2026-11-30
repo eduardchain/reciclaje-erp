@@ -1,5 +1,7 @@
-# Plan: el cruce entre terceros acepta las entidades de retención como ORIGEN y deja el registro de la retención (v1.2)
+# Plan: el cruce entre terceros acepta las entidades de retención como ORIGEN y deja el registro de la retención (v1.3)
 
+> **v1.3** responde al GO condicionado de QA 1 sobre la v1.2 (`veredicto_plan_v1.2.md`, sha 7ad303bf). C1: la tarifa «sobre el IVA» se rechaza como en compras (D8b, D4b, T20b, P14, PF12). O1–O5 incorporadas (D6, D9, D4b, D8).
+>
 > **v1.2.** Daniel decidió la O1 de QA 1 contra la recomendada: «Registrar la retención» (Coordinador, 30-nov; QA 1 verificó la cita en la transcripción del Coordinador, 22:22:21Z). Cuando el origen es una entidad de retención, el cruce deja además un registro estructurado de la retención practicada.
 > - Decisiones nuevas: D5 a D9.
 > - Partes que cambian: §3 (lectores de `purchase_retentions`), T13–T22, P7–P13, PF8–PF11, §6 (migración, parity y golden re-medido), §7 y el runbook del downgrade (§8).
@@ -116,12 +118,13 @@ Tabla (migración aditiva pura, nueva sobre `a9c1e3f5b7d2`; id elegido y verific
 - `entity_id` → `third_parties.id` RESTRICT, NOT NULL (el origen).
 - `supplier_id` → `third_parties.id` RESTRICT, NOT NULL (el destino), con índice (para Q-08).
 - `retention_config_id` → `retention_configs.id` RESTRICT, NOT NULL.
-- `retention_type` String(16), `municipality` String(60) nullable y `concept` String(60) nullable (el largo de `retention_configs.concept`): snapshot de la tarifa al crear, porque la tarifa se edita in-place (#79).
+- `retention_type` String(20) (el largo de `retention_configs`, O1), `municipality` String(60) nullable y `concept` String(60) nullable (el largo de `retention_configs.concept`): snapshot de la tarifa al crear, porque la tarifa se edita in-place (#79).
 - `rate` Numeric(7,4), `base` Numeric(15,2) y `amount` Numeric(15,2), los tres NOT NULL.
 - `reference` String(100) NOT NULL.
 - `reverted_at` timestamptz nullable.
 - CHECKs: `amount > 0`, `base > 0`, `rate > 0 AND rate <= 100`.
 - Las FKs van sin nombre, como las nombra PG, para paridad con `create_all` (lección #111).
+- **Sin `relationship` serializada** desde `MoneyMovement` ni desde `ThirdParty` (O3): el modelo nuevo puede tener sus relaciones hacia afuera, pero ningún response existente gana un campo.
 
 **D7 — el payload y la coherencia.** `ThirdPartyTransferCreate` (`extra="forbid"`) gana `retention: Optional[TpTransferRetentionIn]`, un objeto también `extra="forbid"` con `retention_config_id`, `base` (> 0) y `rate` (> 0, ≤ 100, el `le=100` de #135).
 - **El monto NO viaja en el objeto:** el registro toma `data.amount`, el monto del cruce. Así «monto del registro == monto del cruce» es imposible de romper, en vez de ser algo que se valida. El precálculo % × base vive en la pantalla y llena el monto del cruce, que sigue editable: el monto es la verdad (#79 F1, #135).
@@ -139,6 +142,20 @@ Tabla (migración aditiva pura, nueva sobre `a9c1e3f5b7d2`; id elegido y verific
   - crear o activar una tarifa es autoservicio en Tesorería → Retenciones (#79).
 - **Sobre O2:** la entidad sigue apareciendo en el Origen aunque su tarifa esté inactiva, porque sigue debiendo. Para registrar la retención hay que reactivar la tarifa, y la pantalla lo dice (D9).
 - En la colisión de C1, las dos entidades tienen la misma llave, así que la tarifa explica a las dos. Es coherente con «listada ⇒ aceptada».
+  - En la pantalla, la entidad escondida por la colisión no aparece en el Origen, porque no está listada. Si alguien llegara a ella, sus filas de tarifa no la nombran (`entity_id` es el de la otra) y el bloque mostraría «sin tarifa activa» (O5). Solo pasa en la colisión, que es previa.
+
+**D8b — una tarifa «sobre el IVA» no se registra en un cruce: calco de compras (C1 de QA 1, opción a; decidida por el Coordinador el 30-nov porque calca compras y no cambia lo que Johana puede hacer).**
+- **La retención sobre el IVA se registra por el flujo de VENTAS** (`document_taxes`, #112/#136/#139), no por el cruce.
+- El catálogo es compartido con las ventas (#112 D5). En SAC prod, la ReteIVA tiene dos tarifas que la explican por llave: la general (2 % sobre el subtotal) y «Ventas» (15 % sobre el IVA, #139).
+- Un cruce no lleva IVA, y la puerta de compras ya rechaza `base_kind='iva'` (`purchase.py:1764-1802`, #112 hueco (e)).
+- **Servidor:** D8 exige también `cfg.base_kind == 'subtotal'`. Si no, 422 con el texto de compras cambiando el documento: «La retención 'RETEIVA (Ventas)' se calcula sobre el IVA y un cruce entre terceros no lleva IVA. Use una tarifa sobre el subtotal, o cree una en Tesorería → Retenciones».
+  - No se toca `purchase.py`: el mensaje es una copia en el servicio del cruce, para no mover la puerta de compras en este ciclo.
+- **Pantalla:** el select de tarifa excluye `base_kind === 'iva'`. Si la entidad solo tiene tarifas sobre el IVA, el aviso ámbar dice «no tiene una tarifa activa sobre el subtotal».
+- **Por qué (a) y no guardar `base_kind`:**
+  - es la regla que el sistema ya aplica a toda retención del lado comprador;
+  - la base del registro queda siempre «subtotal», sin ambigüedad para Q-08;
+  - el caso real es una ReteFuente.
+  - Si Daniel quiere ReteIVA sobre el IVA en un cruce, se abre con `base_kind` en el snapshot, como la opción (b).
 
 **D9 — anular revierte el registro, y el registro se ve.**
 - **Anular:** `money_movement.annul`, en la misma transacción y desde cualquiera de las dos patas, estampa `reverted_at` en el registro cuyo `money_movement_id ∈ {movement.id, pair.id}` y que todavía no está revertido. No se borra (auditoría, patrón #75).
@@ -146,6 +163,7 @@ Tabla (migración aditiva pura, nueva sobre `a9c1e3f5b7d2`; id elegido y verific
   - Devuelve el registro de un cruce, buscándolo desde cualquiera de las dos patas, o `null`.
   - Es una ruta NUEVA, y no un campo en `MoneyMovementResponse`, porque ese response alimenta la captura `money_movements` del golden y un campo nuevo cambiaría las 3 orgs.
   - Va declarada antes de `/{movement_id}`.
+  - **Mismos guards que `get_movement`** (O2): `get_or_404` por org y `_require_movement_visible` (cuentas restringidas, #133). El cruce no tiene cuenta, así que pasa, pero la ruta no inventa su propio camino.
   - No entra a `SCOPED_ENDPOINTS` (Ingrid recibe 403).
 - **Pantalla:**
   - `MovementDetailPage`, en un cruce, muestra la tarjeta «Retención registrada» (tarifa, base, %, monto, referencia y «Revertida» si aplica).
@@ -154,10 +172,10 @@ Tabla (migración aditiva pura, nueva sobre `a9c1e3f5b7d2`; id elegido y verific
   - Llave `["money-movements","retention-record",id]`: la invalida `invalidateAfterTreasury`, que ya cubre el prefijo `money-movements` después de anular.
 
 **D4b — pantalla del registro (`MovementCreatePage`).** Si el Origen elegido es una opción de retención, aparece el bloque «Retención practicada»:
-- **Tarifa *:** select de las filas con `config_id` no nulo, `is_active` (aquí sí: es el de la tarifa) y `entity_id` == origen. Etiqueta: tipo · concepto · %.
+- **Tarifa *:** select de las filas con `config_id` no nulo, `is_active` (aquí sí: es el de la tarifa), `base_kind !== 'iva'` (D8b) y `entity_id` == origen. Etiqueta: tipo · concepto · %.
 - **% *:** precargado con `rate_pct` de la tarifa y editable.
 - **Base *:** `MoneyInput`.
-- **Monto:** el campo Monto del cruce se recalcula en vivo como base × % / 100 mientras el usuario no lo toque. Al tocarlo queda propio (#135), y «Sugerido» lo restaura.
+- **Monto:** el campo Monto del cruce se recalcula en vivo como base × % / 100, redondeado a centavos (`toCents`, #120; O4) antes de llegar al `MoneyInput`, mientras el usuario no lo toque. Al tocarlo queda propio (#135), y «Sugerido» lo restaura.
 - **Factura / referencia *:** el mismo campo `reference_number` del formulario, que pasa a obligatorio con esa etiqueta.
 - **Guardar** queda bloqueado hasta tener tarifa, base > 0, % en (0, 100] y referencia.
 - **Si el origen no tiene tarifa activa:** aviso ámbar «Esta entidad no tiene una tarifa activa en Tesorería → Retenciones» y Guardar bloqueado.
@@ -228,6 +246,7 @@ La fixture es una org con `kg_ledger_enabled`. La entidad `[Retenciones] ReteFue
 | T18 | Origen retención sin `reference_number` (o solo espacios) → 422 y cero filas |
 | T19 | Origen normal con `retention` → 422 y cero filas |
 | T20 | Tarifa inactiva, de otra org, o que no explica la entidad (ICA Bogotá para el origen ReteFuente) → 422 con el texto de D8 y cero filas |
+| T20b | Tarifa activa que explica la entidad pero con `base_kind='iva'` (ReteIVA «Ventas» 15 %, creada en la fixture con la API de tarifas) → 422 con el texto de D8b y cero filas. La general de la misma entidad (subtotal) → 201 (el PAR) |
 | T21 | `rate` 0, > 100 o `base` ≤ 0 → 422 (schema). `extra="forbid"` en el objeto: una clave mal escrita → 422 |
 | T22 | Cruce normal entre dos terceros (con y sin flag) → ninguna fila en `tp_transfer_retentions`, y el payload de hoy sigue dando 201 (el PAR) |
 
@@ -255,6 +274,8 @@ La fixture es una org con `kg_ledger_enabled`. La entidad `[Retenciones] ReteFue
 | P11 | La validación de tarifa no compara la llave con la entidad | T20 |
 | P12 | Se acepta un origen retención sin `retention` | T17 |
 | P13 | Emitir el registro como evento en el estado de cuenta, como en 2c | T14 (corrido ≠ vivo y dos eventos) |
+| P14 | D8 sin la condición `base_kind == 'subtotal'` | T20b |
+| PF12 | El select de tarifa ofrece la tarifa sobre el IVA | E1 (con ReteIVA general + «Ventas» en dev, el select de la ReteIVA ofrece solo la general) |
 | PF8 | La pantalla no recalcula el monto al cambiar base o % | E1 (monto = base × %) |
 | PF9 | El bloque no se oculta al cambiar a un origen normal, y el payload sigue llevando `retention` | E1 (el cruce normal da 201, no el 422 de T19) |
 | PF10 | La tarifa no se filtra por la entidad del origen | E1 (con dos entidades, el select solo ofrece las tarifas de la elegida) |
@@ -268,6 +289,7 @@ La fixture es una org con `kg_ledger_enabled`. La entidad `[Retenciones] ReteFue
 - **e2e** (Playwright por script, credenciales por entorno, contra :8011/:5181):
   - **E1, SAC a 1440 y 390:** el origen ofrece `[Retenciones] ReteFuente`, una vez y con su saldo; el destino no la ofrece. Se crea el cruce. La API devuelve los dos saldos nuevos, y Tesorería → Retenciones muestra el saldo nuevo. Para PF3, en dev se agrega una segunda tarifa ReteFuente con concepto. Con el tipo «Ajuste de tercero», el selector NO ofrece la entidad (C2).
   - **E2, Costa:** cero requests a `/retention-entities` y las mismas opciones de origen que en HEAD (conteo).
+  - **E1 suma (PF12):** en dev se crea la ReteIVA «Ventas» sobre el IVA junto a la general, y con origen ReteIVA el select ofrece solo la general.
   - **E1 suma:** el bloque «Retención practicada»; tarifa elegida, base y % → el monto se llena solo; la referencia es obligatoria. La API (`/retention-record`) devuelve el registro con esos valores.
   - **E3:** el detalle del cruce muestra la tarjeta «Retención registrada». Al anular desde el detalle, los saldos vuelven y la tarjeta dice «Revertida».
   - **E4, usuario con alcance de recolector** (C3): en dev no hay ninguno (medido: `user_collector_scopes` vacía en `reciclaje_coder_1`). Se crea uno en mi BD de dev por la pantalla o la API de Usuarios (#129). Se abre **`/treasury/new?type=tp_transfer`**: con el tipo en la URL `isTpTransfer` da true aunque `SCOPED_TYPES` lo esconda del combo; sin el parámetro el test sería vacuo (nota de QA 1). Se afirma que la red no trae `/retention-entities` ni `/retention-record`. Si no se puede crear, PF7 queda medido por lectura y se declara así.
