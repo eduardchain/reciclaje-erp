@@ -49,3 +49,15 @@ de cualquier corrida de pytest.
 | PF10 | La tarifa no se filtra por la entidad del origen | E1 (con origen ReteFuente, el select ofrece tarifas de otra entidad) |
 | PF11 | El detalle no pide ni pinta el registro | E3 (sin tarjeta «Retención registrada») |
 | PF12 | El select de tarifa ofrece la tarifa sobre el IVA | E1 (con ReteIVA general + «Ventas» s/IVA, el select ofrece las dos) |
+
+## Adenda 1 — pasada 1 de QA 1 (C1, C2, O1), commiteada antes de plantar estas filas
+
+Las filas de arriba no cambian. Los casos nuevos de T21 se nombran por su
+parámetro: T21[base 0.004], T21[rate 0.00001], T21[_amount 0.004].
+
+| P | Defecto plantado (dónde) | Debe tumbar |
+|---|---|---|
+| P15 | `TpTransferRetentionIn` sin `decimal_places` en base y rate | T21[base 0.004], T21[rate 0.00001] (llegan al CHECK de la tabla: IntegrityError, error en vez de 422) |
+| P16 | `_validate_tp_retention` sin el 422 del monto cuantizado ≤ 0 | T21[_amount 0.004] |
+| P17 | O1 sin recortar: las patas reciben `data.reference_number` crudo | T23 |
+| PF13 | El onChange del Monto marca `touched` en todo llamado (sin `isAmountEdit`) | E1 (foco y blur en Monto sin escribir, cambiar la base → el monto ya no sigue a base × %) y U15 |
