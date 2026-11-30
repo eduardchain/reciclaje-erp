@@ -500,13 +500,34 @@ class TestValidacionesDelRegistro:
         {"base": BASE, "rate": "100.01"},
         {"base": "0", "rate": "2.5"},
         {"base": BASE, "rate": "2.5", "monto": "22052"},
+        # C1 de QA 1 (clase de #95 (e)): lo que la columna redondea a 0 pasaba
+        # `gt=0` y reventaba en el CHECK de la tabla con un 500.
+        {"base": "0.004", "rate": "2.5"},
+        {"base": BASE, "rate": "0.00001"},
+        {"base": BASE, "rate": "2.5", "_amount": "0.004"},
     ])
     def test_t21_schema(self, client, org_headers, db_session, entity, supplier, cfg_rf, ret):
-        body = _payload(entity.id, supplier.id, cfg_rf)
+        ret = dict(ret)
+        amount = ret.pop("_amount", MONTO)
+        body = _payload(entity.id, supplier.id, cfg_rf, amount=amount)
         body["retention"] = {"retention_config_id": cfg_rf, **ret}
         n = _count(db_session, MoneyMovement)
-        assert _cruce(client, org_headers, body).status_code == 422
+        r = _cruce(client, org_headers, body)
+        assert r.status_code == 422, r.text
+        if amount != MONTO:
+            assert "redondeado a centavos debe ser mayor que 0" in r.json()["detail"]
         self._sin_escritura(db_session, n)
+
+    def test_t23_referencia_recortada_igual_en_el_mm_y_el_registro(self, client, org_headers, db_session, entity, supplier, cfg_rf):
+        """O1 de QA 1: con origen retención la referencia se recorta UNA vez, y
+        las dos patas y el registro guardan la misma."""
+        r = _cruce(client, org_headers, _payload(entity.id, supplier.id, cfg_rf, reference="  FAC 80450  "))
+        assert r.status_code == 201, r.text
+        db_session.expire_all()
+        mm_out = db_session.get(MoneyMovement, __import__("uuid").UUID(r.json()["id"]))
+        mm_in = db_session.get(MoneyMovement, mm_out.transfer_pair_id)
+        rec = db_session.execute(select(TpTransferRetention)).scalar_one()
+        assert (mm_out.reference_number, mm_in.reference_number, rec.reference) == ("FAC 80450",) * 3
 
     def test_t22_cruce_normal_sin_registro(self, client, org_headers, db_session, test_organization, supplier):
         a = create_third_party_with_category(db_session, test_organization.id, "Normal C", "customer")

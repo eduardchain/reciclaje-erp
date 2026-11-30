@@ -15,7 +15,7 @@ Cada metodo publico corresponde a un tipo de movimiento:
 - annul: Anular movimiento con reversion de saldos
 """
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional, List, Any
 from uuid import UUID
 
@@ -937,6 +937,11 @@ class CRUDMoneyMovement:
             db, data, source, source_is_retention, organization_id,
         )
 
+        # O1 de QA 1: con origen retencion la referencia es la factura y se
+        # recorta UNA vez, para que el MM y el registro digan lo mismo. Un cruce
+        # normal guarda lo de siempre.
+        reference = data.reference_number.strip() if retention_cfg is not None else data.reference_number
+
         # Crear movimiento de salida (source — se le abona)
         movement_out = self._create_movement(
             db=db,
@@ -947,7 +952,7 @@ class CRUDMoneyMovement:
             date=data.date,
             description=data.description,
             third_party_id=data.source_third_party_id,
-            reference_number=data.reference_number,
+            reference_number=reference,
             notes=data.notes,
             user_id=user_id,
         )
@@ -962,7 +967,7 @@ class CRUDMoneyMovement:
             date=data.date,
             description=data.destination_description or data.description,
             third_party_id=data.destination_third_party_id,
-            reference_number=data.reference_number,
+            reference_number=reference,
             notes=data.notes,
             user_id=user_id,
         )
@@ -992,7 +997,7 @@ class CRUDMoneyMovement:
                 rate=data.retention.rate,
                 base=data.retention.base,
                 amount=data.amount,
-                reference=data.reference_number.strip(),
+                reference=reference,
             ))
 
         db.commit()
@@ -1026,6 +1031,15 @@ class CRUDMoneyMovement:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Indique la factura o referencia de la retención practicada.",
+            )
+        # C1 de QA 1: el monto del cruce es el de la retención y la columna lo
+        # guarda a centavos; si redondeado da 0, el CHECK de la tabla lo
+        # rechazaria con un 500. Va aca y no en ThirdPartyTransferCreate, que es
+        # compartido con los cruces normales.
+        if data.amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="El monto de la retención redondeado a centavos debe ser mayor que 0.",
             )
 
         cfg = db.get(RetentionConfig, data.retention.retention_config_id)

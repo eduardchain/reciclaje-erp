@@ -259,8 +259,12 @@ class TpTransferRetentionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     retention_config_id: UUID = Field(..., description="Tarifa de Tesoreria → Retenciones (D8)")
-    base: Decimal = Field(..., gt=0, description="Base sobre la que se practico la retencion")
-    rate: Decimal = Field(..., gt=0, le=100, description="% digitado (puede diferir del de la tarifa)")
+    # C1 de QA 1 (clase de #95 (e)): `gt=0` valida ANTES de que la columna
+    # redondee — 0,004 pasaba y la columna (15,2) lo dejaba en 0,00 contra el
+    # CHECK de la tabla, o sea un 500. Con la escala de la columna en el schema,
+    # lo que no cabe da 422.
+    base: Decimal = Field(..., gt=0, decimal_places=2, description="Base sobre la que se practico la retencion (centavos)")
+    rate: Decimal = Field(..., gt=0, le=100, decimal_places=4, description="% digitado (puede diferir del de la tarifa; 4 decimales)")
 
 
 class TpTransferRetentionResponse(BaseModel):

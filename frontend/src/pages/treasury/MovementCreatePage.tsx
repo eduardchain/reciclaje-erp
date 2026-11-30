@@ -13,13 +13,11 @@ import { BusinessUnitAllocationSelector } from "@/components/shared/BusinessUnit
 import { useCreateMovement, useUploadEvidence, useCreateTpTransfer, useCreateTpAdjustment } from "@/hooks/useMoneyMovements";
 import { usePayableSuppliers, useCustomers, useInvestors, useMoneyAccounts, useExpenseCategoriesFlat, useThirdParties, useProvisions, useLiabilities, useGenericThirdParties, useRetentionRows } from "@/hooks/useMasterData";
 import { useOrgSettings } from "@/hooks/useOrgSettings";
+import { effectiveRetentionAmount, isAmountEdit, suggestedRetentionAmount } from "@/utils/tpTransferRetention";
 import { usePermissions } from "@/hooks/usePermissions";
 import { formatCurrency, toLocalDateInput } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
 import type { ThirdPartyTransferCreate } from "@/types/money-movement";
-
-/** Redondea a centavos antes de llevar un precalculo a un MoneyInput (#120, O4). */
-const toCents = (v: number): number => Math.round(v * 100) / 100;
 
 type MovementType = "payment_to_supplier" | "collection_from_client" | "expense" | "service_income" | "transfer" | "capital_injection" | "capital_return" | "commission_payment" | "provision_deposit" | "provision_expense" | "advance_payment" | "advance_collection" | "asset_payment" | "expense_accrual" | "liability_payment" | "payment_to_generic" | "collection_from_generic" | "tp_transfer" | "tp_adjustment";
 
@@ -316,7 +314,8 @@ export default function MovementCreatePage() {
       const tpPayload: ThirdPartyTransferCreate = {
         source_third_party_id: thirdPartyId,
         destination_third_party_id: destThirdPartyId,
-        amount,
+        // = amount fuera de un origen retención (byte a byte el de hoy)
+        amount: effAmount,
         date,
         description,
         destination_description: destDesc || undefined,
@@ -357,14 +356,22 @@ export default function MovementCreatePage() {
     : [];
   const retRateNum = Number(retRate);
   const retRateOk = retRate.trim() !== "" && retRateNum > 0 && retRateNum <= 100;
-  const retSuggested = retRateOk && retBase > 0 ? toCents((retBase * retRateNum) / 100) : null;
-  const followSuggestion = (base: number, rate: string) => {
-    const r = Number(rate);
-    if (!amountTouched && rate.trim() !== "" && r > 0 && r <= 100 && base > 0) {
-      setAmount(toCents((base * r) / 100));
+  const retSuggested = retRateOk ? suggestedRetentionAmount(retBase, retRateNum) : null;
+  // El monto que se muestra y se envía: con origen retención sale del predicado
+  // único (sigue a base × % hasta que se edite); fuera de él es `amount`.
+  const effAmount = originIsRetention ? effectiveRetentionAmount(amount, amountTouched, retSuggested) : amount;
+  const handleAmountChange = (v: number) => {
+    if (originIsRetention) {
+      // C2 de QA 1 (#124): MoneyInput llama onChange en CADA blur; entrar y
+      // salir sin cambiar la cifra no es editar y no corta el seguimiento.
+      if (!isAmountEdit(v, effAmount)) return;
+      setAmountTouched(true);
     }
+    setAmount(v);
   };
   const handleOriginChange = (v: string) => {
+    // El monto visible se conserva al cambiar de origen.
+    setAmount(effAmount);
     setThirdPartyId(v);
     // Cambiar el origen vacia el bloque de la retencion (PF9): un cruce normal
     // no lleva `retention` y el backend lo rechazaria con 422.
@@ -378,7 +385,6 @@ export default function MovementCreatePage() {
     const row = retTariffs.find((r) => r.config_id === v);
     const rate = row?.rate_pct != null ? String(row.rate_pct) : "";
     setRetRate(rate);
-    followSuggestion(retBase, rate);
   };
   const originName = (id: string) =>
     thirdParties.find((t) => t.id === id)?.name ?? retentionEntities.find((e) => e.id === id)?.name;
@@ -480,9 +486,9 @@ export default function MovementCreatePage() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Monto *</Label>
-              <MoneyInput value={amount} onChange={(v) => { setAmount(v); if (originIsRetention) setAmountTouched(true); }} placeholder="0" />
-              {originIsRetention && amountTouched && retSuggested !== null && retSuggested !== amount && (
-                <button type="button" className="text-xs text-indigo-600 hover:underline mt-1" onClick={() => { setAmount(retSuggested); setAmountTouched(false); }}>
+              <MoneyInput value={effAmount} onChange={handleAmountChange} placeholder="0" />
+              {originIsRetention && amountTouched && retSuggested !== null && isAmountEdit(amount, retSuggested) && (
+                <button type="button" className="text-xs text-indigo-600 hover:underline mt-1" onClick={() => setAmountTouched(false)}>
                   Sugerido: {formatCurrency(retSuggested)}
                 </button>
               )}
@@ -544,13 +550,13 @@ export default function MovementCreatePage() {
                             inputMode="decimal"
                             step="0.01"
                             value={retRate}
-                            onChange={(e) => { setRetRate(e.target.value); followSuggestion(retBase, e.target.value); }}
+                            onChange={(e) => setRetRate(e.target.value)}
                             data-testid="retencion-rate"
                           />
                         </div>
                         <div>
                           <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Base *</Label>
-                          <MoneyInput value={retBase} onChange={(v) => { setRetBase(v); followSuggestion(v, retRate); }} placeholder="0" />
+                          <MoneyInput value={retBase} onChange={setRetBase} liveChange placeholder="0" />
                         </div>
                       </div>
                     )}
@@ -769,7 +775,7 @@ export default function MovementCreatePage() {
           <Button variant="outline" onClick={() => navigate(-1)} className="w-full sm:w-auto">Cancelar</Button>
           <Button
             onClick={handleSubmit}
-            disabled={create.isPending || createTpTransfer.isPending || createTpAdjustment.isPending || amount <= 0 || !!isProvisionExpenseBlocked || (isTpTransfer && (!thirdPartyId || !destThirdPartyId || !description)) || (originIsRetention && (!retConfigId || retBase <= 0 || !retRateOk || !referenceNumber.trim())) || (isTpAdjustment && (!thirdPartyId || !description))}
+            disabled={create.isPending || createTpTransfer.isPending || createTpAdjustment.isPending || effAmount <= 0 || !!isProvisionExpenseBlocked || (isTpTransfer && (!thirdPartyId || !destThirdPartyId || !description)) || (originIsRetention && (!retConfigId || retBase <= 0 || !retRateOk || !referenceNumber.trim())) || (isTpAdjustment && (!thirdPartyId || !description))}
             className="bg-emerald-600 hover:bg-emerald-700 w-full sm:w-auto"
           >
             {(create.isPending || createTpTransfer.isPending || createTpAdjustment.isPending) ? "Creando..." : "Crear Movimiento"}
