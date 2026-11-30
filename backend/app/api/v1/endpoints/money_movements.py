@@ -51,6 +51,7 @@ from app.schemas.money_movement import (
     UpdateClassificationRequest,
     MoneyMovementResponse,
     MoneyMovementSummary,
+    TpTransferRetentionResponse,
 )
 from app.models.money_movement import MoneyMovement
 from app.models.money_account import MoneyAccount
@@ -1824,6 +1825,56 @@ def upload_evidence(
     db.commit()
     db.refresh(mov)
     return _to_response(mov, db)
+
+
+@router.get("/{movement_id}/retention-record", response_model=Optional[TpTransferRetentionResponse])
+def get_retention_record(
+    movement_id: UUID,
+    org_context: dict = Depends(require_permission("treasury.view_movements")),
+    db: Session = Depends(get_db),
+):
+    """Registro de la retencion practicada de un cruce entre terceros
+    (plan-tp-transfer-retenciones D9). Se busca desde cualquiera de las dos
+    patas; `null` si el cruce no registro retencion (o no es un cruce). Mismos
+    guards que el detalle del movimiento (org + cuentas restringidas, O2)."""
+    from sqlalchemy import select as sa_select
+
+    from app.models.tp_transfer_retention import TpTransferRetention
+    from app.models.third_party import ThirdParty
+
+    movement = money_movement.get_or_404(db, movement_id, org_context["organization_id"])
+    _require_movement_visible(db, org_context, movement)
+    if movement.movement_type not in ("tp_transfer_out", "tp_transfer_in"):
+        return None
+    leg_ids = [movement.id] + ([movement.transfer_pair_id] if movement.transfer_pair_id else [])
+    rec = db.execute(
+        sa_select(TpTransferRetention).where(
+            TpTransferRetention.organization_id == org_context["organization_id"],
+            TpTransferRetention.money_movement_id.in_(leg_ids),
+        )
+    ).scalars().first()
+    if rec is None:
+        return None
+    entity = db.get(ThirdParty, rec.entity_id)
+    supplier = db.get(ThirdParty, rec.supplier_id)
+    return TpTransferRetentionResponse(
+        id=rec.id,
+        money_movement_id=rec.money_movement_id,
+        entity_id=rec.entity_id,
+        entity_name=entity.name if entity else None,
+        supplier_id=rec.supplier_id,
+        supplier_name=supplier.name if supplier else None,
+        retention_config_id=rec.retention_config_id,
+        retention_type=rec.retention_type,
+        municipality=rec.municipality,
+        concept=rec.concept,
+        rate=float(rec.rate),
+        base=float(rec.base),
+        amount=float(rec.amount),
+        reference=rec.reference,
+        reverted_at=rec.reverted_at,
+        created_at=rec.created_at,
+    )
 
 
 @router.get("/{movement_id}/evidence")

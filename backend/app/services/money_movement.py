@@ -902,8 +902,16 @@ class CRUDMoneyMovement:
                 detail="Los terceros origen y destino deben ser diferentes",
             )
 
+        from app.services.retention_entities import is_retention_entity
+
+        # plan-tp-transfer-retenciones D1/D2: de las entidades de sistema, SOLO
+        # las de retencion "[Retenciones] X" se abren, y SOLO como ORIGEN (su
+        # saldo baja: la retencion queda debida). Como destino su saldo subiria,
+        # y por encima de 0 el balance la mandaria a Gastos Prepagados. [Prepago],
+        # [Impuestos] y cualquier otra siguen con el 400 de siempre.
         source = self._validate_third_party(db, data.source_third_party_id, organization_id)
-        if source.is_system_entity:
+        source_is_retention = is_retention_entity(source)
+        if source.is_system_entity and not source_is_retention:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"El tercero '{source.name}' es una entidad del sistema y no puede participar en transferencias",
@@ -911,10 +919,23 @@ class CRUDMoneyMovement:
 
         destination = self._validate_third_party(db, data.destination_third_party_id, organization_id)
         if destination.is_system_entity:
+            if is_retention_entity(destination):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"La entidad '{destination.name}' solo puede ir como origen de un cruce: "
+                        "su saldo baja y la retención queda debida. Para pagarla use Pago de pasivo."
+                    ),
+                )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"El tercero '{destination.name}' es una entidad del sistema y no puede participar en transferencias",
             )
+
+        # D7/D8: el registro de la retencion se valida ENTERO antes de escribir.
+        retention_cfg = self._validate_tp_retention(
+            db, data, source, source_is_retention, organization_id,
+        )
 
         # Crear movimiento de salida (source — se le abona)
         movement_out = self._create_movement(
@@ -954,9 +975,89 @@ class CRUDMoneyMovement:
         source.current_balance -= data.amount
         destination.current_balance += data.amount
 
+        # D5: el registro de la retencion practicada. NO mueve saldos — los
+        # mueven, una vez, las dos patas de arriba. El monto es el del cruce
+        # (D7): no hay otro de donde salir.
+        if retention_cfg is not None:
+            from app.models.tp_transfer_retention import TpTransferRetention
+            db.add(TpTransferRetention(
+                organization_id=organization_id,
+                money_movement_id=movement_out.id,
+                entity_id=source.id,
+                supplier_id=destination.id,
+                retention_config_id=retention_cfg.id,
+                retention_type=retention_cfg.retention_type,
+                municipality=retention_cfg.municipality,
+                concept=retention_cfg.concept,
+                rate=data.retention.rate,
+                base=data.retention.base,
+                amount=data.amount,
+                reference=data.reference_number.strip(),
+            ))
+
         db.commit()
         db.refresh(movement_out)
         return movement_out
+
+    def _validate_tp_retention(self, db: Session, data, source, source_is_retention: bool, organization_id: UUID):
+        """D7/D8/D8b — valida el bloque `retention` del cruce y devuelve la
+        tarifa (o None si el cruce no registra retencion). Todo 422 sale ANTES
+        de escribir nada."""
+        from app.models.retention_config import RetentionConfig
+        from app.services.retention_entities import config_explains_entity
+
+        if not source_is_retention:
+            if data.retention is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="El cruce solo registra una retención cuando el origen es una entidad de retención.",
+                )
+            return None
+
+        if data.retention is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"El origen '{source.name}' es una entidad de retención: indique la tarifa, "
+                    "la base y el % de la retención practicada."
+                ),
+            )
+        if not (data.reference_number or "").strip():
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Indique la factura o referencia de la retención practicada.",
+            )
+
+        cfg = db.get(RetentionConfig, data.retention.retention_config_id)
+        if (
+            cfg is None
+            or cfg.organization_id != organization_id
+            or not cfg.is_active
+            or not config_explains_entity(cfg, source)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"La entidad '{source.name}' no tiene una tarifa activa en Tesorería → "
+                    "Retenciones que la explique; créela o actívela allí."
+                ),
+            )
+        # D8b — calco de compras (purchase.py, CC-013 C2): un cruce no lleva IVA.
+        if cfg.base_kind != "subtotal":
+            etiqueta = cfg.retention_type.upper()
+            if cfg.municipality:
+                etiqueta += f" {cfg.municipality}"
+            if cfg.concept:
+                etiqueta += f" ({cfg.concept})"
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"La retención '{etiqueta}' se calcula sobre el IVA y un cruce entre terceros "
+                    "no lleva IVA. Use una tarifa sobre el subtotal, o cree una en "
+                    "Tesorería → Retenciones."
+                ),
+            )
+        return cfg
 
     def adjust_tp_credit(
         self,
@@ -1131,6 +1232,20 @@ class CRUDMoneyMovement:
                 pair.annulled_reason = reason
                 pair.annulled_at = now
                 pair.annulled_by = user_id
+
+        # plan-tp-transfer-retenciones D9: el registro de la retencion del cruce
+        # queda revertido en la MISMA transaccion, se anule desde la pata que se
+        # anule (el registro apunta a la pata out). No se borra.
+        if movement.movement_type in ("tp_transfer_out", "tp_transfer_in"):
+            from app.models.tp_transfer_retention import TpTransferRetention
+            leg_ids = [movement.id] + ([movement.transfer_pair_id] if movement.transfer_pair_id else [])
+            for rec in db.execute(
+                select(TpTransferRetention).where(
+                    TpTransferRetention.money_movement_id.in_(leg_ids),
+                    TpTransferRetention.reverted_at.is_(None),
+                )
+            ).scalars():
+                rec.reverted_at = now
 
         # Warning si provision_deposit deja provision en sobregiro
         if movement.movement_type == "provision_deposit" and movement.third_party_id:

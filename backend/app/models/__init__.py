@@ -12,6 +12,7 @@ from .business_unit import BusinessUnit
 from .money_account import MoneyAccount
 from .purchase import Purchase, PurchaseLine
 from .purchase_retention import PurchaseRetention
+from .tp_transfer_retention import TpTransferRetention
 from .sale import Sale, SaleLine, SaleCommission
 from .inventory_movement import InventoryMovement
 from .double_entry import DoubleEntry, DoubleEntryLine
@@ -114,6 +115,7 @@ __all__ = [
     "Transfer",
     "TransferLine",
     "PurchaseRetention",
+    "TpTransferRetention",
     "FurnaceCharge",
     "CrucibleCharge",
     "DiscrepancyTask",

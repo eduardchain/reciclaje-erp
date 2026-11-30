@@ -18,6 +18,7 @@ import type {
   GenericPaymentCreate,
   GenericCollectionCreate,
   ThirdPartyTransferCreate,
+  TpTransferRetentionRecord,
   ThirdPartyAdjustmentCreate,
   AnnulMovementRequest,
   UpdateClassificationRequest,
@@ -138,6 +139,12 @@ export const moneyMovementService = {
 
   createTpTransfer: async (data: ThirdPartyTransferCreate): Promise<MoneyMovementResponse> => {
     const response = await apiClient.post<MoneyMovementResponse>("/api/v1/money-movements/tp-transfer", data);
+    return response.data;
+  },
+
+  // Registro de la retencion de un cruce (plan-tp-transfer-retenciones D9).
+  getRetentionRecord: async (id: string): Promise<TpTransferRetentionRecord | null> => {
+    const response = await apiClient.get<TpTransferRetentionRecord | null>(`/api/v1/money-movements/${id}/retention-record`);
     return response.data;
   },
 

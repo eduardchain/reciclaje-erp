@@ -248,6 +248,41 @@ class GenericCollectionCreate(BaseModel):
     notes: Optional[str] = None
 
 
+class TpTransferRetentionIn(BaseModel):
+    """Retencion practicada que registra un cruce con ORIGEN = entidad
+    "[Retenciones] X" (plan-tp-transfer-retenciones D5/D7).
+
+    🔴 El monto NO viaja aca: el registro toma el `amount` del cruce, asi que
+    "monto del registro == monto del cruce" es imposible de romper. El
+    precalculo % × base vive en la pantalla y llena el monto del cruce (#135).
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    retention_config_id: UUID = Field(..., description="Tarifa de Tesoreria → Retenciones (D8)")
+    base: Decimal = Field(..., gt=0, description="Base sobre la que se practico la retencion")
+    rate: Decimal = Field(..., gt=0, le=100, description="% digitado (puede diferir del de la tarifa)")
+
+
+class TpTransferRetentionResponse(BaseModel):
+    """Registro de la retencion de un cruce (D9). Solo lectura."""
+    id: UUID
+    money_movement_id: UUID
+    entity_id: UUID
+    entity_name: Optional[str] = None
+    supplier_id: UUID
+    supplier_name: Optional[str] = None
+    retention_config_id: UUID
+    retention_type: str
+    municipality: Optional[str] = None
+    concept: Optional[str] = None
+    rate: float
+    base: float
+    amount: float
+    reference: str
+    reverted_at: Optional[datetime] = None
+    created_at: datetime
+
+
 class ThirdPartyTransferCreate(BaseModel):
     """Transferencia entre terceros — NO cuenta, source.balance(-), dest.balance(+).
 
@@ -272,6 +307,9 @@ class ThirdPartyTransferCreate(BaseModel):
     )
     reference_number: Optional[str] = Field(None, max_length=100)
     notes: Optional[str] = None
+    # D7: obligatoria si el origen es una entidad "[Retenciones] X" y prohibida
+    # si no (lo valida el servicio, que es el que conoce al origen).
+    retention: Optional[TpTransferRetentionIn] = None
 
 
 class ThirdPartyAdjustmentCreate(BaseModel):
