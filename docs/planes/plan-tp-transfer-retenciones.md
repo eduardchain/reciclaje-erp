@@ -1,4 +1,10 @@
-# Plan: el cruce entre terceros acepta las entidades de retención como ORIGEN (v1.0)
+# Plan: el cruce entre terceros acepta las entidades de retención como ORIGEN (v1.1)
+
+> **v1.1** responde al veredicto de QA 1 sobre la v1.0 (`veredicto_plan_v1.0.md`, sha 2f943362):
+> - C1: la paridad pasa a «listada ⇒ aceptada» (D1, T11).
+> - C2: el ajuste de tercero entra a §3; las retenciones van en una lista propia del Origen (D4, E1, PF6, §7).
+> - C3: el hook gatea también por `unscoped` (D4, PF7, E4).
+> - O1 → §7; O2 → D4; O3 → T3.
 
 - **Pedido:** Coordinador, autorizado por Daniel el 30-nov. Caso real de SAC: factura FAC 80450 de Su Oportuno Servicio por $11.235.576, con retefuente de $22.052. Johana cruzó el total Su Oportuno → Planta Juan Mina, y le falta un segundo cruce: origen «[Retenciones] ReteFuente» (−22.052), destino Su Oportuno (+22.052). Ese cruce no pasa por caja ni por el P&L.
 - **Hoy:** `create_tp_transfer` (`services/money_movement.py` l.905-917) rechaza con 400 cualquier `is_system_entity`, en las dos puntas.
@@ -32,7 +38,11 @@ def is_retention_entity(tp) -> bool:
     return bool(tp.is_system_entity) and _parse_entity(tp) is not None
 ```
 
-`list_retention_rows` pasa a filtrar con esa misma función, así que «aparece en Tesorería → Retenciones» y «el cruce la acepta» quedan definidos por el mismo código. Un test de paridad lo fija (T11).
+`list_retention_rows` pasa a filtrar con esa misma función (refactor equivalente: hoy filtra `is_system_entity` en SQL y después `_parse_entity`).
+
+- **Lo que el código garantiza es «listada ⇒ aceptada»** (C1 de QA 1): toda entidad que Tesorería → Retenciones lista, y que por eso el selector ofrece, la acepta el cruce.
+- **La otra dirección no vale en las colisiones de llave.** `list_retention_rows` arma un dict por (tipo, municipio normalizado), así que dos entidades con la misma llave quedan en UNA fila: dos `[Retenciones] ReteFuente` por liquidaciones concurrentes (duplicación aceptada en `resolve_retention_entity`, D14-E1), o `ICA Bogota` / `ICA Bogotá` creadas por fuera. El predicado da True para las dos: el cruce acepta, por API, una entidad que Tesorería no muestra y que el selector no ofrece. Es previo (la fila ya escondía una de las dos), y este ciclo no lo fusiona ni lo arregla.
+- T11 fija las dos cosas.
 
 - **Por qué no por categoría** (que es lo que pide D4b de #112): la categoría «Retenciones» no tiene `system_code`. Reconocerla por su nombre es texto, igual que hoy, pero más débil:
   - la categoría se renombra desde Config;
@@ -61,9 +71,12 @@ def is_retention_entity(tp) -> bool:
 
 **D4 — pantalla (`MovementCreatePage`, compartida).**
 
-- `const kgEnabled = flagEnabled("kg_ledger_enabled")` y `useRetentionRows(kgEnabled && isTpTransfer)`. Sin el flag no sale ni una request (F2 de #75 y #98 D10), y con el flag solo sale cuando el tipo es el cruce.
+- `const kgEnabled = flagEnabled("kg_ledger_enabled")` y `useRetentionRows(kgEnabled && isTpTransfer && unscoped)`.
+  - Sin el flag no sale ni una request (F2 de #75 y #98 D10), y con el flag solo sale cuando el tipo es el cruce.
+  - `unscoped` (C3 de QA 1): es el patrón de #129 §8 que sigue toda la página (l.81-93). `retention-entities` no está en `SCOPED_ENDPOINTS`, así que un usuario con alcance pediría y recibiría 403. Además el cruce no es un tipo que ese usuario pueda elegir (`SCOPED_TYPES`).
 - Las opciones de retención son las filas con `entity_id` no nulo, **una por entidad**: varias tarifas comparten entidad (D-v2-1 de #79). Cada opción lleva nombre y saldo, con el mismo `tpOption` y el mismo permiso `third_parties.view_balance`.
-- Se agregan **solo al selector de Origen**, después de los terceros. El de Destino no cambia (D2).
+- **No se filtra por `is_active` de la fila** (O2): en las filas de tarifa ese campo es el de la TARIFA, y una entidad cuya tarifa se desactivó sigue debiendo. Si la entidad estuviera inactiva, el backend da 400 (T12).
+- **Lista propia del selector de Origen** (C2 de QA 1): `retentionOriginOptions`, concatenada solo en el `options` del Origen, después de los terceros. **No toca el arreglo `thirdParties`**, que también alimentan el Destino y el selector del ajuste de tercero (l.447). Si entraran ahí, el ajuste ofrecería la retención y movería su saldo contra el P&L en silencio. El Destino no cambia (D2).
 - La etiqueta «Descripción para <origen>» busca el nombre también en las opciones de retención; hoy busca solo en `thirdParties` y diría «el origen».
 - Sin flag, la rama es *no se agregan*, no *se agregan de un mapa vacío*: el PAR con y sin flag se lee en el e2e (#99).
 - Si `GET /retention-entities` falla, el selector queda como hoy: fail-closed, y el backend es el árbitro.
@@ -81,6 +94,7 @@ def is_retention_entity(tp) -> bool:
 | Listados y selectores | `_get_filtered_list(include_system=False)`, `find_similar` | No | la pantalla agrega las retenciones por su propio endpoint (D4) |
 | Estado de cuenta | `GET /money-movements/third-party/{id}` | No | no filtra entidades de sistema; el `tp_transfer_out` sale en el bloque 1 como cualquier MM |
 | Anular | `money_movement.annul` | No | sin guard de sistema; revierte el par |
+| Ajuste de tercero (`/tp-adjustment-credit`, `/tp-adjustment-debit`) | `money_movement.adjust_tp_credit/debit` + selector l.447 | No | **sin guard de entidad de sistema en el backend (previo)**: hoy lo protege SOLO su selector, que usa `thirdParties`. Por eso D4 no toca ese arreglo (C2 de QA 1). El guard backend va a §7 |
 | Panel de dinero inactivo (#68) | `_INACTIVE_SECTION_TYPE` | No | la entidad queda en el pasivo y `prepaid_expenses` ya está excluido. El proveedor gana actividad real con el MM |
 | Alcance de recolector (#129) | `SCOPED_ENDPOINTS` | No | ni `create_tp_transfer` ni `retention-entities` están en la lista blanca; Ingrid recibe 403 como hoy |
 | Cuentas restringidas (#133) | listener | No | el cruce va con `account_id=NULL` (D3 de #133) |
@@ -93,7 +107,7 @@ La fixture es una org con `kg_ledger_enabled`. La entidad `[Retenciones] ReteFue
 |---|---|
 | T1 | Cruce origen = entidad, destino = proveedor → 201. Entidad: saldo − monto; proveedor: saldo + monto. Dos MMs `tp_transfer_out`/`tp_transfer_in` con `account_id` NULL y el par enlazado |
 | T2 | `GET /third-parties/retention-entities`: la fila de la entidad trae el saldo nuevo |
-| T3 | Balance Detallado, vivo y as-of de hoy: la entidad está en `liability_debt` con el saldo nuevo y no en `prepaid_expenses`; el proveedor, en su sección. Se afirma la SECCIÓN, no solo el total (P19 de #112) |
+| T3 | Balance Detallado, vivo y as-of de hoy: la entidad está en `liability_debt` con el saldo nuevo y no en `prepaid_expenses`; el proveedor, en su sección. Se afirma la SECCIÓN, no solo el total (P19 de #112). Y un corte as-of ANTERIOR a la fecha del cruce (O3) muestra la entidad y el proveedor con el saldo previo: el as-of lee `MM.date`, no el saldo vivo |
 | T4 | Estado de cuenta de la entidad y del proveedor: aparece el evento del cruce y **el corrido final == el saldo vivo** (#55), con `date_from` explícito |
 | T5 | Anular el cruce desde cualquiera de las dos patas: los dos MMs quedan `annulled` y los dos saldos vuelven EXACTOS al valor anterior. T4 se repite después de anular |
 | T6 | Cash flow y P&L del período: iguales antes y después del cruce, comparados como objetos |
@@ -101,7 +115,7 @@ La fixture es una org con `kg_ledger_enabled`. La entidad `[Retenciones] ReteFue
 | T8 | ReteFuente → `[Retenciones] ICA X` (las dos retenciones) → 400; cero MMs |
 | T9 | `[Impuestos] IVA por Pagar` como origen → 400; como destino → 400 (mensaje de hoy) |
 | T10 | `[Prepago] X` (#13) como origen → 400. En una org **sin** el flag, un cruce entre dos terceros normales → 201 igual que hoy (el PAR) |
-| T11 | Paridad: para toda entidad de sistema de la org, `is_retention_entity(tp)` ⇔ su id aparece como `entity_id` en `GET /retention-entities`. Incluye una entidad de sistema con nombre NO canónico (`[Retenciones] Otra`, creada por ORM), que da False en los dos lados y 400 en el cruce. Y un tercero NORMAL llamado `[Retenciones] ReteFuente` da False en el predicado (el cruce lo acepta como hoy, porque no es de sistema) |
+| T11 | «Listada ⇒ aceptada»: toda `entity_id` de `GET /retention-entities` da True en el predicado, y el cruce la acepta. Toda entidad de sistema que el predicado rechaza no está listada. Colisión (C1): dos entidades con la misma llave (`[Retenciones] ICA Bogota` y `[Retenciones] ICA Bogotá`, por ORM) → el predicado da True para las dos, el cruce acepta las dos y GET lista UNA (previo, declarado). Incluye una entidad de sistema con nombre NO canónico (`[Retenciones] Otra`, creada por ORM), que da False en los dos lados y 400 en el cruce. Y un tercero NORMAL llamado `[Retenciones] ReteFuente` da False en el predicado (el cruce lo acepta como hoy, porque no es de sistema) |
 | T12 | Entidad de retención inactiva (por ORM) como origen → 400 «inactivo» (el validador de siempre) |
 
 ## 5. Plantado previsto (la matriz se commitea antes de plantar)
@@ -119,6 +133,8 @@ La fixture es una org con `kg_ledger_enabled`. La entidad `[Retenciones] ReteFue
 | PF3 | Pantalla: sin deduplicar por `entity_id` | E1 (una opción por entidad, con dos tarifas compartiendo entidad) |
 | PF4 | Pantalla: incluir filas con `entity_id` nulo | E1 (ninguna opción sin id) |
 | PF5 | La etiqueta de la descripción no busca en las retenciones | E1 (dice «Descripción para [Retenciones] ReteFuente») |
+| PF6 | Las retenciones entran al arreglo compartido `thirdParties` | E1 (el «Ajuste de tercero» ofrece la entidad) |
+| PF7 | El hook sin `unscoped` | E4 (la red del usuario con alcance trae `/retention-entities`) |
 
 ## 6. Gates
 
@@ -126,9 +142,10 @@ La fixture es una org con `kg_ledger_enabled`. La entidad `[Retenciones] ReteFue
 - **Dirigidas:** el set sale de un grep de la superficie, escrito en el log con su comando: `tp-transfer`/`tp_transfer`, `retention_entities`/`list_retention_rows`/`retention-entities` y los importadores de `money_movement` y `retention_entities`. Más las tres guardas del árbol, con la predicción escrita antes.
 - **Plantado:** contra la matriz commiteada; respaldo por ruta, `.pyc` borrado y `PYTHONDONTWRITEBYTECODE=1`. Los `.tsx`, fuera de la corrida de las dirigidas.
 - **e2e** (Playwright por script, credenciales por entorno, contra :8011/:5181):
-  - **E1, SAC a 1440 y 390:** el origen ofrece `[Retenciones] ReteFuente`, una vez y con su saldo; el destino no la ofrece. Se crea el cruce. La API devuelve los dos saldos nuevos, y Tesorería → Retenciones muestra el saldo nuevo. Para PF3, en dev se agrega una segunda tarifa ReteFuente con concepto.
+  - **E1, SAC a 1440 y 390:** el origen ofrece `[Retenciones] ReteFuente`, una vez y con su saldo; el destino no la ofrece. Se crea el cruce. La API devuelve los dos saldos nuevos, y Tesorería → Retenciones muestra el saldo nuevo. Para PF3, en dev se agrega una segunda tarifa ReteFuente con concepto. Con el tipo «Ajuste de tercero», el selector NO ofrece la entidad (C2).
   - **E2, Costa:** cero requests a `/retention-entities` y las mismas opciones de origen que en HEAD (conteo).
   - **E3:** anular desde el detalle del movimiento; los saldos vuelven.
+  - **E4, usuario con alcance de recolector** (C3): en dev no hay ninguno (medido: `user_collector_scopes` vacía en `reciclaje_coder_1`). Se crea uno en mi BD de dev por la pantalla o la API de Usuarios (#129), se abre Nuevo Movimiento y se afirma que la red no trae `/retention-entities`. Si no se puede crear, PF7 queda medido por lectura y se declara así.
 - **Golden — no aplica, y se MIDE** (requisito 6):
   - `git diff --name-only a00e6f6 <sha> -- backend/app` contra las rutas de `CAPTURES`. Los dos cambios de `app/` son un camino de ESCRITURA (`create_tp_transfer`) y una lectura flag-gated (`list_retention_rows`) que no es captura.
   - Los estados de cuenta `hot`/`busy` de Costa y Meta se construyen con código que no se toca, y esas orgs tienen 0 `[Retenciones]`.
@@ -142,3 +159,6 @@ La fixture es una org con `kg_ledger_enabled`. La entidad `[Retenciones] ReteFue
 - La entidad como DESTINO (D2), si Daniel la pide, con su regla de saldo.
 - `system_code` para la categoría «Retenciones» (D1), con su migración y su backfill.
 - Bloquear el renombre de entidades de sistema en `PATCH /third-parties/{id}` (residuo de D1; cambia las 7 orgs).
+- Guard backend de entidad de sistema en el ajuste de tercero (`adjust_tp_credit/debit`), que hoy protege solo el selector (C2; cambia las 7 orgs).
+- El cruce mueve el saldo de la entidad sin crear una fila en `purchase_retentions` (O1). Si algún día salen certificados o el informe por proveedor (Q-08), los $22.052 de la FAC 80450 no van a aparecer ahí, solo en el saldo y en el estado de cuenta de la entidad.
+- Fusionar o reparar entidades de retención duplicadas por llave (C1, previo).
