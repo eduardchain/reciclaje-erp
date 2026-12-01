@@ -18,14 +18,18 @@ from app.models.transfer import Transfer, TransferLine
 from app.schemas.transfer import (
     TransferAnnulRequest,
     TransferDispatchCreate,
+    TransferEffectsPreviewLine,
+    TransferEffectsPreviewResponse,
     TransferLineResponse,
     TransferListResponse,
+    TransferReceivePreviewRequest,
     TransferReceiveRequest,
     TransferRemissionUpdate,
+    TransferResolvePreviewRequest,
     TransferResolveRequest,
     TransferResponse,
 )
-from app.services.transfer import transfer_service
+from app.services.transfer import PreviewResult, transfer_service
 
 router = APIRouter(
     dependencies=[Depends(require_org_flag("two_step_transfers_enabled"))]
@@ -86,6 +90,29 @@ def _enrich(transfer: Transfer, warnings: Optional[list[str]] = None) -> Transfe
         created_at=transfer.created_at,
         lines=[_line_response(ln) for ln in transfer.lines],
         warnings=warnings or [],
+    )
+
+
+def _preview_response(result: PreviewResult) -> TransferEffectsPreviewResponse:
+    """Arma la respuesta CAMPO POR CAMPO (trampa #95): cada campo se asigna
+    aqui, y los tests de HTTP los afirman todos, incluidos los `None`."""
+    return TransferEffectsPreviewResponse(
+        blocked_reason=result.blocked_reason,
+        lines=[
+            TransferEffectsPreviewLine(
+                transfer_line_id=ln.transfer_line_id,
+                effective_quantity=ln.effective_quantity,
+                outcome=ln.outcome,
+                hold_reason=ln.hold_reason,
+                variance_pct=ln.variance_pct,
+                tolerance_pct=ln.tolerance_pct,
+                formula_type=ln.formula_type,
+                lead_factor=ln.lead_factor,
+                kg_lead_equivalent=ln.kg_lead_equivalent,
+                maquila_amount=ln.maquila_amount,
+            )
+            for ln in result.lines
+        ],
     )
 
 
@@ -164,6 +191,42 @@ def receive_transfer(
     )
     transfer = transfer_service.get(db, transfer_id, org_context["organization_id"])
     return _enrich(transfer, warnings)
+
+
+@router.post(
+    "/{transfer_id}/receive-preview", response_model=TransferEffectsPreviewResponse
+)
+def receive_preview(
+    transfer_id: UUID,
+    payload: TransferReceivePreviewRequest,
+    db: Session = Depends(get_db),
+    # El permiso de la accion que previsualiza (no el de lectura): la vista
+    # previa muestra el kg y la maquila que esa accion causaria.
+    org_context: dict = Depends(require_permission("inventory.transfer_receive")),
+):
+    """SOLO LECTURA: que haria `receive` con estas cantidades. No escribe nada."""
+    result = transfer_service.preview_receive(
+        db, transfer_id, payload,
+        organization_id=org_context["organization_id"],
+    )
+    return _preview_response(result)
+
+
+@router.post(
+    "/{transfer_id}/resolve-preview", response_model=TransferEffectsPreviewResponse
+)
+def resolve_preview(
+    transfer_id: UUID,
+    payload: TransferResolvePreviewRequest,
+    db: Session = Depends(get_db),
+    org_context: dict = Depends(require_permission("inventory.transfer_receive")),
+):
+    """SOLO LECTURA: que emitiria `resolve` con estas resoluciones."""
+    result = transfer_service.preview_resolve(
+        db, transfer_id, payload,
+        organization_id=org_context["organization_id"],
+    )
+    return _preview_response(result)
 
 
 @router.post("/{transfer_id}/resolve", response_model=TransferResponse)

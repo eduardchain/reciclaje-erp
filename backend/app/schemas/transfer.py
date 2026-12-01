@@ -86,6 +86,22 @@ class TransferAnnulRequest(BaseModel):
     reason: str = Field(..., min_length=3, max_length=500)
 
 
+class TransferReceivePreviewRequest(BaseModel):
+    """Vista previa de la recepcion (solo lectura). A diferencia de `receive`,
+    acepta un SUBCONJUNTO de lineas: el usuario va digitando."""
+    model_config = ConfigDict(extra="forbid")
+
+    lines: list[TransferReceiveLine] = Field(..., min_length=1)
+
+
+class TransferResolvePreviewRequest(BaseModel):
+    """Vista previa de la resolucion (solo lineas retenidas con resolucion
+    completa; «corregir» sin `final_quantity` da el mismo 400 que `resolve`)."""
+    model_config = ConfigDict(extra="forbid")
+
+    lines: list[TransferResolveLine] = Field(..., min_length=1)
+
+
 # ------------------------------------------------------------------ #
 # Responses                                                           #
 # ------------------------------------------------------------------ #
@@ -143,3 +159,47 @@ class TransferListResponse(BaseModel):
     items: list[TransferResponse]
     total: int
     pending_receipt_count: int = 0
+
+
+PreviewOutcome = Literal[
+    "emits", "held", "not_contributor", "formula_missing", "zero_kg"
+]
+HoldReason = Literal["over_received", "variance"]
+
+
+class TransferEffectsPreviewLine(BaseModel):
+    """Lo que la accion real hara con UNA linea para la cantidad efectiva dada.
+
+    Se arma CAMPO POR CAMPO en el endpoint (trampa #95): un campo nuevo que no
+    se asigne alli llega en `None` sin romper nada.
+    """
+    transfer_line_id: UUID
+    # La cantidad con la que se calculo (recibida, o la de la resolucion). La
+    # pantalla pinta la cifra solo si coincide con lo digitado.
+    effective_quantity: Decimal
+    outcome: PreviewOutcome
+    hold_reason: Optional[HoldReason] = Field(
+        None, description="Solo con outcome = held"
+    )
+    variance_pct: Optional[Decimal] = Field(
+        None, description="Solo en la vista previa de recepcion"
+    )
+    tolerance_pct: Optional[Decimal] = Field(
+        None, description="Setting transfer_tolerance_pct; solo en recepcion"
+    )
+    formula_type: Optional[str] = None
+    lead_factor: Optional[Decimal] = None
+    kg_lead_equivalent: Optional[Decimal] = Field(
+        None, description="Solo con outcome = emits y sin blocked_reason"
+    )
+    maquila_amount: Optional[Decimal] = Field(
+        None, description="Solo con outcome = emits; None sin flag, tarifa o monto > 0"
+    )
+
+
+class TransferEffectsPreviewResponse(BaseModel):
+    # Texto EXACTO del 400 que daria la accion por cuenta intersede o tarifa
+    # ausente. Con bloqueo las lineas llegan con outcome y effective_quantity
+    # pero sin cifras.
+    blocked_reason: Optional[str] = None
+    lines: list[TransferEffectsPreviewLine]
