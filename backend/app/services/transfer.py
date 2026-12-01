@@ -16,6 +16,7 @@ Gating (E10): el router gatea two_step_transfers_enabled; el par de maquila
 se gatea INLINE con internal_maquila_enabled (get_org_setting).
 """
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Optional
@@ -41,7 +42,9 @@ from app.schemas.inventory_adjustment import DecreaseCreate, IncreaseCreate
 from app.services.remission_book import duplicate_remission_warning
 from app.schemas.transfer import (
     TransferDispatchCreate,
+    TransferReceivePreviewRequest,
     TransferReceiveRequest,
+    TransferResolvePreviewRequest,
     TransferResolveRequest,
 )
 from app.utils.org_settings import get_org_setting
@@ -117,6 +120,137 @@ def validate_same_sede(
             "Muévalo primero con un traslado y transfórmelo en la sede de destino."
         ),
     )
+
+
+# ---------------------------------------------------------------------- #
+# La regla de recepcion/resolucion, en funciones PURAS que comparten      #
+# `receive`, `resolve` y la vista previa (plan-sac-traslados-vista-       #
+# previa-kg-maquila D1.1). Una sola fuente: lo que la pantalla muestra    #
+# antes del clic es lo que estas funciones guardan despues.               #
+# ---------------------------------------------------------------------- #
+
+KG_Q = Decimal("0.0001")
+MONEY_Q = Decimal("0.01")
+VARIANCE_Q = Decimal("0.0001")
+
+
+@dataclass(frozen=True)
+class ReceiptClass:
+    variance: Decimal
+    over_received: bool
+    within: bool
+
+
+def classify_receipt(disp: Decimal, recv: Decimal, tolerance: Decimal) -> ReceiptClass:
+    """Clasifica una linea recibida contra la tolerancia (N3).
+
+    `variance` se cuantiza a 4 decimales con el redondeo por defecto de
+    `Decimal.quantize` (HALF_EVEN): 0,05005 → 0,0500, que cuenta como DENTRO de
+    una tolerancia de 0,05. Recibido > despachado es retencion siempre, aunque
+    la variacion sea <= tolerancia.
+    """
+    variance = (abs(recv - disp) / disp).quantize(VARIANCE_Q)
+    over_received = recv > disp
+    within = (not over_received) and variance <= tolerance
+    return ReceiptClass(variance=variance, over_received=over_received, within=within)
+
+
+def _factor_from_snapshot(snapshot: dict) -> tuple[str, Decimal]:
+    """(tipo de formula, factor) desde el snapshot AL DESPACHO (E7).
+
+    `battery_to_lead`: kg de plomo por UNIDAD; `drosses_to_lead`: fraccion.
+    Cualquier otro tipo → 400 (igual que antes del refactor).
+    """
+    params = snapshot.get("parameters") or {}
+    ftype = snapshot.get("formula_type")
+    if ftype == "battery_to_lead":
+        factor = Decimal(str(params["kg_lead_per_unit"]))
+    elif ftype == "drosses_to_lead":
+        factor = Decimal(str(params["lead_percentage"]))
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Tipo de fórmula '{ftype}' no soportado en traslados",
+        )
+    return ftype, factor
+
+
+def _maquila_amount(kg: Decimal, tariff: ServiceTariff) -> Optional[Decimal]:
+    """Maquila de una linea: kg × tarifa, a centavos (HALF_EVEN). `None` si el
+    monto no es positivo (no se guarda `maquila_amount`)."""
+    amount = (kg * tariff.unit_price_cop).quantize(MONEY_Q)
+    return amount if amount > 0 else None
+
+
+@dataclass(frozen=True)
+class LineEffects:
+    """Lo que `_emit_line_effects` hace con una linea para una cantidad efectiva.
+
+    outcome:
+      - not_contributor: no mueve kg ni maquila.
+      - formula_missing: aportante sin snapshot → solo crea una tarea; la linea
+        se marca procesada (el traslado NO queda retenido por ella).
+      - zero_kg: aportante con snapshot cuyo kg YA CUANTIZADO da 0 → el servidor
+        intenta escribir el movimiento y choca con ck_kg_ledger_movements_
+        delta_nonzero (500; bug P2, fuera de alcance de la vista previa).
+      - emits: escribe kg y, con flag y tarifa, la maquila.
+    """
+    outcome: str
+    formula_type: Optional[str] = None
+    factor: Optional[Decimal] = None
+    kg: Optional[Decimal] = None
+    maquila: Optional[Decimal] = None
+
+
+def kg_from_snapshot(snapshot: dict, qty: Decimal) -> tuple[str, Decimal, Decimal]:
+    """(tipo, factor, kg) — kg = (qty × factor) a 4 decimales (HALF_EVEN)."""
+    ftype, factor = _factor_from_snapshot(snapshot)
+    return ftype, factor, (qty * factor).quantize(KG_Q)
+
+
+def compute_line_effects(
+    line: TransferLine,
+    effective_qty: Decimal,
+    tariff: Optional[ServiceTariff],
+    maquila_on: bool,
+) -> LineEffects:
+    """La regla de kg y maquila de UNA linea. No toca la sesion."""
+    if not line.is_contributor:
+        return LineEffects(outcome="not_contributor")
+    snapshot = line.conversion_formula_snapshot
+    if not snapshot:
+        return LineEffects(outcome="formula_missing")
+    ftype, factor, kg = kg_from_snapshot(snapshot, effective_qty)
+    maquila = (
+        _maquila_amount(kg, tariff) if (maquila_on and tariff is not None) else None
+    )
+    return LineEffects(
+        outcome="zero_kg" if kg == 0 else "emits",
+        formula_type=ftype,
+        factor=factor,
+        kg=kg,
+        maquila=maquila,
+    )
+
+
+@dataclass(frozen=True)
+class PreviewLine:
+    transfer_line_id: UUID
+    effective_quantity: Decimal
+    outcome: str
+    hold_reason: Optional[str] = None
+    variance_pct: Optional[Decimal] = None
+    tolerance_pct: Optional[Decimal] = None
+    formula_type: Optional[str] = None
+    lead_factor: Optional[Decimal] = None
+    kg_lead_equivalent: Optional[Decimal] = None
+    maquila_amount: Optional[Decimal] = None
+
+
+@dataclass(frozen=True)
+class PreviewResult:
+    blocked_reason: Optional[str]
+    lines: list[PreviewLine]
 
 
 class TransferService:
@@ -282,19 +416,7 @@ class TransferService:
         retenidos hasta resolve).
         """
         transfer = self._get_or_404(db, transfer_id, organization_id)
-        if transfer.status != "dispatched":
-            if transfer.transit_warehouse_id is None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        "Este traslado es dentro de la misma sede: se completó al "
-                        "registrarlo y no requiere recepción"
-                    ),
-                )
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Solo se recibe un traslado despachado (estado actual: '{transfer.status}')",
-            )
+        self._require_dispatched(transfer)
 
         receipt_date = data.receipt_date or self._today_noon()
         self._validate_not_future(receipt_date, "fecha de recepción")
@@ -315,19 +437,11 @@ class TransferService:
 
         # Precondiciones fail-fast (mayor-19): 400 legible ANTES de tocar nada
         contributor_lines = [ln for ln in transfer.lines if ln.is_contributor]
-        maquila_on = bool(
-            get_org_setting(db, organization_id, "internal_maquila_enabled")
+        maquila_on, kg_account, tariff = self._effect_inputs(
+            db, organization_id, need_account=bool(contributor_lines)
         )
-        kg_account = None
-        tariff = None
-        if contributor_lines:
-            kg_account = self._get_intersede_account(db, organization_id)
-            if maquila_on:
-                tariff = self._get_maquila_tariff(db, organization_id)
 
-        tolerance = Decimal(
-            str(get_org_setting(db, organization_id, "transfer_tolerance_pct"))
-        )
+        tolerance = self._tolerance(db, organization_id)
 
         # Declaracion anticipada de locks (plan advisory-locks D4): la recepcion
         # numera ajustes (merma) y movimientos (par de maquila) — por linea, en
@@ -386,9 +500,10 @@ class TransferService:
         recv = quantity_received
         line.quantity_received = recv
 
-        variance = (abs(recv - disp) / disp).quantize(Decimal("0.0001"))
-        over_received = recv > disp
-        within = (not over_received) and variance <= tolerance
+        cls = classify_receipt(disp, recv, tolerance)
+        variance = cls.variance
+        over_received = cls.over_received
+        within = cls.within
 
         # Fisico SIEMPRE entra, capado a lo despachado (N3: el excedente no se
         # inventaria hasta resolver — evitaria transito negativo + maquila
@@ -501,13 +616,23 @@ class TransferService:
         user_id: Optional[UUID],
         warnings: list[str],
     ) -> None:
-        """Efectos b+c de la linea: intersede_send + par de maquila."""
-        if not line.is_contributor:
+        """Efectos b+c de la linea: intersede_send + par de maquila.
+
+        La regla (que se emite y cuanto) la decide `compute_line_effects`, la
+        MISMA funcion que usa la vista previa. En `zero_kg` este metodo sigue
+        intentando escribir el movimiento de kg (revienta con
+        ck_kg_ledger_movements_delta_nonzero, bug P2): la vista previa lo marca,
+        no lo arregla a escondidas.
+        """
+        effects = compute_line_effects(line, effective_qty, tariff, maquila_on)
+        if effects.outcome == "not_contributor":
             return
 
         # E6 defensivo: contributor sin snapshot (no deberia ocurrir por
-        # construccion E7) → retener con task, nunca 400 post-efectos fisicos
-        if not line.conversion_formula_snapshot:
+        # construccion E7). Se crea la tarea y la linea se da por procesada
+        # (quien llama marca effects_emitted): el traslado NO queda retenido
+        # por ella — queda `received`, sin kg ni maquila, con la tarea abierta.
+        if effects.outcome == "formula_missing":
             task = DiscrepancyTask(
                 organization_id=organization_id,
                 discrepancy_type="transfer_formula_missing",
@@ -531,9 +656,7 @@ class TransferService:
             return
 
         material = db.get(Material, line.material_id)
-        kg_equiv = self._kg_from_snapshot(
-            line.conversion_formula_snapshot, effective_qty
-        )
+        kg_equiv = effects.kg
         line.kg_lead_equivalent = kg_equiv
 
         # (b) intersede_send — kg POR LINEA (D5/E2), fecha canonica receipt (E11)
@@ -577,8 +700,8 @@ class TransferService:
     ) -> None:
         from app.services.plant_maquila import emit_plant_maquila
 
-        amount = (kg_equiv * tariff.unit_price_cop).quantize(Decimal("0.01"))
-        if amount <= 0:
+        amount = _maquila_amount(kg_equiv, tariff)
+        if amount is None:
             return
         line.maquila_amount = amount
 
@@ -626,16 +749,9 @@ class TransferService:
         increase en destino a identidad D2).
         """
         transfer = self._get_or_404(db, transfer_id, organization_id)
-        if transfer.status != "held_discrepancy":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Solo se resuelven traslados en discrepancia (estado: '{transfer.status}')",
-            )
+        self._require_held_transfer(transfer)
 
         lines_by_id = {ln.id: ln for ln in transfer.lines}
-        maquila_on = bool(
-            get_org_setting(db, organization_id, "internal_maquila_enabled")
-        )
         warnings: list[str] = []
         now = datetime.now(timezone.utc)
         receipt_date = transfer.received_date or self._today_noon()
@@ -646,27 +762,8 @@ class TransferService:
         lock_sequences(db, organization_id, "movement_number", "adjustment_number")
 
         for rl in data.lines:
-            line = lines_by_id.get(rl.transfer_line_id)
-            if line is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Línea de traslado no encontrada",
-                )
-            if line.discrepancy_task_id is None or line.effects_emitted:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="La línea no está en discrepancia",
-                )
-
-            if rl.resolution == "correct":
-                if rl.final_quantity is None:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="'correct' requiere final_quantity (arqueo)",
-                    )
-                final_qty = rl.final_quantity
-            else:
-                final_qty = line.quantity_received or Decimal("0")
+            line = self._require_held_line(lines_by_id, rl.transfer_line_id)
+            final_qty = self._resolution_quantity(line, rl)
 
             line.resolved_quantity = final_qty
             disp = line.quantity_dispatched
@@ -706,13 +803,12 @@ class TransferService:
                     organization_id, user_id, warnings,
                 )
 
-            # Efectos kg + par con la cantidad final
-            kg_account = None
-            tariff = None
-            if line.is_contributor:
-                kg_account = self._get_intersede_account(db, organization_id)
-                if maquila_on:
-                    tariff = self._get_maquila_tariff(db, organization_id)
+            # Efectos kg + par con la cantidad final. Cuenta intersede y tarifa
+            # son las VIGENTES AL RESOLVER y se piden dentro del bucle, por
+            # linea aportante (el mismo orden de errores de siempre).
+            maquila_on, kg_account, tariff = self._effect_inputs(
+                db, organization_id, need_account=line.is_contributor
+            )
             self._emit_line_effects(
                 db, transfer, line, effective_qty=final_qty,
                 receipt_date=receipt_date, kg_account=kg_account,
@@ -773,6 +869,143 @@ class TransferService:
         )
         adjustment.transfer_id = transfer.id
         warnings.extend(adj_warnings)
+
+    # ================================================================== #
+    # Vista previa de kg y maquila — SOLO LECTURA                         #
+    # ================================================================== #
+    # Ejecuta las MISMAS funciones que `receive` / `resolve` (classify_
+    # receipt, compute_line_effects, _effect_inputs, _resolution_quantity)
+    # sin escribir nada: ni commit, ni flush, ni add, ni locks. Tarifa, flag y
+    # tolerancia son los vigentes en la llamada.
+
+    def _preview_inputs(
+        self, db: Session, organization_id: UUID, need_account: bool
+    ) -> tuple[Optional[str], bool, Optional[ServiceTariff]]:
+        """(blocked_reason, maquila_on, tarifa). Si la accion real daria 400 por
+        cuenta intersede o tarifa ausente, el texto del 400 sale como
+        `blocked_reason` y no se calcula ninguna cifra."""
+        try:
+            maquila_on, _account, tariff = self._effect_inputs(
+                db, organization_id, need_account
+            )
+        except HTTPException as exc:
+            return str(exc.detail), False, None
+        return None, maquila_on, tariff
+
+    @staticmethod
+    def _preview_line(
+        line: TransferLine,
+        qty: Decimal,
+        tariff: Optional[ServiceTariff],
+        maquila_on: bool,
+        blocked_reason: Optional[str],
+        variance: Optional[Decimal] = None,
+        tolerance: Optional[Decimal] = None,
+    ) -> PreviewLine:
+        fx = compute_line_effects(line, qty, tariff, maquila_on)
+        # Solo `emits` lleva cifra, y solo si la accion no esta bloqueada. En
+        # `zero_kg` la accion falla (P2) y en `formula_missing` no hay kg: ahi
+        # una cifra seria inventada.
+        show = fx.outcome == "emits" and blocked_reason is None
+        return PreviewLine(
+            transfer_line_id=line.id,
+            effective_quantity=qty,
+            outcome=fx.outcome,
+            variance_pct=variance,
+            tolerance_pct=tolerance,
+            formula_type=fx.formula_type,
+            lead_factor=fx.factor,
+            kg_lead_equivalent=fx.kg if show else None,
+            maquila_amount=fx.maquila if show else None,
+        )
+
+    def preview_receive(
+        self,
+        db: Session,
+        transfer_id: UUID,
+        data: TransferReceivePreviewRequest,
+        organization_id: UUID,
+    ) -> PreviewResult:
+        """Que pasaria con cada linea digitada si se confirmara la recepcion.
+
+        A diferencia de `receive`, acepta un SUBCONJUNTO de lineas (el usuario
+        va digitando); solo una linea que no es del traslado es error (404).
+        """
+        transfer = self._get_or_404(db, transfer_id, organization_id)
+        self._require_dispatched(transfer)
+
+        lines_by_id = {ln.id: ln for ln in transfer.lines}
+        for rl in data.lines:
+            if rl.transfer_line_id not in lines_by_id:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Línea de traslado no encontrada",
+                )
+
+        contributor_lines = [ln for ln in transfer.lines if ln.is_contributor]
+        blocked_reason, maquila_on, tariff = self._preview_inputs(
+            db, organization_id, need_account=bool(contributor_lines)
+        )
+        tolerance = self._tolerance(db, organization_id)
+
+        out: list[PreviewLine] = []
+        for rl in data.lines:
+            line = lines_by_id[rl.transfer_line_id]
+            recv = rl.quantity_received
+            cls = classify_receipt(line.quantity_dispatched, recv, tolerance)
+            if not cls.within:
+                # Retenida: la accion real solo entra el fisico capado y crea la
+                # tarea; kg y maquila esperan a la resolucion. Sin cifra.
+                out.append(
+                    PreviewLine(
+                        transfer_line_id=line.id,
+                        effective_quantity=recv,
+                        outcome="held",
+                        hold_reason="over_received" if cls.over_received else "variance",
+                        variance_pct=cls.variance,
+                        tolerance_pct=tolerance,
+                    )
+                )
+                continue
+            out.append(
+                self._preview_line(
+                    line, recv, tariff, maquila_on, blocked_reason,
+                    variance=cls.variance, tolerance=tolerance,
+                )
+            )
+        return PreviewResult(blocked_reason=blocked_reason, lines=out)
+
+    def preview_resolve(
+        self,
+        db: Session,
+        transfer_id: UUID,
+        data: TransferResolvePreviewRequest,
+        organization_id: UUID,
+    ) -> PreviewResult:
+        """Que emitiria cada linea retenida con la resolucion elegida.
+
+        La cantidad efectiva sale de `_resolution_quantity` (la misma de
+        `resolve`): lo digitado en «corregir», lo recibido en «justificar».
+        Tarifa y flag son los vigentes AL RESOLVER.
+        """
+        transfer = self._get_or_404(db, transfer_id, organization_id)
+        self._require_held_transfer(transfer)
+
+        lines_by_id = {ln.id: ln for ln in transfer.lines}
+        resolved: list[tuple[TransferLine, Decimal]] = []
+        for rl in data.lines:
+            line = self._require_held_line(lines_by_id, rl.transfer_line_id)
+            resolved.append((line, self._resolution_quantity(line, rl)))
+
+        blocked_reason, maquila_on, tariff = self._preview_inputs(
+            db, organization_id,
+            need_account=any(line.is_contributor for line, _ in resolved),
+        )
+        out = [
+            self._preview_line(line, qty, tariff, maquila_on, blocked_reason)
+            for line, qty in resolved
+        ]
+        return PreviewResult(blocked_reason=blocked_reason, lines=out)
 
     # ================================================================== #
     # Correccion de la remision (PATCH; plan de traslados, D-e)           #
@@ -1187,19 +1420,100 @@ class TransferService:
     @staticmethod
     def _kg_from_snapshot(snapshot: dict, qty: Decimal) -> Decimal:
         """kg equivalente desde el snapshot AL DESPACHO (E7). Espejo de
-        inbound_order._compute_kg_lead pero sobre el dict congelado."""
-        params = snapshot.get("parameters") or {}
-        ftype = snapshot.get("formula_type")
-        if ftype == "battery_to_lead":
-            factor = Decimal(str(params["kg_lead_per_unit"]))
-        elif ftype == "drosses_to_lead":
-            factor = Decimal(str(params["lead_percentage"]))
-        else:
+        inbound_order._compute_kg_lead pero sobre el dict congelado.
+
+        Conserva su firma estatica (la usa test_sac_factor_willard.py); la
+        cuenta vive en `kg_from_snapshot`, que comparte la vista previa."""
+        return kg_from_snapshot(snapshot, qty)[2]
+
+    # ------------------------------------------------------------------ #
+    # Helpers compartidos por receive / resolve / vista previa            #
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _require_dispatched(transfer: Transfer) -> None:
+        """Guard de estado de `receive` (y de su vista previa): mismos 400."""
+        if transfer.status != "dispatched":
+            if transfer.transit_warehouse_id is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "Este traslado es dentro de la misma sede: se completó al "
+                        "registrarlo y no requiere recepción"
+                    ),
+                )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Tipo de fórmula '{ftype}' no soportado en traslados",
+                detail=f"Solo se recibe un traslado despachado (estado actual: '{transfer.status}')",
             )
-        return (qty * factor).quantize(Decimal("0.0001"))
+
+    @staticmethod
+    def _require_held_transfer(transfer: Transfer) -> None:
+        """Guard de estado de `resolve` (y de su vista previa): mismo 400."""
+        if transfer.status != "held_discrepancy":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Solo se resuelven traslados en discrepancia (estado: '{transfer.status}')",
+            )
+
+    @staticmethod
+    def _require_held_line(
+        lines_by_id: dict[UUID, TransferLine], line_id: UUID
+    ) -> TransferLine:
+        """Guard de linea de `resolve` (y de su vista previa): 404 / 400."""
+        line = lines_by_id.get(line_id)
+        if line is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Línea de traslado no encontrada",
+            )
+        if line.discrepancy_task_id is None or line.effects_emitted:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="La línea no está en discrepancia",
+            )
+        return line
+
+    @staticmethod
+    def _resolution_quantity(line: TransferLine, rl) -> Decimal:
+        """Cantidad efectiva de una resolucion: «corregir» exige la cantidad
+        final (arqueo); «justificar» acepta lo recibido."""
+        if rl.resolution == "correct":
+            if rl.final_quantity is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="'correct' requiere final_quantity (arqueo)",
+                )
+            return rl.final_quantity
+        return line.quantity_received or Decimal("0")
+
+    def _effect_inputs(
+        self, db: Session, organization_id: UUID, need_account: bool
+    ) -> tuple[bool, Optional[KgLedgerAccount], Optional[ServiceTariff]]:
+        """(maquila_on, cuenta intersede, tarifa) VIGENTES AL EJECUTAR.
+
+        Los dos 400 (sin cuenta intersede activa; flag prendido y sin tarifa) se
+        dan en este orden. `receive` los pide ANTES de escribir, `resolve`
+        dentro de su bucle por linea aportante; la vista previa los captura y
+        los devuelve como `blocked_reason`.
+        """
+        maquila_on = bool(
+            get_org_setting(db, organization_id, "internal_maquila_enabled")
+        )
+        kg_account = None
+        tariff = None
+        if need_account:
+            kg_account = self._get_intersede_account(db, organization_id)
+            if maquila_on:
+                tariff = self._get_maquila_tariff(db, organization_id)
+        return maquila_on, kg_account, tariff
+
+    @staticmethod
+    def _tolerance(db: Session, organization_id: UUID) -> Decimal:
+        """Tolerancia de la org (float del JSONB → Decimal(str(...)), H1)."""
+        return Decimal(
+            str(get_org_setting(db, organization_id, "transfer_tolerance_pct"))
+        )
 
     def _add_movement(
         self,

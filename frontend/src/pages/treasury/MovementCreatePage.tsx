@@ -11,7 +11,11 @@ import { EntitySelect } from "@/components/shared/EntitySelect";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { BusinessUnitAllocationSelector } from "@/components/shared/BusinessUnitAllocationSelector";
 import { useCreateMovement, useUploadEvidence, useCreateTpTransfer, useCreateTpAdjustment } from "@/hooks/useMoneyMovements";
-import { usePayableSuppliers, useCustomers, useInvestors, useMoneyAccounts, useExpenseCategoriesFlat, useThirdParties, useProvisions, useLiabilities, useGenericThirdParties } from "@/hooks/useMasterData";
+import { usePayableSuppliers, useCustomers, useInvestors, useMoneyAccounts, useExpenseCategoriesFlat, useThirdParties, useProvisions, useLiabilities, useGenericThirdParties, useRetentionRows } from "@/hooks/useMasterData";
+import { useOrgSettings } from "@/hooks/useOrgSettings";
+import { accrualThirdPartyOptions } from "@/utils/accrualThirdParties";
+import { useFinancialObligations } from "@/hooks/useFinancialObligations";
+import { effectiveRetentionAmount, isAmountEdit, suggestedRetentionAmount } from "@/utils/tpTransferRetention";
 import { usePermissions } from "@/hooks/usePermissions";
 import { formatCurrency, toLocalDateInput } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
@@ -33,7 +37,7 @@ const typeLabels: Record<MovementType, string> = {
   advance_payment: "Anticipo a Proveedor",
   advance_collection: "Anticipo de Cliente",
   asset_payment: "Pago Activo Fijo",
-  expense_accrual: "Causar Gasto (Pasivo)",
+  expense_accrual: "Gasto Causado",
   liability_payment: "Pago de Pasivo",
   payment_to_generic: "Pago a Tercero Generico",
   collection_from_generic: "Cobro a Tercero Generico",
@@ -85,12 +89,26 @@ export default function MovementCreatePage() {
   const { data: accountsData } = useMoneyAccounts();
   const { data: expCategoriesData } = useExpenseCategoriesFlat(unscoped);
   const { data: provisionsData } = useProvisions(undefined, undefined, unscoped);
-  const { data: liabilitiesData } = useLiabilities(undefined, undefined, undefined, unscoped);
   // W5 (SAC D9): el PAGO de pasivo lista también las entidades sistema
   // "[Retenciones] X" (backend ya lo soporta; sin esto no se pueden pagar
-  // desde la UI). Causar gasto (expense_accrual) sigue SIN system entities.
+  // desde la UI). El gasto causado (expense_accrual) ofrece todos los terceros
+  // menos las provisiones (accrualThirdPartyOptions) y no mira las system.
   const { data: payableLiabilitiesData } = useLiabilities(undefined, undefined, true, unscoped);
   const { data: genericData } = useGenericThirdParties(undefined, unscoped);
+  // O12: el gasto causado no se ofrece a los titulares de una obligacion ACTIVA (su
+  // saldo es de los contadores del modulo). Solo se pide en ese tipo y con el permiso
+  // del modulo; sin la lista el servidor igual rechaza con un 400 legible.
+  const { data: activeObligations } = useFinancialObligations(
+    { status: "active" },
+    type === "expense_accrual" && unscoped && hasPermission("treasury.view_obligations"),
+  );
+  // plan-tp-transfer-retenciones D4: las entidades «[Retenciones] X» entran SOLO
+  // al Origen del cruce. Sin el flag no sale ni una request (F2 de #75, #98 D10);
+  // con alcance de recolector tampoco (#129 §8: retention-entities no esta en su
+  // lista blanca); y solo cuando el tipo es el cruce.
+  const { flagEnabled } = useOrgSettings();
+  const kgEnabled = flagEnabled("kg_ledger_enabled");
+  const { data: retentionRowsData } = useRetentionRows(kgEnabled && type === "tp_transfer" && unscoped);
 
   const payableSuppliers = payableSuppliersData?.items ?? [];
   const customers = customersData?.items ?? [];
@@ -99,9 +117,21 @@ export default function MovementCreatePage() {
   const accounts = accountsData?.items ?? [];
   const expenseCategories = expCategoriesData?.items ?? [];
   const provisions = provisionsData?.items ?? [];
-  const liabilities = liabilitiesData?.items ?? [];
   const payableLiabilities = payableLiabilitiesData?.items ?? [];
   const generics = genericData?.items ?? [];
+  const retentionRows = retentionRowsData ?? [];
+  // Una opcion por ENTIDAD (varias tarifas comparten entidad, D-v2-1 de #79).
+  // No se filtra por `is_active` de la fila: en las filas de tarifa es el de la
+  // TARIFA, y una entidad cuya tarifa se desactivo sigue debiendo (O2).
+  // 🔴 Lista PROPIA del Origen: NO toca `thirdParties`, que tambien alimenta el
+  // Destino y el selector del ajuste de tercero — un ajuste sobre la retencion
+  // moveria su saldo contra el P&L en silencio (C2 de QA 1).
+  const retentionEntities: { id: string; name: string; current_balance: number }[] = [];
+  for (const r of retentionRows) {
+    if (r.entity_id && r.name && !retentionEntities.some((e) => e.id === r.entity_id)) {
+      retentionEntities.push({ id: r.entity_id, name: r.name, current_balance: r.current_balance });
+    }
+  }
 
   const [amount, setAmount] = useState(0);
   const [accountId, setAccountId] = useState("");
@@ -124,12 +154,22 @@ export default function MovementCreatePage() {
   const [buAllocationType, setBuAllocationType] = useState<"direct" | "shared" | "general">("general");
   const [buDirectId, setBuDirectId] = useState("");
   const [buSharedIds, setBuSharedIds] = useState<string[]>([]);
+  // Retencion practicada del cruce (D4b): tarifa, % y base. El monto del cruce
+  // sigue al precalculo base × % mientras no se toque (#135: el monto es la verdad).
+  const [retConfigId, setRetConfigId] = useState("");
+  const [retRate, setRetRate] = useState("");
+  const [retBase, setRetBase] = useState(0);
+  const [amountTouched, setAmountTouched] = useState(false);
 
   const resetFields = () => {
     setAmount(0);
     setAccountId("");
     setThirdPartyId("");
     setDestThirdPartyId("");
+    setRetConfigId("");
+    setRetRate("");
+    setRetBase(0);
+    setAmountTouched(false);
     setProvisionId("");
     setExpCategoryId("");
     setDestAccountId("");
@@ -282,12 +322,18 @@ export default function MovementCreatePage() {
       const tpPayload: ThirdPartyTransferCreate = {
         source_third_party_id: thirdPartyId,
         destination_third_party_id: destThirdPartyId,
-        amount,
+        // = amount fuera de un origen retención (byte a byte el de hoy)
+        amount: effAmount,
         date,
         description,
         destination_description: destDesc || undefined,
-        reference_number: referenceNumber || undefined,
+        // Solo con origen retención se recorta (la referencia es obligatoria y
+        // el backend la exige con strip); un cruce normal manda lo de siempre.
+        reference_number: (originIsRetention ? referenceNumber.trim() : referenceNumber) || undefined,
         notes: notes || undefined,
+        retention: originIsRetention
+          ? { retention_config_id: retConfigId, base: retBase, rate: retRateNum }
+          : undefined,
       };
       createTpTransfer.mutate(tpPayload, {
         onSuccess: () => navigate(ROUTES.TREASURY),
@@ -310,6 +356,47 @@ export default function MovementCreatePage() {
     });
   };
 
+  const originIsRetention = type === "tp_transfer" && retentionEntities.some((e) => e.id === thirdPartyId);
+  // Tarifas que explican la entidad elegida: activas, sobre el SUBTOTAL (D8b:
+  // la tarifa sobre el IVA no se registra en un cruce) y de esa entidad.
+  const retTariffs = originIsRetention
+    ? retentionRows.filter((r) => r.config_id && r.is_active && r.base_kind !== "iva" && r.entity_id === thirdPartyId)
+    : [];
+  const retRateNum = Number(retRate);
+  const retRateOk = retRate.trim() !== "" && retRateNum > 0 && retRateNum <= 100;
+  const retSuggested = retRateOk ? suggestedRetentionAmount(retBase, retRateNum) : null;
+  // El monto que se muestra y se envía: con origen retención sale del predicado
+  // único (sigue a base × % hasta que se edite); fuera de él es `amount`.
+  const effAmount = originIsRetention ? effectiveRetentionAmount(amount, amountTouched, retSuggested) : amount;
+  const handleAmountChange = (v: number) => {
+    if (originIsRetention) {
+      // C2 de QA 1 (#124): MoneyInput llama onChange en CADA blur; entrar y
+      // salir sin cambiar la cifra no es editar y no corta el seguimiento.
+      if (!isAmountEdit(v, effAmount)) return;
+      setAmountTouched(true);
+    }
+    setAmount(v);
+  };
+  const handleOriginChange = (v: string) => {
+    // El monto visible se conserva al cambiar de origen.
+    setAmount(effAmount);
+    setThirdPartyId(v);
+    // Cambiar el origen vacia el bloque de la retencion (PF9): un cruce normal
+    // no lleva `retention` y el backend lo rechazaria con 422.
+    setRetConfigId("");
+    setRetRate("");
+    setRetBase(0);
+    setAmountTouched(false);
+  };
+  const handleTariffChange = (v: string) => {
+    setRetConfigId(v);
+    const row = retTariffs.find((r) => r.config_id === v);
+    const rate = row?.rate_pct != null ? String(row.rate_pct) : "";
+    setRetRate(rate);
+  };
+  const originName = (id: string) =>
+    thirdParties.find((t) => t.id === id)?.name ?? retentionEntities.find((e) => e.id === id)?.name;
+
   const tpOption = (t: { id: string; name: string; current_balance: number }) => ({
     id: t.id,
     label: canViewTpBalance ? `${t.name} (${formatCurrency(t.current_balance)})` : t.name,
@@ -328,14 +415,14 @@ export default function MovementCreatePage() {
       case "payment_to_supplier":
       case "advance_payment": return payableSuppliers.map(tpOption);
       // W5: pago lista TAMBIÉN las entidades "[Retenciones] X" (payable);
-      // causar gasto (expense_accrual, abajo) sigue con la lista sin system.
+      // el gasto causado (expense_accrual, abajo) ofrece todos menos provisiones.
       case "liability_payment": return payableLiabilities.map(tpOption);
       case "collection_from_client":
       case "advance_collection": return customers.map(tpOption);
       case "capital_injection":
       case "capital_return": return investors.map(tpOption);
       case "commission_payment": return thirdParties.map(tpOption);
-      case "expense_accrual": return liabilities.map(tpOption);
+      case "expense_accrual": return accrualThirdPartyOptions(thirdParties, new Set((activeObligations ?? []).map((o) => o.third_party_id))).map(tpOption);
       case "payment_to_generic":
       case "collection_from_generic": return generics.map(tpOption);
       default: return thirdParties.map(tpOption);
@@ -352,7 +439,7 @@ export default function MovementCreatePage() {
       case "capital_injection":
       case "capital_return": return "Inversionista *";
       case "commission_payment": return "Comisionista *";
-      case "expense_accrual": return "Tercero (Pasivo) *";
+      case "expense_accrual": return "Tercero *";
       case "payment_to_generic":
       case "collection_from_generic": return "Tercero *";
       default: return "Tercero";
@@ -407,7 +494,12 @@ export default function MovementCreatePage() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Monto *</Label>
-              <MoneyInput value={amount} onChange={setAmount} placeholder="0" />
+              <MoneyInput value={effAmount} onChange={handleAmountChange} placeholder="0" />
+              {originIsRetention && amountTouched && retSuggested !== null && isAmountEdit(amount, retSuggested) && (
+                <button type="button" className="text-xs text-indigo-600 hover:underline mt-1" onClick={() => setAmountTouched(false)}>
+                  Sugerido: {formatCurrency(retSuggested)}
+                </button>
+              )}
             </div>
             <div>
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Fecha *</Label>
@@ -432,12 +524,53 @@ export default function MovementCreatePage() {
               <>
                 <div>
                   <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Tercero Origen *</Label>
-                  <EntitySelect value={thirdPartyId} onChange={setThirdPartyId} options={thirdParties.map(tpOption)} placeholder="Seleccionar tercero origen..." />
+                  <EntitySelect value={thirdPartyId} onChange={handleOriginChange} options={[...thirdParties.map(tpOption), ...retentionEntities.map(tpOption)]} placeholder="Seleccionar tercero origen..." />
                 </div>
                 <div>
                   <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Tercero Destino *</Label>
                   <EntitySelect value={destThirdPartyId} onChange={setDestThirdPartyId} options={thirdParties.filter((t) => t.id !== thirdPartyId).map(tpOption)} placeholder="Seleccionar tercero destino..." />
                 </div>
+                {originIsRetention && (
+                  <div className="md:col-span-2 rounded-md border border-slate-200 bg-slate-50 p-3 space-y-3" data-testid="retencion-practicada">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Retención practicada</p>
+                    {retTariffs.length === 0 ? (
+                      <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" data-testid="retencion-sin-tarifa">
+                        Esta entidad no tiene una tarifa activa sobre el subtotal en Tesorería → Retenciones. Créela o actívela allí para registrar la retención.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Tarifa *</Label>
+                          <EntitySelect
+                            value={retConfigId}
+                            onChange={handleTariffChange}
+                            options={retTariffs.map((r) => ({
+                              id: r.config_id as string,
+                              label: [r.retention_type === "retefuente" ? "ReteFuente" : r.retention_type === "reteiva" ? "ReteIVA" : `ICA ${r.municipality ?? ""}`, r.concept, r.rate_pct != null ? `${r.rate_pct} %` : null].filter(Boolean).join(" · "),
+                            }))}
+                            placeholder="Seleccionar tarifa..."
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">% del subtotal *</Label>
+                          <Input
+                            type="number"
+                            inputMode="decimal"
+                            step="0.01"
+                            value={retRate}
+                            onChange={(e) => setRetRate(e.target.value)}
+                            data-testid="retencion-rate"
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Base *</Label>
+                          <MoneyInput value={retBase} onChange={setRetBase} liveChange placeholder="0" />
+                        </div>
+                      </div>
+                    )}
+                    <p className="text-xs text-slate-500">El monto del cruce es la retención: se calcula como base × % y lo puedes corregir.</p>
+                  </div>
+                )}
               </>
             )}
 
@@ -579,7 +712,7 @@ export default function MovementCreatePage() {
               <>
                 <div>
                   <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Descripción para {thirdParties.find((t) => t.id === thirdPartyId)?.name ?? "el origen"} *
+                    Descripción para {originName(thirdPartyId) ?? "el origen"} *
                   </Label>
                   <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Ej: Consignación bancaria" />
                 </div>
@@ -608,7 +741,7 @@ export default function MovementCreatePage() {
             )}
 
             <div>
-              <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Referencia</Label>
+              <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">{originIsRetention ? "Factura / referencia *" : "Referencia"}</Label>
               <Input value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} placeholder="Numero de referencia" />
             </div>
             <div>
@@ -650,7 +783,7 @@ export default function MovementCreatePage() {
           <Button variant="outline" onClick={() => navigate(-1)} className="w-full sm:w-auto">Cancelar</Button>
           <Button
             onClick={handleSubmit}
-            disabled={create.isPending || createTpTransfer.isPending || createTpAdjustment.isPending || amount <= 0 || !!isProvisionExpenseBlocked || (isTpTransfer && (!thirdPartyId || !destThirdPartyId || !description)) || (isTpAdjustment && (!thirdPartyId || !description))}
+            disabled={create.isPending || createTpTransfer.isPending || createTpAdjustment.isPending || effAmount <= 0 || !!isProvisionExpenseBlocked || (isTpTransfer && (!thirdPartyId || !destThirdPartyId || !description)) || (originIsRetention && (!retConfigId || retBase <= 0 || !retRateOk || !referenceNumber.trim())) || (isTpAdjustment && (!thirdPartyId || !description))}
             className="bg-emerald-600 hover:bg-emerald-700 w-full sm:w-auto"
           >
             {(create.isPending || createTpTransfer.isPending || createTpAdjustment.isPending) ? "Creando..." : "Crear Movimiento"}

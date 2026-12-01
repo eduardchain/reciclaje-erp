@@ -122,6 +122,40 @@ def _parse_entity(tp: ThirdParty) -> Optional[tuple[str, Optional[str]]]:
     return None
 
 
+def is_retention_entity(tp: ThirdParty) -> bool:
+    """¿Es `tp` una entidad de retencion "[Retenciones] X"? — el UNICO predicado
+    (plan-tp-transfer-retenciones D1). Entidad de sistema con el nombre en el
+    formato canonico de ESTE modulo. Lo usan `list_retention_rows` (Tesoreria →
+    Retenciones) y el cruce entre terceros, asi que "listada ⇒ aceptada" sale
+    de construccion. La otra direccion no vale en una colision de llave (dos
+    entidades con la misma (tipo, municipio normalizado) quedan en UNA fila del
+    GET): previo, declarado en el plan (C1 de QA 1)."""
+    return bool(tp.is_system_entity) and _parse_entity(tp) is not None
+
+
+def _entity_key(tp: ThirdParty) -> Optional[tuple[str, Optional[str]]]:
+    """Llave (tipo, municipio normalizado) de una entidad de retencion; None si
+    no lo es. Una sola definicion para el GET y para el cruce (D8)."""
+    if not is_retention_entity(tp):
+        return None
+    rtype, municipality = _parse_entity(tp)
+    return (rtype, normalize_entity_name(municipality) if municipality else None)
+
+
+def _config_key(cfg) -> tuple[str, Optional[str]]:
+    """Llave (tipo, municipio normalizado) de una tarifa (RetentionConfig)."""
+    return (
+        cfg.retention_type,
+        normalize_entity_name(cfg.municipality) if cfg.municipality else None,
+    )
+
+
+def config_explains_entity(cfg, tp: ThirdParty) -> bool:
+    """La tarifa `cfg` explica la entidad `tp`: misma llave (D8)."""
+    key = _entity_key(tp)
+    return key is not None and key == _config_key(cfg)
+
+
 _TYPE_ORDER = {"retefuente": 0, "reteiva": 1, "ica": 2}
 
 
@@ -138,10 +172,9 @@ def list_retention_rows(db: Session, organization_id: UUID) -> list[dict]:
 
     entities: dict[tuple[str, Optional[str]], ThirdParty] = {}
     for tp in _retention_candidates(db, organization_id):
-        parsed = _parse_entity(tp)
-        if parsed:
-            rtype, municipality = parsed
-            entities[(rtype, normalize_entity_name(municipality) if municipality else None)] = tp
+        key = _entity_key(tp)  # mismo predicado que el cruce (D1)
+        if key is not None:
+            entities[key] = tp
 
     configs = list(db.execute(
         select(RetentionConfig).where(
@@ -152,10 +185,7 @@ def list_retention_rows(db: Session, organization_id: UUID) -> list[dict]:
     rows: list[dict] = []
     matched_keys: set[tuple[str, Optional[str]]] = set()
     for cfg in configs:
-        key = (
-            cfg.retention_type,
-            normalize_entity_name(cfg.municipality) if cfg.municipality else None,
-        )
+        key = _config_key(cfg)
         tp = entities.get(key)
         if tp is not None:
             matched_keys.add(key)

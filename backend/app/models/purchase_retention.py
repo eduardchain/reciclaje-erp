@@ -11,6 +11,11 @@ conserva al peso. Cero efecto en P&L y en costo del material. ICA es POR
 MUNICIPIO (Johana 2026-07-16): municipality obligatorio en ica, prohibido en
 retefuente/reteiva. Cancelar la compra revierte y marca reverted_at (auditoria
 sin delete fisico).
+
+⚠️ Las retenciones registradas por un cruce entre terceros (origen = entidad
+"[Retenciones] X") viven en `tp_transfer_retentions`, NO aca: esas filas no
+mueven saldos ni emiten eventos (plan-tp-transfer-retenciones D6). El informe por
+proveedor / certificados (Q-08), cuando exista, lee las DOS tablas.
 """
 from datetime import datetime
 from decimal import Decimal
@@ -24,6 +29,14 @@ from app.models.base import Base, GUID, OrganizationMixin, TimestampMixin
 
 if TYPE_CHECKING:
     from app.models.purchase import Purchase
+
+
+# Signo con que cada pata mueve su saldo al liquidar la compra (purchase._apply_retentions):
+# el proveedor queda acreditado NETO (la compra ya le resto el total completo, asi que la
+# retencion SUBE su saldo) y la entidad `[Retenciones] X` queda con el pasivo (BAJA).
+# Lo lee el saldo a una fecha (reports); el escritor y el estado de cuenta conservan sus
+# propios literales y los guarda la paridad por HTTP (test_retenciones_corte).
+RETENTION_SIGN_ON_PARTY = {"supplier": 1, "entity": -1}
 
 
 class PurchaseRetention(Base, OrganizationMixin, TimestampMixin):
