@@ -1,0 +1,266 @@
+"""
+«Gasto Causado» (expense_accrual) contra cualquier tercero MENOS provisiones y
+entidades de sistema (plan-causar-gasto-terceros v1.3).
+
+Un gasto causado hace `balance -= amount` (le debemos). En una provision saldo
+negativo = fondos disponibles, asi que el gasto le SUMARIA fondos: el servidor
+lo rechaza (D2). Un validador, en el SERVICIO, para todo llamador del metodo
+(#103 D3): T11 lo llama directo, sin HTTP, para que un guard puesto en el
+endpoint no pase en verde.
+"""
+from datetime import timedelta
+from decimal import Decimal
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import func, select
+
+from app.models.expense_category import ExpenseCategory
+from app.models.money_movement import MoneyMovement
+from app.models.third_party import ThirdParty
+from app.models.third_party_category import ThirdPartyCategory, ThirdPartyCategoryAssignment
+from app.schemas.money_movement import ExpenseAccrualCreate
+from app.services.money_movement import money_movement as mm_service
+from app.utils.dates import business_today, business_today_noon
+from tests.conftest import create_third_party_with_category
+
+URL = "/api/v1/money-movements/expense-accrual"
+MM_URL = "/api/v1/money-movements"
+BD_URL = "/api/v1/reports/balance-detailed"
+MONTO = Decimal("150000.00")
+
+
+def _body(tp_id, categoria_id, **kw):
+    body = {
+        "third_party_id": str(tp_id),
+        "amount": float(MONTO),
+        "expense_category_id": str(categoria_id),
+        "date": f"{business_today().isoformat()}T12:00:00Z",
+        "description": "Gasto causado de prueba",
+    }
+    body.update(kw)
+    return body
+
+
+def _bal(db, tp) -> Decimal:
+    db.expire_all()
+    return db.get(ThirdParty, tp.id).current_balance
+
+
+def _n_mm(db) -> int:
+    db.expire_all()
+    return db.execute(select(func.count()).select_from(MoneyMovement)).scalar()
+
+
+def _tp(db, org, name, behavior, **kw):
+    tp = create_third_party_with_category(db, org.id, name, behavior, **kw)
+    db.commit()
+    return tp
+
+
+def _sistema(db, org, name):
+    tp = ThirdParty(name=name, organization_id=org.id, is_system_entity=True)
+    db.add(tp)
+    db.commit()
+    return tp
+
+
+@pytest.fixture
+def cat(db_session, test_organization):
+    c = ExpenseCategory(name="Servicios varios", is_direct_expense=False, organization_id=test_organization.id)
+    db_session.add(c)
+    db_session.commit()
+    return c
+
+
+# ---------------------------------------------------------------- lo que SI -----
+
+@pytest.mark.parametrize("behavior", ["service_provider", "material_supplier", "customer", "investor", "generic", "liability"])
+def test_t1_t2_cualquier_tercero_normal_recibe_el_gasto(client, org_headers, db_session, test_organization, cat, behavior):
+    tp = _tp(db_session, test_organization, f"Tercero {behavior}", behavior)
+    n0 = _n_mm(db_session)
+    r = client.post(URL, json=_body(tp.id, cat.id), headers=org_headers)
+    assert r.status_code == 201, r.text
+    assert r.json()["account_id"] is None  # no mueve ninguna cuenta
+    assert _bal(db_session, tp) == -MONTO
+    assert _n_mm(db_session) == n0 + 1
+
+
+def test_t2_socio_cae_en_la_seccion_de_socios_del_balance_detallado(client, org_headers, db_session, test_organization, cat):
+    """O4/O6 de QA 1: el efecto visible. La seccion es `investors_partners` solo si la
+    categoria lleva «socio» en el nombre (reports.py _classify); se crea «Socios»."""
+    socios = ThirdPartyCategory(name="Socios", organization_id=test_organization.id, behavior_type="investor")
+    db_session.add(socios)
+    db_session.flush()
+    tp = ThirdParty(name="Socio Uno", organization_id=test_organization.id)
+    db_session.add(tp)
+    db_session.flush()
+    db_session.add(ThirdPartyCategoryAssignment(third_party_id=tp.id, category_id=socios.id))
+    db_session.commit()
+    assert client.post(URL, json=_body(tp.id, cat.id), headers=org_headers).status_code == 201
+    bd = client.get(BD_URL, headers=org_headers).json()
+    sec = bd["liabilities"]["investors_partners"]
+    items = list(sec.get("items") or [])
+    for g in sec.get("groups") or []:
+        items.extend(g.get("items") or [])
+    mine = [i for i in items if str(i["id"]) == str(tp.id)]
+    assert len(mine) == 1 and Decimal(str(mine[0]["balance"])) == MONTO, (mine, list(bd["liabilities"]))
+    # y NO aparece en la seccion de herencia
+    legacy = bd["liabilities"].get("investors_legacy") or {}
+    assert all(str(i["id"]) != str(tp.id) for i in (legacy.get("items") or []))
+
+
+# ----------------------------------------------------------- lo que NO (D2) -----
+
+def test_t3_provision_rechazada_con_mensaje_y_sin_efectos(client, org_headers, db_session, test_organization, cat):
+    prov = _tp(db_session, test_organization, "Fondo Operacion", "provision")
+    b0, n0 = _bal(db_session, prov), _n_mm(db_session)
+    r = client.post(URL, json=_body(prov.id, cat.id), headers=org_headers)
+    assert r.status_code == 400, r.text
+    d = r.json()["detail"]
+    assert "Fondo Operacion" in d and "provisión" in d and "Gasto desde Provisión" in d
+    assert _bal(db_session, prov) == b0 and _n_mm(db_session) == n0
+
+
+@pytest.mark.parametrize("nombre", ["[Impuestos] IVA por Pagar", "[Retenciones] ReteFuente", "[Prepago] Seguros"])
+def test_t4_entidad_de_sistema_rechazada(client, org_headers, db_session, test_organization, cat, nombre):
+    ent = _sistema(db_session, test_organization, nombre)
+    b0, n0 = _bal(db_session, ent), _n_mm(db_session)
+    r = client.post(URL, json=_body(ent.id, cat.id), headers=org_headers)
+    assert r.status_code == 400, r.text
+    assert "entidad del sistema" in r.json()["detail"] and nombre in r.json()["detail"]
+    assert _bal(db_session, ent) == b0 and _n_mm(db_session) == n0
+
+
+def test_t5_dos_categorias_una_de_provision_se_rechaza(client, org_headers, db_session, test_organization, cat):
+    tp = _tp(db_session, test_organization, "Mixto", "material_supplier")
+    prov_cat = ThirdPartyCategory(name="Provision X", organization_id=test_organization.id, behavior_type="provision")
+    db_session.add(prov_cat)
+    db_session.flush()
+    db_session.add(ThirdPartyCategoryAssignment(third_party_id=tp.id, category_id=prov_cat.id))
+    db_session.commit()
+    n0 = _n_mm(db_session)
+    r = client.post(URL, json=_body(tp.id, cat.id), headers=org_headers)
+    assert r.status_code == 400 and _n_mm(db_session) == n0 and _bal(db_session, tp) == 0
+
+
+def test_t6_inactivo_y_ajeno_conservan_su_error(client, org_headers, db_session, test_organization, test_organization2, cat):
+    inactivo = _tp(db_session, test_organization, "Inactivo", "service_provider")
+    inactivo.is_active = False
+    ajeno = _tp(db_session, test_organization2, "De otra org", "service_provider")
+    db_session.commit()
+    r = client.post(URL, json=_body(inactivo.id, cat.id), headers=org_headers)
+    assert r.status_code == 400 and "inactivo" in r.json()["detail"]
+    r = client.post(URL, json=_body(ajeno.id, cat.id), headers=org_headers)
+    assert r.status_code == 404
+    # el orden: primero existencia/org/activo, DESPUES el guard de provision. Una
+    # provision de otra org da 404 (no 400 de provision) y una provision inactiva
+    # da «inactivo» (no el mensaje de provision).
+    prov_ajena = _tp(db_session, test_organization2, "Fondo de otra org", "provision")
+    r = client.post(URL, json=_body(prov_ajena.id, cat.id), headers=org_headers)
+    assert r.status_code == 404, r.text
+    prov_inactiva = _tp(db_session, test_organization, "Fondo inactivo", "provision")
+    prov_inactiva.is_active = False
+    db_session.commit()
+    r = client.post(URL, json=_body(prov_inactiva.id, cat.id), headers=org_headers)
+    assert r.status_code == 400 and "inactivo" in r.json()["detail"]
+
+
+def test_t7_no_regresion_pasivo_y_anulacion(client, org_headers, db_session, test_organization, cat):
+    pasivo = _tp(db_session, test_organization, "Pasivo laboral", "liability")
+    r = client.post(URL, json=_body(pasivo.id, cat.id), headers=org_headers)
+    assert r.status_code == 201
+    assert _bal(db_session, pasivo) == -MONTO
+    a = client.post(f"{MM_URL}/{r.json()['id']}/annul", json={"reason": "Error de digitacion"}, headers=org_headers)
+    assert a.status_code == 200
+    assert _bal(db_session, pasivo) == 0
+
+
+def test_t8_lo_que_ya_existe_no_se_reescribe_y_se_puede_anular(client, org_headers, db_session, test_organization, cat):
+    """Una causacion heredada contra una provision (estado previo al guard, hecha
+    por el camino interno, no por el metodo guardado) se anula sin problema."""
+    prov = _tp(db_session, test_organization, "Fondo heredado", "provision")
+    mov = mm_service._create_movement(
+        db=db_session, organization_id=test_organization.id, movement_type="expense_accrual",
+        amount=MONTO, account_id=None, date=business_today_noon(), description="Heredado",
+        third_party_id=prov.id, expense_category_id=cat.id,
+    )
+    prov.current_balance -= MONTO
+    db_session.commit()
+    assert _bal(db_session, prov) == -MONTO
+    a = client.post(f"{MM_URL}/{mov.id}/annul", json={"reason": "Limpieza"}, headers=org_headers)
+    assert a.status_code == 200, a.text
+    assert _bal(db_session, prov) == 0
+
+
+def test_t9_control_positivo_el_mismo_cuerpo_cambia_con_el_tercero(client, org_headers, db_session, test_organization, cat):
+    prov = _tp(db_session, test_organization, "Fondo", "provision")
+    sup = _tp(db_session, test_organization, "Proveedor", "material_supplier")
+    assert client.post(URL, json=_body(prov.id, cat.id), headers=org_headers).status_code == 400
+    assert client.post(URL, json=_body(sup.id, cat.id), headers=org_headers).status_code == 201
+
+
+def test_t10_permiso_y_alcance_no_cambian(client, org_headers2, db_session, test_organization2, test_organization, cat):
+    """Un viewer (sin treasury.create_movements) recibe 403 antes de cualquier regla
+    de tercero; el control positivo es el admin de T9 (201)."""
+    sup = _tp(db_session, test_organization2, "Proveedor org2", "material_supplier")
+    r = client.post(URL, json=_body(sup.id, cat.id), headers=org_headers2)
+    assert r.status_code == 403, r.text
+    assert _bal(db_session, sup) == 0
+
+
+# ------------------------------------------------- el guard vive en el SERVICIO -----
+
+def _data(tp_id, cat_id):
+    return ExpenseAccrualCreate(
+        third_party_id=tp_id, amount=MONTO, expense_category_id=cat_id,
+        date=business_today_noon(), description="Directo al servicio",
+    )
+
+
+def test_t11_el_servicio_llamado_directo_rechaza_provision_y_sistema(db_session, test_organization, cat):
+    prov = _tp(db_session, test_organization, "Fondo directo", "provision")
+    ent = _sistema(db_session, test_organization, "[Impuestos] IVA por Pagar")
+    sup = _tp(db_session, test_organization, "Proveedor directo", "service_provider")
+    n0 = _n_mm(db_session)
+    for tp in (prov, ent):
+        with pytest.raises(HTTPException) as e:
+            mm_service.create_expense_accrual(db_session, _data(tp.id, cat.id), test_organization.id)
+        assert e.value.status_code == 400
+        db_session.rollback()
+    assert _n_mm(db_session) == n0
+    mov = mm_service.create_expense_accrual(db_session, _data(sup.id, cat.id), test_organization.id)
+    assert mov.movement_type == "expense_accrual" and _bal(db_session, sup) == -MONTO
+
+
+def test_t12_los_emisores_internos_no_pasan_por_el_guard(db_session, test_organization, cat):
+    """`_create_movement(expense_accrual, source_type=...)` (comision del recolector,
+    maquila a planta) sigue naciendo: no llama a create_expense_accrual."""
+    sup = _tp(db_session, test_organization, "Recolector", "service_provider")
+    mov = mm_service._create_movement(
+        db=db_session, organization_id=test_organization.id, movement_type="expense_accrual",
+        amount=MONTO, account_id=None, date=business_today_noon(), description="Interno",
+        third_party_id=sup.id, expense_category_id=cat.id, source_type="collector_commission",
+    )
+    db_session.commit()
+    assert mov.id and mov.source_type == "collector_commission"
+
+
+def test_t13_la_provision_se_reconoce_por_behavior_type_no_por_nombre(client, org_headers, db_session, test_organization, cat):
+    # Categoria de provision con OTRO nombre -> se rechaza
+    fondos = ThirdPartyCategory(name="Fondos", organization_id=test_organization.id, behavior_type="provision")
+    # Categoria llamada «Provisiones» pero de otro tipo -> se acepta
+    engana = ThirdPartyCategory(name="Provisiones", organization_id=test_organization.id, behavior_type="generic")
+    db_session.add_all([fondos, engana])
+    db_session.flush()
+    a = ThirdParty(name="Cuenta de fondos", organization_id=test_organization.id)
+    b = ThirdParty(name="Cuenta enganosa", organization_id=test_organization.id)
+    db_session.add_all([a, b])
+    db_session.flush()
+    db_session.add_all([
+        ThirdPartyCategoryAssignment(third_party_id=a.id, category_id=fondos.id),
+        ThirdPartyCategoryAssignment(third_party_id=b.id, category_id=engana.id),
+    ])
+    db_session.commit()
+    assert client.post(URL, json=_body(a.id, cat.id), headers=org_headers).status_code == 400
+    assert client.post(URL, json=_body(b.id, cat.id), headers=org_headers).status_code == 201

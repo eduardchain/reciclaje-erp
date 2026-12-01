@@ -13,6 +13,7 @@ import { BusinessUnitAllocationSelector } from "@/components/shared/BusinessUnit
 import { useCreateMovement, useUploadEvidence, useCreateTpTransfer, useCreateTpAdjustment } from "@/hooks/useMoneyMovements";
 import { usePayableSuppliers, useCustomers, useInvestors, useMoneyAccounts, useExpenseCategoriesFlat, useThirdParties, useProvisions, useLiabilities, useGenericThirdParties, useRetentionRows } from "@/hooks/useMasterData";
 import { useOrgSettings } from "@/hooks/useOrgSettings";
+import { accrualThirdPartyOptions } from "@/utils/accrualThirdParties";
 import { effectiveRetentionAmount, isAmountEdit, suggestedRetentionAmount } from "@/utils/tpTransferRetention";
 import { usePermissions } from "@/hooks/usePermissions";
 import { formatCurrency, toLocalDateInput } from "@/utils/formatters";
@@ -35,7 +36,7 @@ const typeLabels: Record<MovementType, string> = {
   advance_payment: "Anticipo a Proveedor",
   advance_collection: "Anticipo de Cliente",
   asset_payment: "Pago Activo Fijo",
-  expense_accrual: "Causar Gasto (Pasivo)",
+  expense_accrual: "Gasto Causado",
   liability_payment: "Pago de Pasivo",
   payment_to_generic: "Pago a Tercero Generico",
   collection_from_generic: "Cobro a Tercero Generico",
@@ -87,10 +88,10 @@ export default function MovementCreatePage() {
   const { data: accountsData } = useMoneyAccounts();
   const { data: expCategoriesData } = useExpenseCategoriesFlat(unscoped);
   const { data: provisionsData } = useProvisions(undefined, undefined, unscoped);
-  const { data: liabilitiesData } = useLiabilities(undefined, undefined, undefined, unscoped);
   // W5 (SAC D9): el PAGO de pasivo lista también las entidades sistema
   // "[Retenciones] X" (backend ya lo soporta; sin esto no se pueden pagar
-  // desde la UI). Causar gasto (expense_accrual) sigue SIN system entities.
+  // desde la UI). El gasto causado (expense_accrual) ofrece todos los terceros
+  // menos las provisiones (accrualThirdPartyOptions) y no mira las system.
   const { data: payableLiabilitiesData } = useLiabilities(undefined, undefined, true, unscoped);
   const { data: genericData } = useGenericThirdParties(undefined, unscoped);
   // plan-tp-transfer-retenciones D4: las entidades «[Retenciones] X» entran SOLO
@@ -108,7 +109,6 @@ export default function MovementCreatePage() {
   const accounts = accountsData?.items ?? [];
   const expenseCategories = expCategoriesData?.items ?? [];
   const provisions = provisionsData?.items ?? [];
-  const liabilities = liabilitiesData?.items ?? [];
   const payableLiabilities = payableLiabilitiesData?.items ?? [];
   const generics = genericData?.items ?? [];
   const retentionRows = retentionRowsData ?? [];
@@ -407,14 +407,14 @@ export default function MovementCreatePage() {
       case "payment_to_supplier":
       case "advance_payment": return payableSuppliers.map(tpOption);
       // W5: pago lista TAMBIÉN las entidades "[Retenciones] X" (payable);
-      // causar gasto (expense_accrual, abajo) sigue con la lista sin system.
+      // el gasto causado (expense_accrual, abajo) ofrece todos menos provisiones.
       case "liability_payment": return payableLiabilities.map(tpOption);
       case "collection_from_client":
       case "advance_collection": return customers.map(tpOption);
       case "capital_injection":
       case "capital_return": return investors.map(tpOption);
       case "commission_payment": return thirdParties.map(tpOption);
-      case "expense_accrual": return liabilities.map(tpOption);
+      case "expense_accrual": return accrualThirdPartyOptions(thirdParties).map(tpOption);
       case "payment_to_generic":
       case "collection_from_generic": return generics.map(tpOption);
       default: return thirdParties.map(tpOption);
@@ -431,7 +431,7 @@ export default function MovementCreatePage() {
       case "capital_injection":
       case "capital_return": return "Inversionista *";
       case "commission_payment": return "Comisionista *";
-      case "expense_accrual": return "Tercero (Pasivo) *";
+      case "expense_accrual": return "Tercero *";
       case "payment_to_generic":
       case "collection_from_generic": return "Tercero *";
       default: return "Tercero";

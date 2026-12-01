@@ -87,7 +87,7 @@ const typeLabels: Record<MoneyMovementType, string> = {
   obligation_capital_transfer: "Abono Capital Obligación (desde Tercero)",
   loan_interest_transfer: "Traslado Intereses Préstamo",
   loan_capital_transfer: "Recaudo Capital Préstamo (desde Tercero)",
-  expense_accrual: "Gasto Causado (Pasivo)",
+  expense_accrual: "Gasto Causado",
   deferred_funding: "Pago Gasto Diferido",
   deferred_expense: "Cuota Gasto Diferido",
   commission_accrual: "Comisión Causada",
