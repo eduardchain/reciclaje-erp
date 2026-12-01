@@ -765,8 +765,9 @@ class CRUDMoneyMovement:
         - Aparece en P&L como gasto operativo
 
         Validaciones:
-        - Tercero debe existir y estar activo (cualquier tipo, MENOS provisiones y
-          entidades de sistema: 400, plan-causar-gasto-terceros D2)
+        - Tercero debe existir y estar activo (cualquier tipo, MENOS provisiones,
+          entidades de sistema y titulares de una obligacion activa: 400,
+          plan-causar-gasto-terceros D2 y O12)
         - Categoria de gasto debe existir
         """
         third_party = self._validate_third_party(db, data.third_party_id, organization_id)
@@ -791,6 +792,21 @@ class CRUDMoneyMovement:
                 detail=(
                     f"El tercero '{third_party.name}' es una provisión: un gasto causado le sumaría "
                     "fondos disponibles. Use «Gasto desde Provisión»"
+                ),
+            )
+        # O12 de QA 1: el titular de una obligacion ACTIVA tiene su saldo atado a los
+        # contadores del modulo F (tp.balance == signo x (capital + pendientes), #69);
+        # un gasto causado lo movería por fuera. Mismo predicado que la contraparte
+        # de los traslados de obligaciones (#86 D4b).
+        from app.services.financial_obligation import active_obligation_of
+
+        if active_obligation_of(db, organization_id, third_party.id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"El tercero '{third_party.name}' es titular de una obligación activa — "
+                    "un gasto causado movería su saldo por fuera de los contadores del módulo. "
+                    "Gestione intereses y capital desde Obligaciones"
                 ),
             )
         self._validate_expense_category(db, data.expense_category_id, organization_id)

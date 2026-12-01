@@ -14,6 +14,7 @@ import { useCreateMovement, useUploadEvidence, useCreateTpTransfer, useCreateTpA
 import { usePayableSuppliers, useCustomers, useInvestors, useMoneyAccounts, useExpenseCategoriesFlat, useThirdParties, useProvisions, useLiabilities, useGenericThirdParties, useRetentionRows } from "@/hooks/useMasterData";
 import { useOrgSettings } from "@/hooks/useOrgSettings";
 import { accrualThirdPartyOptions } from "@/utils/accrualThirdParties";
+import { useFinancialObligations } from "@/hooks/useFinancialObligations";
 import { effectiveRetentionAmount, isAmountEdit, suggestedRetentionAmount } from "@/utils/tpTransferRetention";
 import { usePermissions } from "@/hooks/usePermissions";
 import { formatCurrency, toLocalDateInput } from "@/utils/formatters";
@@ -94,6 +95,13 @@ export default function MovementCreatePage() {
   // menos las provisiones (accrualThirdPartyOptions) y no mira las system.
   const { data: payableLiabilitiesData } = useLiabilities(undefined, undefined, true, unscoped);
   const { data: genericData } = useGenericThirdParties(undefined, unscoped);
+  // O12: el gasto causado no se ofrece a los titulares de una obligacion ACTIVA (su
+  // saldo es de los contadores del modulo). Solo se pide en ese tipo y con el permiso
+  // del modulo; sin la lista el servidor igual rechaza con un 400 legible.
+  const { data: activeObligations } = useFinancialObligations(
+    { status: "active" },
+    type === "expense_accrual" && unscoped && hasPermission("treasury.view_obligations"),
+  );
   // plan-tp-transfer-retenciones D4: las entidades «[Retenciones] X» entran SOLO
   // al Origen del cruce. Sin el flag no sale ni una request (F2 de #75, #98 D10);
   // con alcance de recolector tampoco (#129 §8: retention-entities no esta en su
@@ -414,7 +422,7 @@ export default function MovementCreatePage() {
       case "capital_injection":
       case "capital_return": return investors.map(tpOption);
       case "commission_payment": return thirdParties.map(tpOption);
-      case "expense_accrual": return accrualThirdPartyOptions(thirdParties).map(tpOption);
+      case "expense_accrual": return accrualThirdPartyOptions(thirdParties, new Set((activeObligations ?? []).map((o) => o.third_party_id))).map(tpOption);
       case "payment_to_generic":
       case "collection_from_generic": return generics.map(tpOption);
       default: return thirdParties.map(tpOption);

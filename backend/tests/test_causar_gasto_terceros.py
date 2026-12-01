@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from app.models.expense_category import ExpenseCategory
+from app.models.financial_obligation import FinancialObligation
 from app.models.money_movement import MoneyMovement
 from app.models.third_party import ThirdParty
 from app.models.third_party_category import ThirdPartyCategory, ThirdPartyCategoryAssignment
@@ -292,3 +293,108 @@ def test_t13_la_provision_se_reconoce_por_behavior_type_no_por_nombre(client, or
     db_session.commit()
     assert client.post(URL, json=_body(a.id, cat.id), headers=org_headers).status_code == 400
     assert client.post(URL, json=_body(b.id, cat.id), headers=org_headers).status_code == 201
+
+
+# ----------------------------------- O12: el titular de una obligacion ACTIVA -----
+
+def _obligacion(db, org, tp, status="active", direction="payable"):
+    ob = FinancialObligation(
+        organization_id=org.id, third_party_id=tp.id, direction=direction,
+        monthly_rate=Decimal("2.00"), capital_balance=Decimal("1000000.00") if status == "active" else Decimal("0"),
+        pending_interest=Decimal("0"), accrual_start_period="2026-11", status=status,
+    )
+    db.add(ob)
+    db.commit()
+    return ob
+
+
+def test_t14_el_titular_de_una_obligacion_activa_se_rechaza(client, org_headers, db_session, test_organization, cat):
+    tp = _tp(db_session, test_organization, "ABDEL - Credito", "investor")
+    _obligacion(db_session, test_organization, tp)
+    b0, n0 = _bal(db_session, tp), _n_mm(db_session)
+    r = client.post(URL, json=_body(tp.id, cat.id), headers=org_headers)
+    assert r.status_code == 400, r.text
+    d = r.json()["detail"]
+    assert "ABDEL - Credito" in d and "obligación activa" in d and "Obligaciones" in d
+    assert _bal(db_session, tp) == b0 and _n_mm(db_session) == n0
+
+
+def test_t15_obligacion_saldada_si_se_acepta(client, org_headers, db_session, test_organization, cat):
+    """Solo existen los estados active|settled (no hay «anulada»); una saldada no
+    ata el saldo a los contadores y el tercero vuelve a recibir gastos."""
+    tp = _tp(db_session, test_organization, "Titular saldado", "investor")
+    _obligacion(db_session, test_organization, tp, status="settled")
+    r = client.post(URL, json=_body(tp.id, cat.id), headers=org_headers)
+    assert r.status_code == 201, r.text
+    assert _bal(db_session, tp) == -MONTO
+
+
+def test_t16_control_positivo_el_mismo_tercero_cambia_al_tener_obligacion(client, org_headers, db_session, test_organization, cat):
+    tp = _tp(db_session, test_organization, "Mismo tercero", "investor")
+    assert client.post(URL, json=_body(tp.id, cat.id), headers=org_headers).status_code == 201   # sin obligacion
+    _obligacion(db_session, test_organization, tp)
+    assert client.post(URL, json=_body(tp.id, cat.id), headers=org_headers).status_code == 400   # con obligacion activa
+    assert _bal(db_session, tp) == -MONTO  # solo el primero movio el saldo
+
+
+def test_t17_dos_obligaciones_del_mismo_tercero(client, org_headers, db_session, test_organization, cat):
+    """Una saldada + una activa: se rechaza (hay una activa). Dos saldadas: se acepta."""
+    a = _tp(db_session, test_organization, "Una activa y una saldada", "investor")
+    _obligacion(db_session, test_organization, a, status="settled")
+    _obligacion(db_session, test_organization, a, status="active")
+    b = _tp(db_session, test_organization, "Dos saldadas", "investor")
+    _obligacion(db_session, test_organization, b, status="settled")
+    _obligacion(db_session, test_organization, b, status="settled")
+    assert client.post(URL, json=_body(a.id, cat.id), headers=org_headers).status_code == 400
+    assert client.post(URL, json=_body(b.id, cat.id), headers=org_headers).status_code == 201
+
+
+@pytest.mark.parametrize("direction", ["payable", "receivable"])
+def test_t18_las_dos_direcciones_se_rechazan(client, org_headers, db_session, test_organization, cat, direction):
+    tp = _tp(db_session, test_organization, f"Titular {direction}", "investor")
+    _obligacion(db_session, test_organization, tp, direction=direction)
+    assert client.post(URL, json=_body(tp.id, cat.id), headers=org_headers).status_code == 400
+
+
+def test_t19_el_servicio_llamado_directo_rechaza_al_titular(db_session, test_organization, cat):
+    tp = _tp(db_session, test_organization, "Titular directo", "investor")
+    _obligacion(db_session, test_organization, tp)
+    n0 = _n_mm(db_session)
+    with pytest.raises(HTTPException) as e:
+        mm_service.create_expense_accrual(db_session, _data(tp.id, cat.id), test_organization.id)
+    assert e.value.status_code == 400 and "obligación activa" in e.value.detail
+    db_session.rollback()
+    assert _n_mm(db_session) == n0 and _bal(db_session, tp) == 0
+
+
+def test_t20_un_solo_predicado_con_los_traslados_de_obligaciones():
+    """#86 D4b y el gasto causado usan la MISMA funcion; el select de «obligacion
+    activa del tercero» existe una sola vez en app/."""
+    import inspect
+    import pathlib
+
+    from app.services import financial_obligation as fo
+    import ast
+    import textwrap
+
+    def _llama_al_predicado(fn):
+        """Una LLAMADA real (no el texto en un comentario) a active_obligation_of."""
+        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+        return any(
+            isinstance(n, ast.Call) and getattr(n.func, "id", None) == "active_obligation_of"
+            for n in ast.walk(tree)
+        )
+
+    assert _llama_al_predicado(fo.FinancialObligationService._validate_transfer_counterpart)
+    assert _llama_al_predicado(mm_service.create_expense_accrual)
+    # money_movement.py no consulta obligaciones por su cuenta (ni ORM ni SQL crudo):
+    # un select propio seria una segunda copia del predicado (P6/O6)
+    mm_src = pathlib.Path(inspect.getsourcefile(type(mm_service))).read_text()
+    assert "FinancialObligation" not in mm_src and "financial_obligations" not in mm_src
+    app_dir = pathlib.Path(fo.__file__).resolve().parents[1]
+    hits = [
+        str(f) for f in app_dir.rglob("*.py")
+        if "FinancialObligation.third_party_id == third_party_id" in f.read_text()
+        and 'FinancialObligation.status == "active"' in f.read_text()
+    ]
+    assert len(hits) == 1 and hits[0].endswith("financial_obligation.py"), hits
