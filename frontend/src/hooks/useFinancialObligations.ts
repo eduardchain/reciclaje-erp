@@ -15,10 +15,11 @@ interface ObligationFilters {
   status?: string;
 }
 
-export function useFinancialObligations(filters: ObligationFilters = {}) {
+export function useFinancialObligations(filters: ObligationFilters = {}, enabled: boolean = true) {
   return useQuery({
     queryKey: ["financial-obligations", "list", filters],
     queryFn: () => financialObligationService.getAll(filters),
+    enabled,
   });
 }
 

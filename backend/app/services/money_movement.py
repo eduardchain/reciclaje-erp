@@ -765,10 +765,50 @@ class CRUDMoneyMovement:
         - Aparece en P&L como gasto operativo
 
         Validaciones:
-        - Tercero debe existir y estar activo (cualquier tipo)
+        - Tercero debe existir y estar activo (cualquier tipo, MENOS provisiones,
+          entidades de sistema y titulares de una obligacion activa: 400,
+          plan-causar-gasto-terceros D2 y O12)
         - Categoria de gasto debe existir
         """
         third_party = self._validate_third_party(db, data.third_party_id, organization_id)
+
+        # plan-causar-gasto-terceros D2: un gasto causado baja el saldo del tercero
+        # (le debemos). En una PROVISION saldo negativo = fondos disponibles, asi que
+        # el gasto le SUMARIA fondos; y una entidad de sistema ([Impuestos],
+        # [Retenciones], [Prepago]) no es una contraparte. Un validador, aqui, para
+        # todo llamador del metodo (#103 D3). La provision se reconoce por
+        # behavior_type, en CUALQUIERA de sus categorias (mismo criterio que
+        # require_behavior=["provision"] de los depositos y gastos de provision).
+        if third_party.is_system_entity:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"El tercero '{third_party.name}' es una entidad del sistema y no puede recibir gastos causados",
+            )
+        from app.services.third_party import third_party as tp_service
+
+        if tp_service.has_behavior_type(db, third_party.id, ["provision"]):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"El tercero '{third_party.name}' es una provisión: un gasto causado le sumaría "
+                    "fondos disponibles. Use «Gasto desde Provisión»"
+                ),
+            )
+        # O12 de QA 1: el titular de una obligacion ACTIVA tiene su saldo atado a los
+        # contadores del modulo F (tp.balance == signo x (capital + pendientes), #69);
+        # un gasto causado lo movería por fuera. Mismo predicado que la contraparte
+        # de los traslados de obligaciones (#86 D4b).
+        from app.services.financial_obligation import active_obligation_of
+
+        if active_obligation_of(db, organization_id, third_party.id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"El tercero '{third_party.name}' es titular de una obligación activa — "
+                    "un gasto causado movería su saldo por fuera de los contadores del módulo. "
+                    "Gestione intereses y capital desde Obligaciones"
+                ),
+            )
         self._validate_expense_category(db, data.expense_category_id, organization_id)
 
         movement = self._create_movement(

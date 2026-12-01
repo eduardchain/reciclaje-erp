@@ -178,6 +178,24 @@ def _today_noon_utc() -> datetime:
     return business_today_noon()
 
 
+def active_obligation_of(
+    db: Session, organization_id: UUID, third_party_id: UUID
+) -> Optional[UUID]:
+    """Id de la obligacion ACTIVA de la que este tercero es titular, o None.
+
+    UN solo predicado para quien no debe mover el saldo de un titular por fuera de
+    los contadores del modulo (capital, intereses pendientes): la contraparte de los
+    traslados de obligaciones (#86 D4b) y el gasto causado (plan-causar-gasto-terceros
+    O12). Cualquier direccion (por pagar o por cobrar); una obligacion saldada no cuenta."""
+    return db.execute(
+        select(FinancialObligation.id).where(
+            FinancialObligation.organization_id == organization_id,
+            FinancialObligation.third_party_id == third_party_id,
+            FinancialObligation.status == "active",
+        ).limit(1)
+    ).scalar_one_or_none()
+
+
 class FinancialObligationService:
     """Obligaciones financieras bidireccionales."""
 
@@ -563,13 +581,7 @@ class FinancialObligationService:
                     "puede ser contraparte de un traslado"
                 ),
             )
-        other = db.execute(
-            select(FinancialObligation.id).where(
-                FinancialObligation.organization_id == organization_id,
-                FinancialObligation.third_party_id == third_party_id,
-                FinancialObligation.status == "active",
-            ).limit(1)
-        ).scalar_one_or_none()
+        other = active_obligation_of(db, organization_id, third_party_id)
         if other:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

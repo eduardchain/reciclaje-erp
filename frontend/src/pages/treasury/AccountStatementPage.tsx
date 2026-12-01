@@ -86,7 +86,7 @@ const EVENT_TYPE_LABELS: Record<string, string> = {
   double_entry_cancellation: "Doble Partida Cancelada",
   double_entry_commission_cancellation: "Comision DP Cancelada",
   initial_balance: "Saldo Inicial",
-  expense_accrual: "Gasto Causado (Pasivo)",
+  expense_accrual: "Gasto Causado",
   deferred_funding: "Pago Gasto Diferido",
   deferred_expense: "Cuota Gasto Diferido",
   commission_accrual: "Comisión Causada",
