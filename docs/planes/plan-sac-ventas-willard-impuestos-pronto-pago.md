@@ -1,8 +1,31 @@
 # Plan — Salidas de Plomo a Willard: impuestos precargados, base del abono a la vista y descuento por pronto pago
 
-**Versión:** v1.0 · 2026-12-01 · Eco Coder 2 · nivel **lógica** · base `develop` 85de87d · solo plan, sin código.
+**Versión:** v1.1 · 2026-12-01 · Eco Coder 2 · nivel **lógica** · base `develop` 85de87d · solo plan, sin código. (v1.0 = commit `0ca8b03`, GO CONDICIONADO de QA 2 a C1–C8; esta versión los incorpora. QA 2 revisa el diff contra `0ca8b03`.)
 **Pedido:** Johana fue a registrar su primera venta de plomo puro a Willard (Salida tipo venta #1, en borrador, tercero WILLARD VENTAS) y se trabó: tenía que agregar cuatro impuestos uno por uno y no existe el descuento por pronto pago. Lo pidió en la reunión del 1-dic (inventario Q-85: «son valores fijos» y quiere que al poner el precio «automáticamente me liquide»). Autorizado por Daniel el 1-dic para planear; no se construye antes del GO de QA 2 y la autorización de Daniel.
 **Fuentes leídas:** inventario Q-41, Q-85 y Q-86; decisiones #100, #109, #112, #136, #139 (y #71, #83, #87c, #116, #135, #144 donde el diseño las toca); código de `willard_delivery.py`, `document_tax.py` (modelo, schema y servicio), `retention_config.py`, `money_movement.py`, `reports.py` (bloque de gastos), `plant_maquila.py`, `DocumentTaxesCard.tsx`, `documentTaxRows.ts`, `WillardDeliveryDetailPage.tsx`; las dos liquidaciones (`~/sac-evidencia/2026-12-01/ventas-willard-impuestos/`).
+
+---
+
+## Cambios de v1.1 (respuesta al veredicto de QA 2 sobre `0ca8b03`)
+
+| Condición | Dónde quedó | Una línea |
+|---|---|---|
+| C1 | §3.2 «Pre-chequeos» y §6.2 | La vista previa corre los mismos tres chequeos de `liquidate`, con las mismas funciones; los de datos salen como `blocked_reason` con el texto exacto del 400 |
+| C2 | §3.2 «Forma del refactor» y §6.2 | Los helpers puros devuelven también tarifas, avisos, snapshot y unidad; diferencial contra `85de87d` sobre seis casos con conteo > 0 |
+| C3 | §3.2 «Frontera de los Decimal» y §6.2 | Coerción con `num()` en el servicio TS; caso U con strings |
+| C4 | §3.1 «Cuándo se aplica la precarga» y §6.2 | Función pura `shouldApplyTemplate`; el ref se marca al aplicar, no antes; e2e con respuestas retrasadas |
+| C5 | §3.4 (fila Movimiento) y §6.2 | El tercero es el de `_tax_context` (`sale.customer_id`); test con `customer_id` distinto de `third_party_id` |
+| C6 | §3.1 «Validación», «Derivas tras guardar» y §6.2 | Sub-modelo tipado en `OrgSettingsPayload` + prueba de que un PATCH sin la clave la borra; `templateRows` omite y avisa ante tarifa inactiva o pasada a «sobre el IVA»; una sola función `tax_server_key` compartida con `apply_taxes` |
+| C7 | §3.4 y G1 | G1 lee el orden del estado de cuenta por HTTP, también en el corte as-of |
+| C8 | §5 | Comando ampliado a 11 archivos con lista blanca esperada de **dos** (la consecuencia de C6c); cualquier otro archivo devuelve el golden a gate |
+| O-1 | §3.2 | Pista bajo la ReteFuente única del abono con el desglose «maquila + flete» |
+| O-2, O-5 | §7 | Quedan escritas como límites declarados para el informe |
+| O-3 | §3.1 | El `PUT` toma `SELECT … FOR UPDATE` sobre la fila de la organización |
+| O-4 | §8, punto 8 | UN del pronto pago: decisión de Daniel, recomendado general |
+| O-6 | §6.3 | Matriz renumerada con filas para C1–C7, O-1 y la decisión del punto 4 |
+| **Punto 4 (decisión de Daniel, 1-dic)** | §3.4, §4, §5, §6 y §8 | El pronto pago **se fragmenta por sede**: va a la sede que factura, con un bloque propio en `reports.py` (patrón D4b de #100). `reports.py` entra al cambio, así que el golden **aplica** y el «no se toca» de v1.0 se cae |
+
+**Punto abierto que sigue abierto:** el 3 (municipio del ICA) lo pregunta Daniel a Johana; no frena la construcción (los tests usan el nombre que se les dé). **El 4 quedó decidido por Daniel** en contra de la recomendación de v1.0 (fragmentar); se deja su costo escrito en §8.
 
 ---
 
@@ -11,14 +34,14 @@
 | # | Decisión | Una línea |
 |---|---|---|
 | D1 | **Plantilla de impuestos por tipo de Salida** = un setting `willard_tax_templates` por serie (`venta` / `abono`), que referencia tarifas del catálogo por id | Los % siguen viviendo en Tesorería → Retenciones (una sola fuente); la plantilla solo dice *cuáles* se proponen. Sin la clave, la Salida queda como hoy |
-| D2 | Se edita con un endpoint **estrecho** `PUT /organizations/settings/willard-tax-templates` (calco de #87c) y un bloque en Tesorería → Retenciones | Permiso `config.manage_sac_settings`; no abre el JSONB completo |
+| D2 | Se edita con un endpoint **estrecho** `PUT /organizations/settings/willard-tax-templates` (calco de #87c) y un bloque en Tesorería → Retenciones | Permiso `config.manage_sac_settings`; no abre el JSONB completo; lectura-modificación-escritura bajo `SELECT … FOR UPDATE` (O-3) |
 | D3 | **Vista previa de la base del abono**: `POST /willard-deliveries/{id}/billing-preview` (solo lectura, una sola regla compartida con `_bill_and_split`) | Quita el R8 de #136: la tarjeta conoce maquila y flete antes de liquidar, y los impuestos se precargan solos también en el abono |
 | D4 | **Pronto pago = `expense_accrual`** al cliente, con la firma de la Salida, en una categoría de sistema «Descuento pronto pago» de sección financiera | Cero tipos de movimiento nuevos; la reversa, el P&L, el estado de cuenta y el guard de Tesorería salen de código que ya existe |
 | D5 | El % del pronto pago es **configurable en la plantilla** (0,25 de partida) y **editable en pantalla**; el monto digitado es la verdad (#79 F1) | |
 | D6 | **Redondeo: se queda en centavos.** El encargo supone pesos enteros y la evidencia dice lo contrario (§1.2) | Con centavos el sistema reproduce los dos totales impresos; con pesos enteros por renglón los dos salen distintos |
 | D7 | **Base por concepto: no se construye ahora.** Una sola ReteFuente «Servicios» 4 % sobre el subtotal da exactamente lo mismo (§3.2) | Queda como punto abierto con su costo |
 | D8 | ReteICA 11 ‰ y 12,5 ‰ son **solo dato** (dos tarifas de catálogo con concepto distinto); falta confirmar el municipio | `rate_pct` es `Numeric(5,2)`: 1,10 y 1,25 caben |
-| D9 | Cambios de esquema: **una** migración aditiva en `willard_deliveries` (2 columnas nulas, tabla exclusiva SAC). El resto es código, setting y datos | Cero cambios en `document_taxes`, `retention_configs`, `reports.py` ni `money_movement.py` |
+| D9 | Cambios de esquema: **una** migración aditiva en `willard_deliveries` (2 columnas nulas, tabla exclusiva SAC). El resto es código, setting y datos | Cero cambios en las tablas `document_taxes` y `retention_configs` ni en `money_movement.py`. Toques a código compartido: la clave de duplicados de `apply_taxes` (una línea, C6c) y **un bloque nuevo en `reports.py`** para el pronto pago por sede (punto 4); por eso el golden aplica |
 
 **Dos correcciones al encargo, con su evidencia:** (1) Johana **no** redondea cada renglón a pesos: su hoja guarda decimales y solo los muestra en pesos (§1.2, `plan/redondeo_facturas.log`). (2) El dolor del abono no es la base por concepto sino que la pantalla ve el subtotal en 0 (R8 de #136); la precisión del Coordinador del 1-dic es correcta y D3 la resuelve.
 
@@ -93,9 +116,13 @@ Por qué así:
 3. **Autoservicio sin riesgo**: endpoint estrecho como el de #87c (una clave, una serie por llamada, `config.manage_sac_settings`, flag `kg_ledger_enabled`). El PATCH de superusuario sigue siendo REPLACE del diccionario completo; por eso la clave también entra a `OrgSettingsPayload` (`extra="forbid"`, tipos JSON-nativos: ids como `str`, % como `float`) y a `SETTING_DEFAULTS` **en el backend y en el frontend** (F2 de #80: sin la clave del backend, `get_org_setting` lanza `KeyError`).
 4. **El servidor no aplica la plantilla**: la pantalla la precarga y manda el payload explícito, igual que hoy (#112 D1: el sistema REGISTRA lo que Siigo emitió). El servidor sigue sin saber que existe una plantilla; no hay segundo camino de efectos.
 
-**Validación al escribir** (422, un validador, todos los puntos de entrada — #103 D3): cada `config_id` existe en la org, está activo y es usable (`config_id` y `is_active`; ICA con municipio); no hay dos tarifas de la misma clave de servidor (tipo + municipio normalizado, la regla de `apply_taxes`); si hay una tarifa `base_kind='iva'` la plantilla debe llevar `iva: true` (si no, la fila no tiene base: R4 de #136); `prompt_payment_pct` solo en `venta`, `0 < x ≤ 100`; máximo 8 tarifas; el `PUT` reemplaza **solo esa serie** y **reasigna** el diccionario (la columna no usa `MutableDict`; el test relee desde BD, #87c).
+**Tipo de la clave (C6a).** `OrgSettingsPayload` gana `willard_tax_templates` con un sub-modelo tipado, no un `dict` suelto: `WillardTaxTemplates{venta?, abono?}` → `TaxTemplate{iva: bool, config_ids: list[str] (cada uno validado como UUID, máx. 8), prompt_payment_pct: float | None}`, todos `extra="forbid"` y estrictos (JSON-nativo: ids `str`, % `float`; el `Decimal` se arma con `Decimal(str(x))` al leerlo). `OrganizationResponse.settings` es un `dict` crudo, así que la clave viaja a `useOrgSettings` sin tocar ese schema.
 
-**Referencias huérfanas** (la desventaja del setting): una tarifa desactivada después de guardar la plantilla no se borra de ella. La pantalla la **omite** y avisa en ámbar «La plantilla propone una tarifa que ya no está activa»; la plantilla guardada no cambia sola. Test U lo fija.
+**Validación al escribir** (422, un validador, todos los puntos de entrada — #103 D3): cada `config_id` existe en la org, está activo y es usable (`config_id` y `is_active`; ICA con municipio); no hay dos tarifas de la misma clave de servidor — **calculada con UNA función compartida, `tax_server_key(tax_type, municipality)` en `services/tax_entities.py` (tipo + municipio normalizado con `normalize_entity_name`), que `apply_taxes` pasa a llamar en lugar de su expresión en línea (C6c)**: una copia de la regla puede divergir, la función no; si hay una tarifa `base_kind='iva'` la plantilla debe llevar `iva: true` (si no, la fila no tiene base: R4 de #136); `prompt_payment_pct` solo en `venta`, `0 < x ≤ 100`; máximo 8 tarifas; el `PUT` reemplaza **solo esa serie** y **reasigna** el diccionario (la columna no usa `MutableDict`; el test relee desde BD, #87c). **O-3:** la lectura-modificación-escritura se hace con `SELECT … FOR UPDATE` sobre la fila de la organización, para que dos administradores que guardan series distintas a la vez no pierdan una (#87c tiene ese hueco; aquí cuesta una línea). **PATCH de superusuario (C6a):** la clave entra al payload tipado; hay un test que demuestra las dos mitades de la advertencia del runbook: el PATCH que la trae la acepta y la conserva, y **un PATCH sin ella la borra** (REPLACE del diccionario completo, `system.py:137`).
+
+**Derivas tras guardar (C6b)** — la desventaja del setting: el catálogo se sigue editando (`PATCH /retention-configs` cambia `is_active` y `base_kind`) y la plantilla guardada no se entera. `templateRows` **omite la fila y avisa en ámbar**, nunca precarga algo que bloquee Liquidar sin explicación, en tres casos: (1) la tarifa ya no existe o está desactivada («La plantilla propone una tarifa que ya no está activa»); (2) la tarifa pasó a `base_kind='iva'` y la plantilla tiene `iva: false` (una ReteIVA sin IVA bloquearía con «esta factura no tiene IVA»: «La tarifa X ahora se calcula sobre el IVA y la plantilla no incluye IVA»); (3) la clave de servidor de dos tarifas de la plantilla coincide (por ejemplo, una tarifa ICA a la que se le cambió el municipio). La plantilla guardada no cambia sola: el bloque de Tesorería muestra esas mismas tarifas marcadas «revisar». Casos U para cada una.
+
+**Cuándo se aplica la precarga (C4).** El hecho que la hace frágil: en esa página `useOrgSettings` y `useRetentionRows` cargan por separado y, mientras cargan, devuelven el default (plantilla `null`, catálogo vacío). Si el efecto corriera en el primer render con la Salida ya cargada y marcara el ref, la plantilla **nunca** se aplicaría cuando llegara después (el defecto de carrera de la precarga de la Entrada). Por eso la decisión de aplicar es una **función pura** `shouldApplyTemplate({ deliveryId, appliedFor, deliveryLoaded, settingsLoaded, configsLoaded, taxRowsEmpty, status })`: devuelve `true` solo con la Salida, los settings (`isLoading` de `useOrgSettings`) y las tarifas cargados, filas vacías y borrador/revisada, y **el ref se marca en el momento de aplicar** (incluida la aplicación de una plantilla ausente: no hay nada que esperar), nunca antes. En el abono, la precarga no espera a la vista previa: las filas nacen sin tocar y su monto se deriva de `lineAmounts`, así que se actualiza solo cuando la base llega. Hooks antes del primer `return` (#93). Casos U: las ocho combinaciones de carga (solo la completa aplica) y la no repoblación tras borrar; e2e con las respuestas de settings y tarifas retrasadas con `page.route`, que debe terminar con las filas precargadas.
 
 **Pantalla:**
 * Un util puro `templateRows(template, configs, ivaRatePct)` devuelve `TaxFormRow[]` sin tocar (monto = % × base, editable) más las huérfanas. La página de la Salida lo aplica **una vez por Salida** (ref por `delivery.id`, para no repoblar si el usuario borra filas), solo si `taxRows` está vacío, y con todos los hooks antes del primer `return` (#93).
@@ -110,8 +137,18 @@ Por qué así:
 
 **Lo que sí hay que resolver es el R8**: en un abono la pantalla ve el subtotal en 0 porque maquila y flete salen de las tarifas al liquidar. D3:
 
-* **Endpoint de vista previa** `POST /willard-deliveries/{id}/billing-preview` (permiso `sales.liquidate`, flag `kg_ledger_enabled`, solo lectura, solo borrador/revisada, solo abonos — para venta responde 400 porque ahí la pantalla ya conoce la base). Devuelve `total_kg`, y por concepto `{tariff_code, unit_price, amount}` de maquila y flete, `subtotal`, y los mismos avisos de tarifa faltante que da hoy `_bill_and_split`.
-* **Una sola regla** (lección de #146): `_bill_and_split` pasa a llamar un helper puro `_billing_amounts(db, org, total_kg)` y la vista previa llama el **mismo**; `total_kg` sale de un helper puro extraído de `_compute_lead_kg` (hoy ese método **muta** las líneas: guarda `conversion_formula_snapshot` y `kg_lead_equivalent`, así que no se puede llamar desde una ruta de lectura). Prueba de lectura pura: antes y después, las tablas de efectos no cambian, `db.dirty` está vacío y el snapshot de las líneas sigue en NULL.
+* **Endpoint de vista previa** `POST /willard-deliveries/{id}/billing-preview` (permiso `sales.liquidate`, flag `kg_ledger_enabled`, solo lectura, solo borrador/revisada, solo abonos — para venta responde 400 porque ahí la pantalla ya conoce la base). Devuelve `total_kg`, y por concepto `{tariff_code, unit_price, amount}` de maquila y flete, `subtotal`, `warnings` y `blocked_reason`.
+* **Pre-chequeos (C1; forma elegida: (b) `blocked_reason` con el texto de `liquidate`).** `liquidate` rechaza *antes* de calcular con cinco chequeos (`willard_delivery.py`: estado, líneas, `_require_scale_weights` en `:261`, `_validate_lead_products` en `:270` y el `total <= 0` al final de `_compute_lead_kg`). La vista previa los corre **en el mismo orden y con las mismas funciones**; no reescribe ningún texto:
+  * *Estado y líneas* (no liquidable, sin líneas) y *tipo venta*: **400 con el mismo texto** que `liquidate`. La pantalla no llama a la vista previa en esos casos, y un 400 es silencioso como en #146.
+  * *Los tres de datos* (peso de báscula faltante, material no marcado como plomo entregable, kg equivalente 0): **200** con `blocked_reason` = el `detail` del `HTTPException` 400 que la función compartida levanta (la vista previa lo captura; el texto sale de un solo sitio) y `subtotal`, `maquila` y `freight` en `null`. Los avisos de `_validate_lead_products` (puro en abono) y los de tarifa faltante viajan en `warnings`.
+  * *La pantalla* con `blocked_reason` no precarga base (queda en 0, como hoy), muestra el motivo en una nota ámbar bajo la tarjeta y Liquidar sigue disponible: la acción real es el árbitro. Se eligió (b) y no devolver 400 porque así la Salida dice **por qué** no hay cifra en vez de dejar la tarjeta muda, y porque evita que un 400 de datos se confunda con el silencioso de estado.
+  * *Pruebas por HTTP:* las tres causas, comparando `blocked_reason` carácter por carácter contra el 400 de `liquidate` sobre la misma Salida; el control positivo (una Salida sana devuelve cifra, y el mismo aviso de tarifa faltante que `liquidate`).
+* **Una sola regla (lección de #146) y forma del refactor (C2).** `_compute_lead_kg` hoy **muta** las líneas (`conversion_formula_snapshot`, `kg_lead_equivalent`, `unit`, `:400-409`), así que no se puede llamar desde una ruta de lectura. El refactor no cambia lo que `liquidate` hace; solo separa *calcular* de *aplicar*:
+  * `_lead_kg_by_line(db, delivery, org)` es puro: devuelve por línea `(kg, snapshot, unidad)`, los kg por etapa y el total, y levanta el mismo 400 de `total <= 0`. Conserva el orden de iteración y el cuantizado a `0,0001`. `_compute_lead_kg` pasa a llamarlo y a **aplicar** el resultado a las líneas (mismas asignaciones, mismo orden).
+  * `_billing_amounts(db, org, total_kg)` es puro y devuelve **también** las tarifas resueltas (maquila, flete, crédito a planta) y la lista de avisos de tarifa faltante, que hoy `_bill_and_split` arma dentro de su cuerpo (`:699-707`): así los dos caminos comparten la regla **y** el texto. `_bill_and_split` lo llama y sigue creando los movimientos.
+  * *Lectura pura de la vista previa:* antes y después, las tablas de efectos (movimientos, libro kg, ajustes) no cambian, `db.dirty` está vacío y el snapshot de las líneas sigue en NULL.
+  * *Diferencial contra `85de87d` (C2):* como el refactor toca `liquidate` de **toda** Salida, un plantado no basta. Se corren las mismas Salidas con el árbol de `85de87d` (worktree) y con el nuevo, cada uno sobre una copia de la misma BD, y se comparan las filas **normalizadas** (sin ids, números ni marcas de tiempo): `money_movements` (tipo, monto, tercero, categoría, `source_type`, bodega, tarifa), `kg_ledger_movements` (cuenta, delta, etapa), ajustes (tipo, cantidad, costo, `cost_adjustment`) y las columnas de la Salida (`maquila_amount`, `freight_amount`, `plant_credit_amount`, `crucible_amount`, `conversion_formula_snapshot` por línea). Seis casos, **cada uno con conteo de filas > 0** (un diferencial sobre cero filas no prueba nada): venta de puro, venta de crudo, abono material, abono batería, material sin fórmula (1:1) y abono sin tarifa de maquila. Control positivo: cambiar el cuantizado a `0,001` en `_lead_kg_by_line` debe hacer caer la comparación. Es la disciplina que tuvo el traslado de la fuente 6 en retenciones-corte.
+  * *Frontera de los `Decimal` (C3):* la respuesta de la vista previa (`total_kg`, `unit_price`, `amount`, `subtotal`) y los dos campos nuevos de la Salida (`prompt_payment_rate`, `prompt_payment_amount`) viajan como **string** en el JSON (clase (b) de #93/#97/#107/#146). El servicio TS los coerciona al entrar con `num()` (`parseBillingPreview` y la lectura de la Salida, como `parseEffectsPreview` de #146); ninguna pantalla lee el string. Caso U con strings de entrada que prueba que `lineAmounts` y el total **suman** y no concatenan.
 * La pantalla del abono usa `[maquila, flete]` como `lineAmounts`: el IVA se calcula **por línea** (D6 de #112) y todo lo demás sigue el mismo flujo. El servidor sigue derivando la base él mismo (D5 de #112, sin cambio); la vista previa es solo la sugerencia, y si falla la petición la tarjeta queda como hoy (R8: base 0, monto digitado). La clave de la consulta tiene raíz propia y se invalida al editar las líneas de la Salida.
 
 **Si Daniel quiere dos renglones de ReteFuente (punto abierto 2)**, el costo real es éste, medido con `grep base_kind`:
@@ -121,6 +158,8 @@ Por qué así:
 * En front: `types/third-party.ts`, `documentTaxRows.ts`, `DocumentTaxesCard.tsx`, `RetentionsPage.tsx`.
 
 Son ~10 archivos y una migración en tabla compartida con cuatro puntos de falla silenciosa en compras, para un resultado numérico idéntico. **Recomendación: no ahora.**
+
+**Pista en la tarjeta (O-1).** Con una sola ReteFuente, Johana verá una cifra («ReteFuente Servicios 2.868.822») donde su factura de Siigo imprime dos renglones (2.819.081 y 49.741). En una Salida de abono, bajo cada fila de ReteFuente la tarjeta muestra: «Incluye maquila + flete. Siigo la imprime en dos renglones: maquila $2.819.080,98 + flete $49.740,58». Se calcula con el mismo `pctOf` y el % de la fila sobre `[maquila, flete]`; una prop opcional `rowHint(row, amount)` de la tarjeta la inyecta (la venta normal no la pasa). Util puro y casos U (también con el % de la fila editado).
 
 ### 3.3 Punto 3 — ReteICA 11 ‰ y 12,5 ‰ (D8)
 
@@ -136,11 +175,12 @@ Lo que hay que **crear en el catálogo** (Tesorería → Retenciones; lo hace Jo
 
 | Aspecto | Cómo queda |
 |---|---|
-| Movimiento | `money_movement._create_movement(movement_type="expense_accrual", account_id=None, third_party_id=<cliente de la venta>, expense_category_id=<categoría sistema>, source_type="willard_delivery", source_id=<salida>, warehouse_id=<sede que factura>, date=liq_dt)`; el saldo se aplica a mano `customer.current_balance -= monto` (molde de `plant_maquila.py:113` y `purchase.py:1960`) |
+| Movimiento | `money_movement._create_movement(movement_type="expense_accrual", account_id=None, third_party_id=<el cliente que devuelve `_tax_context`: `sale.customer_id`, C5>, expense_category_id=<categoría sistema>, source_type="willard_delivery", source_id=<salida>, warehouse_id=<sede que factura>, date=liq_dt)`; el saldo se aplica a mano `customer.current_balance -= monto` (molde de `plant_maquila.py:113` y `purchase.py:1960`) |
 | Signo en el saldo del cliente | **menos**: baja lo que debe Willard. Con FE2227: `+106.718.801 + 20.276.572,19 − 3.041.485,83 − 2.667.970,03 − 1.173.906,81 − 266.797,00 = 119.845.213,52` |
 | Categoría | «Descuento pronto pago», de sistema (`is_system_entity`), **raíz** con `pnl_section='financiero'`, indirecta (no entra al Costo Real, #83). Get-or-create por nombre normalizado, calco de `_get_or_create_collector_category`, en un helper nuevo `services/system_categories.py` (los tres copias existentes no se tocan; limpiarlas es otro ciclo). Renombrarla crea otra en el siguiente uso: **limitación heredada de #83**, declarada |
-| P&L | El bloque `mm_filters` de `reports.py:1015-1076` ya suma `expense_accrual` a `operating_expenses` y, por la categoría, a `expenses_financial`; la utilidad neta baja el monto. **`reports.py` no se toca.** Aparece en el Reporte de Gastos (#44) bajo su categoría |
-| Estado de cuenta y cortes | Es un `MoneyMovement` confirmado con tercero: lo recogen el estado de cuenta (bloque de tesorería), el saldo as-of (fuente de movimientos) y el balance, **sin código nuevo**. Descripción: «Descuento por pronto pago {rate} % Salida de Plomo — Venta #n» |
+| P&L consolidado | El bloque `mm_filters` de `reports.py:1015-1076` ya suma `expense_accrual` a `operating_expenses` y, por la categoría, a `expenses_financial`; la utilidad neta baja el monto. **Sin cambio en el consolidado.** Aparece en el Reporte de Gastos (#44) bajo su categoría |
+| Estado de cuenta y cortes | Es un `MoneyMovement` confirmado con tercero: lo recogen el estado de cuenta (bloque de tesorería), el saldo as-of (fuente de movimientos) y el balance, **sin código nuevo**. Descripción: «Descuento por pronto pago {rate} % Salida de Plomo — Venta #n». **Orden (C7):** es un evento de tesorería (clase 1), así que sale **después** de la venta y de sus impuestos, que heredan la posición de su documento (#112 ronda 2). G1 lo lee por HTTP y afirma la secuencia: venta, los cuatro impuestos, pronto pago; y lo repite en el corte `as_of` (saldo del corte == saldo vivo). Es un orden que el plan **verifica y no asume**: si la lectura real difiere, el informe lo dice y se discute antes de seguir |
+| Tercero (C5) | El mismo que usa `_tax_context` (`sale.customer_id`), y de ahí sale el descuento del saldo. La Salida admite `customer_id` en el payload de liquidar (`data.customer_id or delivery.third_party_id`, `:517`), así que `delivery.third_party_id` sería el tercero equivocado cuando difieren. Prueba con ambos distintos: el descuento cae en el cliente de la venta y anular lo devuelve |
 | Caja | `expense_accrual` no está en `INFLOW/OUTFLOW`: no mueve flujo de caja (es causado) |
 | Reversa | Anular la Salida: `_reverse_liquidation` paso 4 ya lo revierte (`_reverse_effects`, rama `expense_accrual`) y marca `annulled`; el plan solo agrega el reseteo de las dos columnas nuevas. Desde Tesorería no se puede anular (guard por `source_type == 'willard_delivery'` ya existe) |
 | Persistencia en la Salida | `willard_deliveries.prompt_payment_rate Numeric(7,4)` y `prompt_payment_amount Numeric(15,2)` (nulas; CHECK `(rate IS NULL) = (amount IS NULL)`), igual que `crucible_amount` (#107). Migración aditiva en **tabla exclusiva SAC**. El endpoint arma la respuesta campo por campo (trampa #95): se prueba **por HTTP** |
@@ -148,11 +188,21 @@ Lo que hay que **crear en el catálogo** (Tesorería → Retenciones; lo hace Jo
 | Guard | `monto + Σ retenciones < subtotal + IVA` (422 con el mensaje de #112). Va en el servicio de la Salida, después de `_apply_document_taxes`, y **no** dentro de `apply_taxes` (compartido por compras y ventas) |
 | Base | El **subtotal sin IVA** (la hoja: 0,25 % × 106.718.801 = 266.797); no reduce la base de las retenciones (la hoja calcula ReteFuente sobre los 106.718.801 enteros) |
 | Atomicidad | Dentro de la transacción única de `liquidate` (D14 de #93): si cualquier paso falla, el rollback no deja nada |
-| **P&L por sede** | `reports.py:1022` aplica `_not_by_sede` al bloque de gastos, así que el descuento aparece en el **consolidado** y vale **$0 por sede**: el P&L de Circunvalar (que factura, Q-30) mostraría $266.797 de utilidad de más en este caso. Es la misma situación de todo gasto de SAC hoy (E4 pendiente) y es «faltan cosas», no «hay una cosa mal» (criterio de #109). Arreglarlo exige un bloque nuevo en `reports.py` (patrón D4b de #100) y por eso golden: **punto abierto 4**, recomendado no ahora |
+| **P&L por sede (decisión de Daniel, punto 4)** | El descuento va a **la sede que factura** (`billing_warehouse_id` de la Salida, Q-30 y #107 D5): el movimiento nace con `warehouse_id = billing_wh`. `reports.py:1022` aplica `_not_by_sede` al bloque de gastos, así que ese bloque lo deja en $0 por sede; se agrega, **junto al bloque D4b de `service_income_accrual` (`reports.py:1089`)**, **un bloque propio** que solo corre con `by_sede` y suma al **mismo acumulador del rubro financiero** (ver «Bloque nuevo» abajo). Con eso el P&L de Circunvalar baja $266.797 en el caso FE2227 y deja de mostrar utilidad de más |
 
 **¿El 0,25 % es configurable?** Sí, en dos niveles: en la plantilla de venta (`prompt_payment_pct`) y editable por documento en la pantalla (como cualquier impuesto, #79 F1). Johana dice «valores fijos»: eso se cumple porque la plantilla lo propone solo; que sea editable no le cuesta nada y cubre el día que otro cliente pida 0,5 %. Sin `prompt_payment_pct` en la plantilla no se ofrece la fila.
 
 **Alternativas descartadas:** (a) *fila en `document_taxes`*: esa tabla exige una entidad `[Impuestos]` y es de impuestos (CHECK de tipos, mapa de signos, cero efecto en el P&L por diseño, #112 D7), y el pronto pago no tiene entidad ni es un impuesto: forzarlo ahí rompe el cero-P&L que sostiene a las otras filas. (b) *Tipo de movimiento nuevo*: costaría la terna de signos en 7 sitios (#67/#69/#86) para algo que `expense_accrual` ya expresa.
+
+**Bloque nuevo en `reports.py` (punto 4).** Calco de D4b (#100), con tres reglas escritas porque cada una evita un defecto distinto:
+
+1. **Corre solo con `by_sede`** (`if by_sede:`). En el consolidado el bloque de gastos ya suma el movimiento; si el bloque nuevo también corriera ahí, el descuento contaría **dos veces**. Es la mitad del par de plantados P-doble.
+2. **Filtra por la bodega** (`MoneyMovement.warehouse_id == warehouse_id`). Sin ese filtro, **las dos sedes** verían el descuento y CV + JM ≠ consolidado.
+3. **Solo el movimiento del pronto pago, no todo `expense_accrual` de una Salida.** La firma `source_type='willard_delivery'` la comparten otros dos emisores: el diferencial del crisol y el reparto de abonos de `plant_maquila` (#116), que hoy valen $0 por sede y **no se mueven en este ciclo**. El discriminante es la **categoría de sistema** «Descuento pronto pago»: el bloque resuelve su id con el mismo helper de `system_categories` (lectura, sin crearla; si no existe, el bloque no suma nada) y filtra `expense_category_id == id`.
+
+El bloque agrupa por categoría y por cada fila hace lo mismo que el bloque principal: suma a `operating_expenses`; clasifica con `section_map` (la categoría es `financiero`, así que va a `expenses_financial`; si Johana la reclasifica en Config, el rubro la sigue, como cualquier gasto, #71); y agrega su renglón a `expenses_by_cat`. Así la identidad `expenses_operating + expenses_depreciation + expenses_financial == operating_expenses` sigue cerrando por construcción. Ninguna línea nueva del response ni de la conciliación (#59): es el mismo acumulador, y el schema y el frontend no cambian.
+
+**Lo que NO arregla** (límite declarado): los gastos de SAC siguen en $0 por sede hasta E4, con estas dos excepciones del pronto pago y de la factura de maquila (#100 D4b). Entonces **CV + JM ≠ consolidado** en `operating_expenses` apenas exista cualquier otro gasto; la propiedad CV + JM = consolidado vale **para el pronto pago**, que es lo que el test de oro afirma (§6.1 G4), no para el rubro entero. Y como la Salida factura en una sede y su inventario sale de otra (Q-30), el descuento queda en la que factura, no en la de la bodega física.
 
 ### 3.5 Punto 5 — Redondeo (D6)
 
@@ -168,23 +218,43 @@ Lo que hay que **crear en el catálogo** (Tesorería → Retenciones; lo hace Jo
 * `api/v1/endpoints/willard_deliveries.py`: ruta de vista previa; la respuesta de la Salida arma los dos campos nuevos.
 * `models/willard_delivery.py` + migración (2 columnas + CHECK).
 * `services/system_categories.py` (nuevo, get-or-create con `pnl_section`).
+* `services/tax_entities.py` (`tax_server_key`) y una línea en `services/document_tax.py` (C6c).
+* `services/reports.py`: el bloque del pronto pago por sede (§3.4). Es el único cambio de `reports.py`.
 * `schemas/organization.py` + `utils/org_settings.py` (clave y default) + `services/organization.py` + `api/v1/endpoints/organizations.py` (endpoint estrecho y su validación).
 
-**F2 — frontend:** `utils/documentTaxRows.ts` (`templateRows`), `components/shared/DocumentTaxesCard.tsx` (prop `extraDeduction`), `pages/willard/WillardDeliveryDetailPage.tsx` (precarga, vista previa del abono, fila de pronto pago), `pages/treasury/RetentionsPage.tsx` (bloque de plantillas), `hooks/useOrgSettings.ts` (default), `hooks/useWillardDeliveries.ts` + servicio + tipos (vista previa y pronto pago).
+**F2 — frontend:** `utils/documentTaxRows.ts` (`templateRows`, `shouldApplyTemplate`, la pista de la ReteFuente), `components/shared/DocumentTaxesCard.tsx` (props opcionales `extraDeduction` y `rowHint`), `pages/willard/WillardDeliveryDetailPage.tsx` (precarga, vista previa del abono, fila de pronto pago), `pages/treasury/RetentionsPage.tsx` (bloque de plantillas), `hooks/useOrgSettings.ts` (default), `hooks/useWillardDeliveries.ts` + servicio + tipos (vista previa y pronto pago).
 
 **F3 — datos y runbook:** `scripts/seed_sac_org.py` (solo local, §3.3); el seeder **no** conoce `willard_tax_templates`, así que la conserva (D11 de #116: conserva las claves ajenas).
 
-**No se toca:** `document_tax.py` (modelo, schema, servicio), `retention_config.py`, `reports.py`, `money_movement.py`, `sale.py`, `purchase.py`, `taxRows.ts`.
+**Se edita en compartido (mínimo):** `services/document_tax.py` (una línea, C6c), `services/tax_entities.py` (función nueva) y **`services/reports.py` (un bloque nuevo, punto 4)**. **No se toca:** el modelo y el schema de `document_taxes`, `retention_config.py`, `money_movement.py`, `sale.py`, `purchase.py`, `taxRows.ts`.
 
 ---
 
 ## 5. No regresión (punto 6) y golden
 
 * **Datos y payload:** todo lo nuevo es opcional y de default inerte: la clave de settings ausente = `None`; `prompt_payment` ausente = camino de hoy byte a byte; las dos columnas son nulas; los dos campos de respuesta salen `null`. Costa y Meta no tienen `kg_ledger_enabled`: el router de Salidas da 403 y `apply_taxes`/`_require_flag` y el nuevo `_apply_prompt_payment` lo repiten (**el par con/sin flag es la red**, #99).
-* **Código compartido que se toca:** ninguno de los tres que preocupan. `document_taxes` (modelo, schema, servicio), `reports.py` y `money_movement.py` quedan **sin diff**. Lo único compartido es la rama de `expense_accrual` de `_reverse_effects` y el bloque de gastos del P&L, que **se usan sin cambio**.
-* **Golden: no aplica, medido, y se re-mide al construir.** `CAPTURES` (14 entradas, 11 rutas: P&L ×3, balance ×4, cash flow, cuentas, bodegas, movimientos, gastos ×2, rentabilidad por UN) no toca Salidas ni plantillas, y ninguna orgs cliente tiene filas de la categoría ni del movimiento nuevo. El comando que lo sostiene, a correr sobre el árbol final y pegar en el informe: `git diff --name-only <base>..HEAD -- backend/app/services/reports.py backend/app/services/document_tax.py backend/app/models/document_tax.py backend/app/services/money_movement.py` → **vacío**. Si ese diff deja de estar vacío (por ejemplo si se toma el punto abierto 4), el golden vuelve a ser gate y se corre con control positivo y procedencia (#110, #112).
-* **Parity check y migración:** `schema_parity_check.py` en DIFF CERO; subida/bajada/subida limpia. Nota de rollback (calco de #112): bajar la migración borra las dos columnas pero deja el `expense_accrual` vivo y el saldo del cliente; con pronto pago ya capturado hay que **anular esas Salidas antes de bajar**.
-* **Guardas de autor** (siempre en las dirigidas): `test_reloj_de_negocio.py`, `test_advisory_locks.py`, `test_crucible_charges.py`. La fecha del movimiento es `liq_dt = business_today_noon()` (un solo reloj por evento, #91).
+* **Código compartido que se toca:** el modelo y el schema de `document_taxes` y `money_movement.py` quedan **sin diff**. Se edita: **una línea** de `apply_taxes` (la clave de duplicados llama a `tax_server_key`, C6c), la función nueva en `tax_entities.py`, y **`reports.py` con un bloque nuevo** (punto 4). La rama de `expense_accrual` de `_reverse_effects` se usa sin cambio. El refactor de `apply_taxes` es de comportamiento idéntico y lo sostiene un test de equivalencia sobre tipos × municipios (con acentos y mayúsculas), más las pruebas de duplicados que ya existen.
+* **Golden: APLICA** (decisión de Daniel sobre el punto 4: `reports.py` entra al cambio; la v1.0 decía «no aplica» porque el archivo no se tocaba). Costa y Meta, 16 capturas por org = 32, con `golden_run.sh` y las guardas de procedencia y de manifiesto de #99, #110 y #112. **La predicción por captura se escribe antes de correr**: las 32 deben salir **byte a byte iguales**, porque las dos organizaciones no tienen una sola fila de la categoría ni Salidas con pronto pago y el bloque nuevo solo corre con `by_sede`, que ninguna de las 14 entradas de `CAPTURES` usa (ninguna manda `warehouse_id` al P&L).
+* **El control positivo del golden** (sin él, «0 diffs» y «comparé viejo contra viejo» son el mismo resultado, #110): el golden de este ciclo **no puede** mostrar una diferencia producida solo por el código nuevo, porque el código nuevo solo se ejerce por sede. Por eso el control es de la **otra dirección**, la del doble conteo:
+  1. Sobre una **copia** de la BD de Costa se planta un `expense_accrual` con la categoría de sistema «Descuento pronto pago», `source_type='willard_delivery'` y `warehouse_id` de una bodega. Las dos puntas del golden (develop-HEAD y árbol de trabajo) corren sobre esa misma copia.
+  2. Con el árbol correcto, las 32 capturas siguen **iguales**: el consolidado ya sumaba ese movimiento y el bloque nuevo no corre sin sede.
+  3. Con el plantado «el bloque corre también en consolidado» (P26 de §6.3), el golden debe dar **diff en las capturas de P&L** (`pnl_period`, `pnl_june`, `pnl_monthly`), con la predicción de cuáles y de cuánto escrita antes (el monto plantado, una vez de más). Si no cae, el golden no vigila lo que dice vigilar y el hallazgo va a QA 2 antes de seguir.
+  4. La prueba de vida de procedencia (#110): los dos puertos son códigos distintos (`:8001` expone la función nueva del bloque, `:8002` no) y se escribe antes de capturar.
+  Por sede el golden no llega; ahí la red es G4 (§6.1) y los plantados P25–P29, que **sí** comparan CV, JM y consolidado.
+* **Comando de alcance** (C8), con la salida pegada en el log del informe; ya no se espera «sólo dos archivos» sino **tres**:
+
+```
+git diff --name-only <base>..HEAD -- \
+  backend/app/services/reports.py backend/app/services/document_tax.py \
+  backend/app/models/document_tax.py backend/app/services/money_movement.py \
+  backend/app/api/v1/endpoints/money_movements.py backend/app/models/money_movement.py \
+  backend/app/models/expense_category.py backend/app/services/sale.py \
+  backend/app/services/purchase.py backend/app/services/retention_entities.py \
+  backend/app/services/tax_entities.py
+```
+
+**Salida esperada: exactamente tres archivos**: `reports.py` (el bloque), `document_tax.py` (una línea) y `tax_entities.py` (la función nueva). Cualquier otro nombre —`money_movement.py`, `sale.py`, `purchase.py`, `expense_category.py`, `money_movements.py`— es un alcance que el plan no declaró y se discute con QA 2 antes de seguir. Además, con el árbol final: `select count(*) from document_taxes` por organización contra la réplica de desarrollo, para dejar escrito que las seis organizaciones que no son SAC tienen 0 filas.
+* **Costo declarado para el informe:** el cambio de `reports.py` re-presenta el P&L **por sede de SAC** (el descuento de una Salida con pronto pago baja a la sede que factura). SAC no tiene hoy una sola Salida con pronto pago, así que el primer día no cambia ningún número; en producción el bloque solo se ejerce desde la primera Salida liquidada con el campo.
 
 ---
 
@@ -194,43 +264,84 @@ Lo que hay que **crear en el catálogo** (Tesorería → Retenciones; lo hace Jo
 
 | Caso | Se afirma |
 |---|---|
-| **G1 FE2227** (venta, PLO-PUR 16.667 kg × 6.403, plantilla de venta) | Cada renglón en centavos: IVA `20.276.572,19`, ReteIVA `3.041.485,83` (sobre el IVA), ReteFuente `2.667.970,03`, ICA `1.173.906,81`, pronto pago `266.797,00`; delta del saldo del cliente `119.845.213,52`; `round(total, 0) == 119.845.214`; `base_amount` de cada fila; el `expense_accrual` existe con categoría financiera y firma; `expenses_financial` del P&L sube 266.797; estado de cuenta con saldo corrido == saldo vivo (#55) y el mismo saldo en el corte as-of |
+| **G1 FE2227** (venta, PLO-PUR 16.667 kg × 6.403, plantilla de venta) | **Orden del estado de cuenta de Willard leído por HTTP (C7): venta, los cuatro impuestos y después el pronto pago; igual en el corte `as_of`.** Cada renglón en centavos: IVA `20.276.572,19`, ReteIVA `3.041.485,83` (sobre el IVA), ReteFuente `2.667.970,03`, ICA `1.173.906,81`, pronto pago `266.797,00`; delta del saldo del cliente `119.845.213,52`; `round(total, 0) == 119.845.214`; `base_amount` de cada fila; el `expense_accrual` existe con categoría financiera y firma; `expenses_financial` del P&L sube 266.797; estado de cuenta con saldo corrido == saldo vivo (#55) y el mismo saldo en el corte as-of |
 | **G2 FE2226** (abono_material, PLO-LIN 33.608,5 kg, tarifas 2.097 y 37, plantilla de abono) | La **vista previa** devuelve `70.477.024,50` + `1.243.514,50` = `71.720.539,00` y esos mismos montos quedan en la Salida al liquidar (una sola regla); IVA por línea `13.626.902,42`; ReteIVA `2.044.035,36`; ReteFuente 4 % única `2.868.821,56` (= suma de las dos de la hoja); ICA 1,25 % `896.506,74`; delta del saldo `79.538.077,76`, `round == 79.538.078`; sin pronto pago |
+| **G4 Pronto pago por sede (punto 4)** | Sobre el escenario FE2227 con dos bodegas que se comportan como CV (factura) y JM (la bodega física de la que sale el plomo): `expenses_financial` de **CV** sube 266.797 y el de **JM** no cambia; el **consolidado** sube 266.797 **una sola vez**; `CV + JM == consolidado` **en `expenses_financial`** (y en el renglón de `expenses_by_cat` de la categoría), con el escenario sin otros gastos. Mismo patrón en `operating_expenses` y en `net_profit`. **Conciliación (#59):** `test_reconciliation_residual_zero` extendido con una venta con pronto pago → residual 0 (tolerancia $1). Control positivo: con la misma venta **sin** pronto pago, los tres valores de CV quedan en 0, o el test no distinguiría un descuento fragmentado de uno que nunca se emitió. **Anular la Salida** devuelve CV, JM y consolidado a 0 |
 | **G3 equivalencia ReteFuente** | Una sola fila 4 % sobre el subtotal == dos filas 4 % sobre maquila y flete, al centavo (fija D7: si un día las tasas difieren, este test dice que la equivalencia se acabó) |
 
 ### 6.2 Resto de la matriz
 
-* **Vista previa:** solo lectura (tablas antes/después, `db.dirty`, snapshot NULL); 400 en venta y en estados no liquidables; 403 sin permiso **con control positivo** (rol con `sales.view` sin `sales.liquidate`, el admin bypassa y no prueba nada, #29/#111); 403 sin flag; tarifa faltante → el mismo aviso que `liquidate`.
+* **Vista previa:** solo lectura (tablas antes/después, `db.dirty`, snapshot NULL); 400 en venta y en estados no liquidables; 403 sin permiso **con control positivo** (rol con `sales.view` sin `sales.liquidate`, el admin bypassa y no prueba nada, #29/#111); 403 sin flag; tarifa faltante → el mismo aviso que `liquidate`. **C1:** las tres causas de datos (peso faltante, material no marcado, kg 0) devuelven `blocked_reason` idéntico al 400 de `liquidate` y sin cifra; control positivo con una Salida sana. **C2:** el diferencial de los seis casos contra `85de87d`, con conteos > 0 y su control positivo (§3.2).
+* **Frontera (C3):** U con strings de entrada: `lineAmounts`, `subtotal` y el total suman; `prompt_payment_*` de la Salida llega como número.
+* **Precarga (C4):** U de `shouldApplyTemplate` (las ocho combinaciones de carga, no repoblar tras borrar, ref marcado solo al aplicar); e2e con settings y tarifas retrasados.
+* **Tercero (C5):** Salida con `customer_id` distinto de `third_party_id`: el descuento y los impuestos caen en el cliente de la venta; anular los devuelve.
+* **Plantilla (C6):** PATCH de superusuario con y sin la clave (la acepta; sin ella la borra); `tax_server_key` equivale a la expresión que reemplaza (producto tipos × municipios con acentos y mayúsculas) y el 422 de «dos tarifas de la misma clave» usa esa misma función; U de `templateRows` ante tarifa inactiva, pasada a «sobre el IVA» sin IVA en la plantilla, y claves de servidor repetidas.
+* **Pista (O-1):** U de la pista de ReteFuente (suma de los dos renglones == la fila, al centavo; con el % editado).
 * **Pronto pago:** solo venta (422 en abono); sin flag 422; guard `monto + retenciones ≥ total`; categoría get-or-create idempotente, sección `financiero`, indirecta; rollback total si falla un paso posterior; round-trip al anular (saldo del cliente y estado de cuenta vuelven al inicio, `reverted`/`annulled`); anular desde Tesorería → 422; la respuesta HTTP trae `prompt_payment_*` (trampa #95).
 * **Plantilla:** validaciones de escritura (id inexistente, de otra org, inactiva, dos tarifas de la misma clave, reteIVA sobre IVA sin IVA, % fuera de rango, pronto pago en abono, clave desconocida `extra="forbid"`); el `PUT` conserva los flags y la otra serie (relectura desde BD); RBAC con control positivo; 403 sin flag; **el seeder no pisa la plantilla** (corrida de provisión encima).
 * **Par con/sin flag:** org sin `kg_ledger_enabled` → endpoints 403 y `prompt_payment` en un payload crudo → 422; Salida sin plantilla → payload idéntico al de hoy.
 * **Front (U, funciones puras):** `templateRows` (orden, huérfanas, ReteIVA sobre IVA, IVA por línea), pronto pago `pctOf` y edición, `extraDeduction` en el total y en el guard, precarga única por Salida.
 * **e2e a 1440 y 390** (con control positivo de una Salida sin plantilla que queda vacía): venta — al digitar el precio aparecen las 5 filas con los montos de FE2227 al centavo, se edita una, se borra otra, liquida, el detalle muestra impuestos y pronto pago; abono — la tarjeta muestra la base y los montos de FE2226 **antes** de liquidar; bloque de plantillas en Tesorería; anular y ver el saldo volver. Leído por HTTP y por pantalla (no basta uno solo).
 
-### 6.3 Plantado (matriz que se commitea **antes** de plantar)
+### 6.3 Plantado (matriz que se commitea **antes** de plantar, con su predicción escrita)
 
-Defectos previstos y la caída esperada (la «diagonal»; los que caen de más por vías compartidas se declaran «al menos estos», regla de #111): P1 signo del pronto pago `+` → G1; P2 pronto pago sin la sección financiera → G1 (P&L); P3 la vista previa llama una copia de la regla (cuantización distinta) → G2; P4 la vista previa muta las líneas → test de lectura pura; P5 `_apply_prompt_payment` antes de `_apply_document_taxes` (guard sin IVA) → guard; P6 olvidar el reseteo de columnas al anular → round-trip; P7 pronto pago permitido en abono → 422 de abono; P9 el `PUT` pisa la otra serie → test de conservación; P10 el `PUT` muta in-place sin reasignar → relectura; P11 plantilla acepta tarifa inactiva → validación; P12 precarga repuebla tras borrar → U; P13 `extraDeduction` fuera del guard → U; P14 `pctOf` a pesos enteros → G1/G2 (centavos). El colapso de un tipo con varias tarifas (#139) se re-planta aquí porque `templateRows` usa el mismo `taxTypeOptions`.
+Cada fila es un defecto y el test que debe caer (la «diagonal»). Los que caigan **de más** por vía compartida se declaran «al menos estos» (regla de #111); la matriz commiteada no se reescribe después.
+
+| # | Defecto plantado | Cae |
+|---|---|---|
+| P1 | Signo del pronto pago `+` en el saldo del cliente | G1 |
+| P2 | Categoría creada sin `pnl_section='financiero'` | G1 (P&L) |
+| P3 | La vista previa usa una copia de la regla (cuantización distinta) | G2 |
+| P4 | La vista previa muta las líneas (snapshot / `kg_lead_equivalent`) | lectura pura |
+| P5 | `_apply_prompt_payment` antes de `_apply_document_taxes` (guard sin IVA) | guard |
+| P6 | No se resetean las dos columnas al anular | round-trip |
+| P7 | Pronto pago permitido en abono | 422 de abono |
+| P8 | El `PUT` pisa la otra serie | conservación |
+| P9 | El `PUT` muta in-place sin reasignar | relectura de BD |
+| P10 | La plantilla acepta una tarifa inactiva | validación |
+| P11 | La precarga repuebla tras borrar filas | U |
+| P12 | `extraDeduction` fuera del guard de total | U |
+| P13 | `pctOf` redondeado a pesos enteros | G1 y G2 |
+| P14 | La vista previa sin los tres pre-chequeos (C1) | las tres causas de C1 |
+| P15 | El refactor cambia `liquidate`: cuantizado `0,0001` → `0,001` en `_lead_kg_by_line` (C2) | **diferencial** (y «al menos estos» las dirigidas de Salidas) |
+| P16 | `Decimal` sin coerción en el servicio TS (C3) | U con strings |
+| P17 | La precarga marca el ref antes de cargar settings y tarifas (C4) | U de `shouldApplyTemplate` y e2e retrasado |
+| P18 | El pronto pago al `delivery.third_party_id` (C5) | test de `customer_id` distinto |
+| P19 | `templateRows` precarga una ReteIVA sin IVA (C6b) | U |
+| P20 | La validación de la plantilla usa una copia de la clave de servidor (C6c) | equivalencia + 422 de claves repetidas |
+| P21 | PATCH de superusuario sin la clave en el payload tipado (C6a) | test del PATCH |
+| P22 | El MM del pronto pago fechado un día antes (C7) | orden de G1 |
+| P23 | Sin la pista de la ReteFuente (O-1) | U de la pista |
+| P24 | Un tipo con varias tarifas colapsa a una opción (#139) | U de `templateRows` |
+| P25 | El bloque del pronto pago por sede sin el filtro `warehouse_id == warehouse_id` (las dos sedes lo ven) | G4 (`CV + JM ≠ consolidado`; JM sube 266.797) |
+| P26 | El bloque corre también **en consolidado** (doble conteo) | G1 (`expenses_financial` sube 2 × 266.797) y G4; y el **golden con copia plantada** (§5), que debe dar diff en las tres capturas de P&L |
+| P27 | El bloque sin el discriminante de categoría (suma todo `expense_accrual` con `source_type='willard_delivery'`) | un test de G4 con una venta de **puro** que además emite el diferencial del crisol a planta: CV sube de más |
+| P28 | El bloque suma a `operating_expenses` pero no al rubro (`expenses_financial`) | la identidad de rubros del test de oro de #71 |
+| P29 | El bloque sin el renglón en `expenses_by_cat` | G4 (renglón de la categoría en la sede) |
+
+Notas de lectura de la matriz. P26 es el único que el golden **debe** ver; P25 y P27 solo existen por sede. Un plantado en `reports.py` es **vía compartida** de todos los tests de P&L: puede caer de más y se declara «al menos estos» (#111).
 
 ---
 
 ## 7. Qué NO hace este plan
 
 * No cambia `base_kind`, `apply_taxes`, `revert_taxes` ni el catálogo (D7).
-* No fragmenta el pronto pago por sede (punto abierto 4).
 * No aplica la plantilla a la venta normal de SAC ni a compras.
 * No renombra «Willard S.A» (Q-86 sigue aparte; el plan no depende del nombre).
 * No le da rótulo propio al descuento en el estado de cuenta: sale como `expense_accrual` («Gasto causado» en el mapa de tipos, `money_movements.py:77`) y su descripción dice «Descuento por pronto pago»; un rótulo propio costaría tocar el mapa compartido.
 * No migra datos: la Salida #1 en borrador se liquida con el flujo nuevo.
+* **Límites declarados para el informe:** (O-2) la categoría «Descuento pronto pago» se reconoce por nombre normalizado entre las de sistema activas; una creada a mano por Johana, o una inactiva, hace que el sistema cree otra (síntoma: dos categorías con el mismo nombre en el Reporte de Gastos); es la limitación de #83. (O-5) El servidor no verifica `rate × base == monto` del pronto pago: el monto digitado es la verdad (#79 F1), igual que en los impuestos; el % es informativo.
 
 ## 8. Puntos abiertos para Daniel (con recomendación)
 
 1. **Redondeo.** Recomendado: **centavos** (D6; el sistema reproduce los dos totales impresos; pesos enteros los desviaría ±$1). Solo cambiaría si Johana confirma que Siigo imprime pesos enteros; la evidencia (§1.2 y la FE 2127 de #112 con centavos) dice que no.
 2. **¿Dos renglones de ReteFuente en el abono?** Recomendado: **no ahora**; una ReteFuente «Servicios» 4 % da el mismo valor. Si Johana los quiere separados para sus declaraciones: ~10 archivos, una migración en tabla compartida y cuatro puntos de compras que hay que invertir (§3.2). Se decide el día que las tasas difieran o ella lo pida.
-3. **Municipio del ReteICA** (Cazucá o Soacha): la entidad `[Impuestos] ICA <municipio>` y las dos tarifas dependen de ese nombre. Recomendado: preguntarle a Johana antes de crear las tarifas; no bloquea la construcción (los tests usan el nombre que se les dé).
-4. **Pronto pago por sede.** Recomendado: **dejarlo en el consolidado** y declarar que Circunvalar sale $266.797 arriba en este caso; fragmentarlo cuesta un bloque en `reports.py` y vuelve el golden gate duro. Daniel decide si le importa hoy.
+3. **Municipio del ReteICA** (Cazucá o Soacha) — **ABIERTO**: el Coordinador se lo pregunta a Johana por Daniel antes de crear las tarifas en producción. La entidad `[Impuestos] ICA <municipio>` y las dos tarifas dependen de ese nombre. Recomendado: no crear las tarifas hasta tener la respuesta; no bloquea la construcción (los tests usan el nombre que se les dé).
+4. **Pronto pago por sede — DECIDIDO por Daniel (1-dic), en contra de la recomendación de v1.0: se fragmenta.** Va a la sede que factura con un bloque propio en `reports.py` (§3.4); `reports.py` entra al cambio y el golden aplica (§5). Quedan como costos declarados: el golden de Costa y Meta no ejerce el bloque (solo corre por sede) y su control positivo es de doble conteo; y SAC sigue con los demás gastos en $0 por sede hasta E4.
 5. **Quién edita la plantilla.** Recomendado: `config.manage_sac_settings` (administradores, como los centros Willard); Johana es administradora.
 6. **¿La plantilla también para la venta normal de SAC?** Recomendado: **no**; Johana vende por Salidas y la venta normal no tiene operación. Está indexada por serie, extenderla es barato.
 7. **Categoría por nombre** (limitación de #83): renombrar «Descuento pronto pago» en Config crea otra al siguiente uso. Recomendado aceptarla, como en comisiones de recolector y maquila; el arreglo (un `system_code` en categorías) es de otro ciclo.
+8. **UN del pronto pago (O-4 de QA 2).** Hoy es un gasto general: en «Rentabilidad por UN» se prorratea entre bodegas como cualquier gasto de SAC. `_create_movement` ya admite `business_unit_id`, así que imputarlo a la UN del plomo es posible. Recomendado: dejarlo general (no hay pedido de Johana de verlo por UN); decide Daniel.
 
 ## 9. Runbook de producción (después del deploy, sin tocar la base)
 
@@ -241,4 +352,4 @@ Defectos previstos y la caída esperada (la «diagonal»; los que caen de más p
 
 ## 10. Gates y orden de entrega
 
-Orden fijo (CLAUDE.md, 17-nov): plan → GO de QA 2 → autorización de Daniel → construcción (lint y tests nuevos del autor) → **QA pasada 1** (patch, sha256 del patch, base y sha256 por archivo; el árbol queda quieto) → correcciones → gates (dirigidas del `grep` de la superficie, plantado contra la matriz de §6.3, guardas del árbol, parity y migración up/down/up, e2e 1440/390, golden «no aplica» **medido** con el comando de §5) → **QA pasada 2** → commit a develop. Suite completa diferida al checkpoint. Push y deploy solo con el OK de Daniel.
+Orden fijo (CLAUDE.md, 17-nov): plan → GO de QA 2 → autorización de Daniel → construcción (lint y tests nuevos del autor) → **QA pasada 1** (patch, sha256 del patch, base y sha256 por archivo; el árbol queda quieto) → correcciones → gates (dirigidas del `grep` de la superficie, plantado contra la matriz de §6.3, guardas del árbol, parity y migración up/down/up, e2e 1440/390, golden que **aplica** (32 capturas, con control positivo y procedencia) y el comando de alcance de §5) → **QA pasada 2** → commit a develop. Suite completa diferida al checkpoint. Push y deploy solo con el OK de Daniel.
