@@ -1,11 +1,14 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { transferService, type TransferFilters } from "@/services/transfers";
 import { getApiErrorMessage } from "@/utils/formatters";
 import { invalidateAfterTransfer } from "@/utils/queryInvalidation";
 import type {
   TransferDispatchCreate,
+  TransferReceiveLine,
   TransferReceiveRequest,
+  TransferResolveLine,
   TransferResolveRequest,
 } from "@/types/transfer";
 
@@ -35,6 +38,57 @@ export function usePendingTransfersCount(): number {
     staleTime: 30_000,
   });
   return data?.pending_receipt_count ?? 0;
+}
+
+function useDebounced<T>(value: T, ms: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const handle = setTimeout(() => setDebounced(value), ms);
+    return () => clearTimeout(handle);
+  }, [value, ms]);
+  return debounced;
+}
+
+export type TransferPreviewRequest =
+  | { kind: "receive"; lines: TransferReceiveLine[] }
+  | { kind: "resolve"; lines: TransferResolveLine[] };
+
+const PREVIEW_DEBOUNCE_MS = 400;
+
+/**
+ * Vista previa de kg de plomo y maquila ANTES de confirmar (solo lectura: el
+ * servidor corre la misma regla que la acción real).
+ *
+ * - La clave del query es el JSON de las líneas completas, con debounce de 400 ms:
+ *   una ráfaga de digitación es UNA petición.
+ * - `placeholderData` deja la respuesta anterior a la vista mientras llega la
+ *   nueva, así que la pantalla NO puede pintar su cifra sin `isFreshPreview`.
+ * - `retry: false`: si falla, el aviso sale al instante (la acción sigue disponible).
+ * Los callers lo montan antes de cualquier `return` temprano (#93).
+ */
+export function useTransferEffectsPreview(
+  id: string,
+  request: TransferPreviewRequest,
+  enabled: boolean
+) {
+  const key = useDebounced(JSON.stringify(request.lines), PREVIEW_DEBOUNCE_MS);
+  return useQuery({
+    // Raíz PROPIA: `invalidateAfterTransfer` invalida el prefijo ["transfers"] y
+    // relanzaría la vista previa de un traslado que acaba de cambiar de estado (400).
+    queryKey: ["transfer-preview", request.kind, id, key],
+    queryFn: () =>
+      request.kind === "receive"
+        ? transferService.previewReceive(id, {
+            lines: JSON.parse(key) as TransferReceiveLine[],
+          })
+        : transferService.previewResolve(id, {
+            lines: JSON.parse(key) as TransferResolveLine[],
+          }),
+    enabled: !!id && enabled && request.lines.length > 0 && key !== "[]",
+    placeholderData: keepPreviousData,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
 }
 
 function showWarnings(warnings?: string[]) {

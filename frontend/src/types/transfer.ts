@@ -42,6 +42,49 @@ export interface TransferResolveRequest {
   notes: string;
 }
 
+/** Vista previa (solo lectura): lo que `receive` / `resolve` harían con esas cantidades. */
+export interface TransferReceivePreviewRequest {
+  lines: TransferReceiveLine[];
+}
+
+export interface TransferResolvePreviewRequest {
+  lines: TransferResolveLine[];
+}
+
+export type TransferPreviewOutcome =
+  | "emits"
+  | "held"
+  | "not_contributor"
+  | "formula_missing"
+  | "zero_kg";
+
+export type TransferHoldReason = "over_received" | "variance";
+
+/**
+ * Los Decimal del backend llegan como STRING: `services/transfers.ts` los
+ * coerciona con `num()` al entrar (solo si `!= null`, #107), así que estos tipos
+ * dicen `number | null` y se cumplen.
+ */
+export interface TransferEffectsPreviewLine {
+  transfer_line_id: string;
+  /** La cantidad con la que se calculó: la pantalla pinta la cifra solo si coincide con lo digitado */
+  effective_quantity: number;
+  outcome: TransferPreviewOutcome;
+  hold_reason: TransferHoldReason | null;
+  variance_pct: number | null;
+  tolerance_pct: number | null;
+  formula_type: string | null;
+  lead_factor: number | null;
+  kg_lead_equivalent: number | null;
+  maquila_amount: number | null;
+}
+
+export interface TransferEffectsPreview {
+  /** Texto exacto del 400 que daría la acción (sin cuenta intersede o sin tarifa) */
+  blocked_reason: string | null;
+  lines: TransferEffectsPreviewLine[];
+}
+
 export type TransferStatus =
   | "dispatched"
   | "held_discrepancy"

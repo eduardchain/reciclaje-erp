@@ -31,6 +31,7 @@ import {
   useReceiveTransfer,
   useResolveTransfer,
   useTransfer,
+  useTransferEffectsPreview,
   useUpdateTransferRemission,
 } from "@/hooks/useTransfers";
 import {
@@ -42,9 +43,23 @@ import {
   utcToLocalDateInput,
 } from "@/utils/formatters";
 import { transferTotals, type ColumnTotal } from "@/utils/transferTotals";
+import {
+  PREVIEW_ERROR_TEXT,
+  blockedNote,
+  previewLineMessage,
+  previewTotals,
+  receivePreviewLines,
+  resolvePreviewLines,
+  isSilentPreviewError,
+  typedQuantity,
+  type PreviewMessage,
+  type TypedSource,
+} from "@/utils/transferPreview";
 import { ROUTES } from "@/utils/constants";
 import {
   TRANSFER_STATUS_LABELS,
+  type TransferEffectsPreview,
+  type TransferEffectsPreviewLine,
   type TransferLineResponse,
   type TransferResponse,
 } from "@/types/transfer";
@@ -116,6 +131,95 @@ function TotalValue({
   );
 }
 
+const TONE_CLASS: Record<PreviewMessage["tone"], string> = {
+  ok: "text-emerald-700",
+  warn: "text-amber-700",
+  error: "text-red-600",
+  pending: "text-slate-400 italic",
+};
+
+// Texto de vista previa de UNA línea: bloque de texto que se parte dentro de la tarjeta
+// (a 390 px no arrastra nada).
+function PreviewLineNote({ message }: { message: PreviewMessage }) {
+  return (
+    <p
+      className={`text-xs break-words ${TONE_CLASS[message.tone]}`}
+      data-testid="preview-line-note"
+      data-tone={message.tone}
+    >
+      {message.text}
+    </p>
+  );
+}
+
+// Totales de la vista previa (bloque de texto, no un TableFooter). Reusa `TotalValue`:
+// «—», «N/A» y «parcial: faltan N de M líneas» salen de `transferTotals` (#143).
+function PreviewTotalsBlock({
+  label,
+  totals,
+}: {
+  label: string;
+  totals: ReturnType<typeof transferTotals>;
+}) {
+  if (totals.kg.contributors === 0) return null;
+  return (
+    <div
+      className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+      data-testid="preview-totals"
+    >
+      <p className="text-xs text-slate-500">{label}</p>
+      <dl className="mt-1 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1">
+        <div className="flex justify-between gap-3 sm:block">
+          <dt className="text-slate-500">Kg de plomo</dt>
+          <dd className="font-medium break-words" data-testid="preview-total-kg">
+            <TotalValue total={totals.kg} render={(v) => formatWeight(v, "kg")} />
+          </dd>
+        </div>
+        <div className="flex justify-between gap-3 sm:block">
+          <dt className="text-slate-500">Maquila</dt>
+          <dd className="font-medium break-words" data-testid="preview-total-maquila">
+            <TotalValue total={totals.maquila} render={formatCurrency} />
+          </dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
+// Avisos del card: la acción real daría 400 (cuenta intersede o tarifa) / la vista previa falló.
+function PreviewCardNotes({
+  blockedReason,
+  failed,
+  kind,
+}: {
+  blockedReason: string | null | undefined;
+  failed: boolean;
+  kind: "receive" | "resolve";
+}) {
+  return (
+    <>
+      {blockedReason && (
+        <p className="text-sm text-red-600 break-words" data-testid="preview-blocked">
+          {blockedNote(blockedReason, kind)}
+        </p>
+      )}
+      {failed && (
+        <p className="text-xs text-amber-700 break-words" data-testid="preview-error">
+          {PREVIEW_ERROR_TEXT}
+        </p>
+      )}
+    </>
+  );
+}
+
+function indexPreview(
+  preview: TransferEffectsPreview | undefined
+): Record<string, TransferEffectsPreviewLine> {
+  const out: Record<string, TransferEffectsPreviewLine> = {};
+  for (const ln of preview?.lines ?? []) out[ln.transfer_line_id] = ln;
+  return out;
+}
+
 export default function TransferDetailPage() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
@@ -153,6 +257,35 @@ export default function TransferDetailPage() {
     [transfer]
   );
 
+  // Vista previa de kg de plomo y maquila (solo lectura; el servidor corre la misma
+  // regla que la acción). Hooks ANTES del `return` temprano (#93). Solo viaja lo ya
+  // digitado/elegido, con debounce; nunca bloquea la acción (el servidor es el árbitro).
+  const receiveLines = useMemo(
+    () => receivePreviewLines(recvQty, transfer?.lines ?? []),
+    [recvQty, transfer]
+  );
+  const resolveLines = useMemo(
+    () => resolvePreviewLines(resolutions, heldLines),
+    [resolutions, heldLines]
+  );
+  // La vista previa se apaga cuando la acción de ESTE traslado ya terminó (atada al id:
+  // si el componente se reutiliza en otro :id, no queda deshabilitada) o está en curso.
+  const receivedHere = receive.isPending || (receive.isSuccess && receive.variables?.id === id);
+  const resolvedHere = resolve.isPending || (resolve.isSuccess && resolve.variables?.id === id);
+  const receivePreview = useTransferEffectsPreview(
+    id,
+    { kind: "receive", lines: receiveLines },
+    transfer?.status === "dispatched" && canReceive && !receivedHere
+  );
+  const resolvePreview = useTransferEffectsPreview(
+    id,
+    { kind: "resolve", lines: resolveLines },
+    transfer?.status === "held_discrepancy" &&
+      canReceive &&
+      heldLines.length > 0 &&
+      !resolvedHere
+  );
+
   if (isLoading || !transfer) {
     return <p className="text-sm text-slate-500 py-8 text-center">Cargando…</p>;
   }
@@ -168,6 +301,31 @@ export default function TransferDetailPage() {
   const receiptDateValid = /^\d{4}-\d{2}-\d{2}$/.test(receiptDate);
   // Sin hooks aquí: estamos después del `return` temprano (#93).
   const totals = transferTotals(t.lines);
+
+  // Vista previa: lo digitado sale de UNA función (`typedQuantity`), la misma que arma
+  // la petición; la cifra de una línea y los totales solo cuentan si la respuesta es de
+  // ESA cantidad (`isFreshPreview`).
+  const receiveSource: TypedSource = { kind: "receive", recvQty };
+  const resolveSource: TypedSource = { kind: "resolve", resolutions };
+  const receivePreviewById = indexPreview(receivePreview.data);
+  const resolvePreviewById = indexPreview(resolvePreview.data);
+  const receiveTyped = Object.fromEntries(
+    t.lines.map((ln) => [ln.id, typedQuantity(receiveSource, ln)])
+  );
+  const resolveTyped = Object.fromEntries(
+    heldLines.map((ln) => [ln.id, typedQuantity(resolveSource, ln)])
+  );
+  const receiveTotals = previewTotals(t.lines, receivePreviewById, receiveTyped);
+  const resolveTotals = previewTotals(heldLines, resolvePreviewById, resolveTyped);
+  // Un 400 es «el traslado ya no está en este estado»: calla (ni línea ni nota).
+  const receivePreviewFailed =
+    receivePreview.isError &&
+    !isSilentPreviewError(receivePreview.error) &&
+    t.lines.some((ln) => ln.is_contributor && receiveTyped[ln.id] != null);
+  const resolvePreviewFailed =
+    resolvePreview.isError &&
+    !isSilentPreviewError(resolvePreview.error) &&
+    heldLines.some((ln) => ln.is_contributor && resolveTyped[ln.id] != null);
 
   // Un traslado anterior a la remisión obligatoria la trae NULL: el diálogo arranca vacío
   const currentRemission = (t.remission_number ?? "").trim();
@@ -358,22 +516,40 @@ export default function TransferDetailPage() {
                 </p>
               </div>
             </div>
-            <div className="space-y-2">
-              {t.lines.map((ln) => (
-                <div key={ln.id} className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
-                  <span className="text-sm">
-                    {ln.material_code} — despachado{" "}
-                    {formatWeight(ln.quantity_dispatched, ln.material_unit)}
-                  </span>
-                  <MoneyInput
-                    value={recvQty[ln.id] ?? 0}
-                    onChange={(v) => setRecvQty((prev) => ({ ...prev, [ln.id]: v }))}
-                    decimals={4}
-                    placeholder="Cantidad recibida (báscula)"
-                  />
-                </div>
-              ))}
+            <div className="space-y-3">
+              {t.lines.map((ln) => {
+                const message = previewLineMessage(
+                  receivePreviewById[ln.id],
+                  receiveTyped[ln.id],
+                  "receive",
+                  receivePreview.isError
+                );
+                return (
+                  <div key={ln.id} className="space-y-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
+                      <span className="text-sm">
+                        {ln.material_code} — despachado{" "}
+                        {formatWeight(ln.quantity_dispatched, ln.material_unit)}
+                      </span>
+                      <MoneyInput
+                        value={recvQty[ln.id] ?? 0}
+                        onChange={(v) => setRecvQty((prev) => ({ ...prev, [ln.id]: v }))}
+                        decimals={4}
+                        liveChange
+                        placeholder="Cantidad recibida (báscula)"
+                      />
+                    </div>
+                    {message && <PreviewLineNote message={message} />}
+                  </div>
+                );
+              })}
             </div>
+            <PreviewCardNotes
+              blockedReason={receivePreview.data?.blocked_reason}
+              failed={receivePreviewFailed}
+              kind="receive"
+            />
+            <PreviewTotalsBlock label="Se causará al confirmar" totals={receiveTotals} />
             <p className="text-xs text-slate-500">
               Lo recibido es la fuente de verdad: el kg de plomo y la maquila se calculan
               sobre la báscula del destino. Diferencias fuera de tolerancia quedan en
@@ -436,13 +612,29 @@ export default function TransferDetailPage() {
                           }))
                         }
                         decimals={4}
+                        liveChange
                         placeholder="Cantidad final (arqueo)"
                       />
                     )}
                   </div>
+                  {(() => {
+                    const message = previewLineMessage(
+                      resolvePreviewById[ln.id],
+                      resolveTyped[ln.id],
+                      "resolve",
+                      resolvePreview.isError
+                    );
+                    return message ? <PreviewLineNote message={message} /> : null;
+                  })()}
                 </div>
               );
             })}
+            <PreviewCardNotes
+              blockedReason={resolvePreview.data?.blocked_reason}
+              failed={resolvePreviewFailed}
+              kind="resolve"
+            />
+            <PreviewTotalsBlock label="Se causará al resolver" totals={resolveTotals} />
             <div className="space-y-1.5">
               <Label>Notas de resolución *</Label>
               <Textarea

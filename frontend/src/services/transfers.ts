@@ -1,8 +1,13 @@
 import apiClient from "./api";
+import { num } from "@/types/willard-delivery";
 import type {
   TransferDispatchCreate,
+  TransferEffectsPreview,
+  TransferEffectsPreviewLine,
   TransferListResponse,
+  TransferReceivePreviewRequest,
   TransferReceiveRequest,
+  TransferResolvePreviewRequest,
   TransferResolveRequest,
   TransferResponse,
 } from "@/types/transfer";
@@ -20,6 +25,56 @@ export interface TransferFilters {
   skip?: number;
   limit?: number;
   sort?: "newest" | "oldest";
+}
+
+// Frontera de la vista previa (#107): el Decimal llega como string; se coerciona
+// con `num()` SOLO si `!= null`, porque `num(null)` da 0 y un cero fabricado es
+// justo lo que la pantalla no puede mostrar (#143).
+type RawNumber = string | number | null | undefined;
+
+function numOrNull(value: RawNumber): number | null {
+  return value == null ? null : num(value);
+}
+
+interface RawPreviewLine
+  extends Omit<
+    TransferEffectsPreviewLine,
+    | "effective_quantity"
+    | "variance_pct"
+    | "tolerance_pct"
+    | "lead_factor"
+    | "kg_lead_equivalent"
+    | "maquila_amount"
+  > {
+  effective_quantity: RawNumber;
+  variance_pct?: RawNumber;
+  tolerance_pct?: RawNumber;
+  lead_factor?: RawNumber;
+  kg_lead_equivalent?: RawNumber;
+  maquila_amount?: RawNumber;
+}
+
+interface RawPreview {
+  blocked_reason?: string | null;
+  lines: RawPreviewLine[];
+}
+
+export function parseEffectsPreview(raw: RawPreview): TransferEffectsPreview {
+  return {
+    blocked_reason: raw.blocked_reason ?? null,
+    lines: raw.lines.map((ln) => ({
+      transfer_line_id: ln.transfer_line_id,
+      effective_quantity: num(ln.effective_quantity),
+      outcome: ln.outcome,
+      hold_reason: ln.hold_reason ?? null,
+      variance_pct: numOrNull(ln.variance_pct),
+      tolerance_pct: numOrNull(ln.tolerance_pct),
+      formula_type: ln.formula_type ?? null,
+      lead_factor: numOrNull(ln.lead_factor),
+      kg_lead_equivalent: numOrNull(ln.kg_lead_equivalent),
+      maquila_amount: numOrNull(ln.maquila_amount),
+    })),
+  };
 }
 
 export const transferService = {
@@ -54,6 +109,28 @@ export const transferService = {
       data
     );
     return response.data;
+  },
+
+  previewReceive: async (
+    id: string,
+    data: TransferReceivePreviewRequest
+  ): Promise<TransferEffectsPreview> => {
+    const response = await apiClient.post<RawPreview>(
+      `/api/v1/transfers/${id}/receive-preview`,
+      data
+    );
+    return parseEffectsPreview(response.data);
+  },
+
+  previewResolve: async (
+    id: string,
+    data: TransferResolvePreviewRequest
+  ): Promise<TransferEffectsPreview> => {
+    const response = await apiClient.post<RawPreview>(
+      `/api/v1/transfers/${id}/resolve-preview`,
+      data
+    );
+    return parseEffectsPreview(response.data);
   },
 
   // La clave va como propiedad DIRECTA: TS no revisa claves de más dentro de un spread
