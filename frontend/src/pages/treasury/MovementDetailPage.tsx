@@ -12,7 +12,8 @@ import { PageHeader } from "@/components/shared/PageHeader";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { ThirdPartyLink, PurchaseLink, SaleLink, AccountLink, MoneyMovementLink } from "@/components/shared/EntityLink";
-import { useMoneyMovement, useAnnulMovement, useUpdateClassification, useUploadEvidence, useDeleteEvidence } from "@/hooks/useMoneyMovements";
+import { useMoneyMovement, useAnnulMovement, useUpdateClassification, useUploadEvidence, useDeleteEvidence, useRetentionRecord } from "@/hooks/useMoneyMovements";
+import { useOrgSettings } from "@/hooks/useOrgSettings";
 import { usePermissions } from "@/hooks/usePermissions";
 import { EditClassificationModal } from "@/components/treasury/EditClassificationModal";
 import { formatCurrency, formatDate } from "@/utils/formatters";
@@ -97,7 +98,14 @@ export default function MovementDetailPage() {
   const updateClassification = useUpdateClassification();
   const uploadEvidence = useUploadEvidence();
   const deleteEvidence = useDeleteEvidence();
-  const { hasPermission } = usePermissions();
+  const { hasPermission, unscoped } = usePermissions();
+  // plan-tp-transfer-retenciones D9: la retención practicada de un cruce.
+  // Sin el flag, con alcance de recolector o fuera de un cruce, no sale request.
+  const { flagEnabled } = useOrgSettings();
+  const { data: retentionRecord } = useRetentionRecord(
+    id!,
+    flagEnabled("kg_ledger_enabled") && unscoped && !!movement?.movement_type.startsWith("tp_transfer"),
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [showAnnul, setShowAnnul] = useState(false);
@@ -223,6 +231,25 @@ export default function MovementDetailPage() {
           </CardContent>
         </Card>
       </div>
+
+      {retentionRecord && (
+        <Card className="shadow-sm" data-testid="retencion-registrada">
+          <CardContent className="pt-6">
+            <div className="flex items-center gap-2 mb-3">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Retención registrada</span>
+              {retentionRecord.reverted_at && <Badge variant="outline" className="text-slate-500">Revertida</Badge>}
+            </div>
+            <dl className="space-y-2 text-sm">
+              <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-3"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Tarifa</dt><dd>{[retentionRecord.retention_type === "retefuente" ? "ReteFuente" : retentionRecord.retention_type === "reteiva" ? "ReteIVA" : "ICA", retentionRecord.municipality, retentionRecord.concept].filter(Boolean).join(" · ")}</dd></div>
+              <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-3"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Proveedor</dt><dd>{retentionRecord.supplier_name}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Base</dt><dd>{formatCurrency(retentionRecord.base)}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">%</dt><dd>{retentionRecord.rate} %</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Monto retenido</dt><dd className="font-medium">{formatCurrency(retentionRecord.amount)}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Factura / referencia</dt><dd>{retentionRecord.reference}</dd></div>
+            </dl>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Comprobante */}
       <Card className="shadow-sm">

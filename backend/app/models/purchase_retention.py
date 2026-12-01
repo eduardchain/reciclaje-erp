@@ -11,6 +11,11 @@ conserva al peso. Cero efecto en P&L y en costo del material. ICA es POR
 MUNICIPIO (Johana 2026-07-16): municipality obligatorio en ica, prohibido en
 retefuente/reteiva. Cancelar la compra revierte y marca reverted_at (auditoria
 sin delete fisico).
+
+⚠️ Las retenciones registradas por un cruce entre terceros (origen = entidad
+"[Retenciones] X") viven en `tp_transfer_retentions`, NO aca: esas filas no
+mueven saldos ni emiten eventos (plan-tp-transfer-retenciones D6). El informe por
+proveedor / certificados (Q-08), cuando exista, lee las DOS tablas.
 """
 from datetime import datetime
 from decimal import Decimal

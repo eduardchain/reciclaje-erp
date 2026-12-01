@@ -266,6 +266,38 @@ export interface ThirdPartyTransferCreate {
   destination_description?: string;
   reference_number?: string | null;
   notes?: string | null;
+  /**
+   * Retencion practicada (plan-tp-transfer-retenciones D7): obligatoria si el
+   * origen es una entidad «[Retenciones] X», prohibida si no. El monto NO va
+   * aca: el registro toma el `amount` del cruce.
+   */
+  retention?: TpTransferRetentionIn;
+}
+
+export interface TpTransferRetentionIn {
+  retention_config_id: string;
+  base: number;
+  rate: number;
+}
+
+/** Registro de la retencion de un cruce (D9). `null` si el cruce no la registra. */
+export interface TpTransferRetentionRecord {
+  id: string;
+  money_movement_id: string;
+  entity_id: string;
+  entity_name: string | null;
+  supplier_id: string;
+  supplier_name: string | null;
+  retention_config_id: string;
+  retention_type: string;
+  municipality: string | null;
+  concept: string | null;
+  rate: number;
+  base: number;
+  amount: number;
+  reference: string;
+  reverted_at: string | null;
+  created_at: string;
 }
 
 export interface ThirdPartyAdjustmentCreate {

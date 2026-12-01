@@ -36,6 +36,17 @@ export function useMoneyMovement(id: string) {
   });
 }
 
+/** Registro de la retencion de un cruce (D9). `enabled` decide el llamador:
+ *  solo con kg_ledger_enabled, sin alcance de recolector y en un tp_transfer_*.
+ *  La llave cuelga de ["money-movements"]: invalidateAfterTreasury la refresca. */
+export function useRetentionRecord(id: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["money-movements", "retention-record", id],
+    queryFn: () => moneyMovementService.getRetentionRecord(id),
+    enabled: enabled && !!id,
+  });
+}
+
 export function useCreateMovement(type: string) {
   const queryClient = useQueryClient();
   const endpointMap: Record<string, (data: any) => Promise<any>> = {
