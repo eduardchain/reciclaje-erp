@@ -20,7 +20,7 @@ from typing import Optional, List, Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import select, func, text, or_, and_, false, cast, String
+from sqlalchemy import select, func, text, or_, and_, false, cast, String, case
 from sqlalchemy.orm import Session, joinedload
 
 from app.utils.advisory_locks import next_number
@@ -45,6 +45,7 @@ from app.schemas.money_movement import (
     AdvanceCollectionCreate,
     AssetPaymentCreate,
     ExpenseAccrualCreate,
+    ExpenseCreditNoteCreate,
     MoneyMovementResponse,
 )
 
@@ -52,7 +53,7 @@ from app.schemas.money_movement import (
 # Tipos de movimiento cuya clasificacion (categoria + UN) es editable
 EDITABLE_EXPENSE_TYPES = {
     "expense", "expense_accrual", "provision_expense",
-    "deferred_expense", "depreciation_expense",
+    "deferred_expense", "depreciation_expense", "expense_credit_note",
 }
 
 
@@ -750,6 +751,68 @@ class CRUDMoneyMovement:
     # Gasto causado (pasivo)
     # ======================================================================
 
+    # Textos de los tres guards de contraparte, por tipo. Los de `expense_accrual`
+    # son LITERALES de #147 (byte a byte, los fija T3); los de la nota credito (Q-80)
+    # dicen lo mismo con su propio sujeto.
+    _ACCRUAL_COUNTERPART_MESSAGES = {
+        "expense_accrual": {
+            "system": "El tercero '{name}' es una entidad del sistema y no puede recibir gastos causados",
+            "provision": (
+                "El tercero '{name}' es una provisión: un gasto causado le sumaría "
+                "fondos disponibles. Use «Gasto desde Provisión»"
+            ),
+            "obligation": (
+                "El tercero '{name}' es titular de una obligación activa — "
+                "un gasto causado movería su saldo por fuera de los contadores del módulo. "
+                "Gestione intereses y capital desde Obligaciones"
+            ),
+        },
+        "expense_credit_note": {
+            "system": "El tercero '{name}' es una entidad del sistema y no puede recibir notas crédito de gasto",
+            "provision": (
+                "El tercero '{name}' es una provisión: una nota crédito de gasto le restaría "
+                "fondos disponibles. Use «Gasto desde Provisión»"
+            ),
+            "obligation": (
+                "El tercero '{name}' es titular de una obligación activa — "
+                "una nota crédito de gasto movería su saldo por fuera de los contadores del módulo. "
+                "Gestione intereses y capital desde Obligaciones"
+            ),
+        },
+    }
+
+    def _validate_accrual_counterpart(
+        self, db: Session, third_party, organization_id: UUID, kind: str
+    ) -> None:
+        """Contraparte valida de un gasto causado o de su nota credito (#147 D2/O12, Q-80).
+
+        UN validador para los dos tipos (#103 D3). Orden: entidad de sistema ->
+        provision (por behavior_type, en CUALQUIERA de sus categorias) -> titular de
+        una obligacion activa (mismo predicado que los traslados de obligaciones,
+        #86 D4b). El llamador valida antes el tercero (`_validate_third_party`) y
+        despues la categoria.
+        """
+        msgs = self._ACCRUAL_COUNTERPART_MESSAGES[kind]
+        if third_party.is_system_entity:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=msgs["system"].format(name=third_party.name),
+            )
+        from app.services.third_party import third_party as tp_service
+
+        if tp_service.has_behavior_type(db, third_party.id, ["provision"]):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=msgs["provision"].format(name=third_party.name),
+            )
+        from app.services.financial_obligation import active_obligation_of
+
+        if active_obligation_of(db, organization_id, third_party.id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=msgs["obligation"].format(name=third_party.name),
+            )
+
     def create_expense_accrual(
         self,
         db: Session,
@@ -771,44 +834,7 @@ class CRUDMoneyMovement:
         - Categoria de gasto debe existir
         """
         third_party = self._validate_third_party(db, data.third_party_id, organization_id)
-
-        # plan-causar-gasto-terceros D2: un gasto causado baja el saldo del tercero
-        # (le debemos). En una PROVISION saldo negativo = fondos disponibles, asi que
-        # el gasto le SUMARIA fondos; y una entidad de sistema ([Impuestos],
-        # [Retenciones], [Prepago]) no es una contraparte. Un validador, aqui, para
-        # todo llamador del metodo (#103 D3). La provision se reconoce por
-        # behavior_type, en CUALQUIERA de sus categorias (mismo criterio que
-        # require_behavior=["provision"] de los depositos y gastos de provision).
-        if third_party.is_system_entity:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"El tercero '{third_party.name}' es una entidad del sistema y no puede recibir gastos causados",
-            )
-        from app.services.third_party import third_party as tp_service
-
-        if tp_service.has_behavior_type(db, third_party.id, ["provision"]):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    f"El tercero '{third_party.name}' es una provisión: un gasto causado le sumaría "
-                    "fondos disponibles. Use «Gasto desde Provisión»"
-                ),
-            )
-        # O12 de QA 1: el titular de una obligacion ACTIVA tiene su saldo atado a los
-        # contadores del modulo F (tp.balance == signo x (capital + pendientes), #69);
-        # un gasto causado lo movería por fuera. Mismo predicado que la contraparte
-        # de los traslados de obligaciones (#86 D4b).
-        from app.services.financial_obligation import active_obligation_of
-
-        if active_obligation_of(db, organization_id, third_party.id):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    f"El tercero '{third_party.name}' es titular de una obligación activa — "
-                    "un gasto causado movería su saldo por fuera de los contadores del módulo. "
-                    "Gestione intereses y capital desde Obligaciones"
-                ),
-            )
+        self._validate_accrual_counterpart(db, third_party, organization_id, "expense_accrual")
         self._validate_expense_category(db, data.expense_category_id, organization_id)
 
         movement = self._create_movement(
@@ -834,6 +860,96 @@ class CRUDMoneyMovement:
         db.commit()
         db.refresh(movement)
         return movement
+
+    # ======================================================================
+    # Nota credito de gasto (Q-80)
+    # ======================================================================
+
+    def _credit_note_available(
+        self, db: Session, organization_id: UUID, third_party_id: UUID, expense_category_id: UUID
+    ) -> tuple[Decimal, Decimal]:
+        """(causado, notas credito) confirmados del tercero en la categoria exacta.
+
+        Una sola consulta con dos SUM condicionales. Solo `confirmed`: lo anulado
+        no cuenta como causado y una nota credito anulada no reduce lo disponible.
+        Sin filtro de fecha ni de `source_type`; categoria por id exacto (plan §5.2).
+        """
+        mm = MoneyMovement
+        causado, notas = db.execute(
+            select(
+                func.coalesce(func.sum(case((mm.movement_type == "expense_accrual", mm.amount), else_=0)), 0),
+                func.coalesce(func.sum(case((mm.movement_type == "expense_credit_note", mm.amount), else_=0)), 0),
+            ).where(
+                mm.organization_id == organization_id,
+                mm.third_party_id == third_party_id,
+                mm.expense_category_id == expense_category_id,
+                mm.status == "confirmed",
+                mm.movement_type.in_(("expense_accrual", "expense_credit_note")),
+            )
+        ).one()
+        return Decimal(str(causado)), Decimal(str(notas))
+
+    def create_expense_credit_note(
+        self,
+        db: Session,
+        data: "ExpenseCreditNoteCreate",
+        organization_id: UUID,
+        user_id: Optional[UUID] = None,
+    ) -> tuple[MoneyMovement, list[str]]:
+        """
+        Nota credito de gasto — espejo del gasto causado, NO mueve dinero de ninguna cuenta.
+
+        Efectos:
+        - third_party.current_balance += amount (le debemos menos; si el gasto ya
+          estaba pagado, el tercero queda con saldo a favor que se cruza despues)
+        - Resta del gasto de su categoria en el P&L, en el mes de `date`
+
+        Aviso de tope (decision de Daniel, §5.2): si el monto supera lo causado al
+        tercero en esa categoria (causados confirmados - notas credito confirmadas
+        anteriores) se AVISA y se guarda igual. Devuelve (movimiento, warnings).
+        """
+        third_party = self._validate_third_party(db, data.third_party_id, organization_id)
+        self._validate_accrual_counterpart(db, third_party, organization_id, "expense_credit_note")
+        self._validate_expense_category(db, data.expense_category_id, organization_id)
+
+        # ANTES de insertar: "notas credito anteriores" son las que ya existen.
+        causado, notas = self._credit_note_available(
+            db, organization_id, data.third_party_id, data.expense_category_id
+        )
+        disponible = causado - notas
+        warnings: list[str] = []
+        if data.amount > disponible:
+            categoria = db.get(ExpenseCategory, data.expense_category_id)
+            warnings.append(
+                f"La nota crédito (${data.amount:,.2f}) supera lo causado a «{third_party.name}» "
+                f"en la categoría «{categoria.name}»: causado ${causado:,.2f} − notas crédito "
+                f"anteriores ${notas:,.2f} = disponible ${max(disponible, Decimal('0')):,.2f} "
+                "(nunca menos de $0). Se guardó igual."
+            )
+
+        movement = self._create_movement(
+            db=db,
+            organization_id=organization_id,
+            movement_type="expense_credit_note",
+            amount=data.amount,
+            account_id=None,
+            date=data.date,
+            description=data.description,
+            third_party_id=data.third_party_id,
+            expense_category_id=data.expense_category_id,
+            reference_number=data.reference_number,
+            notes=data.notes,
+            user_id=user_id,
+            business_unit_id=data.business_unit_id,
+            applicable_business_unit_ids=[str(uid) for uid in data.applicable_business_unit_ids] if data.applicable_business_unit_ids else None,
+        )
+
+        # Efecto: le debemos menos (balance sube)
+        third_party.current_balance += data.amount
+
+        db.commit()
+        db.refresh(movement)
+        return movement, warnings
 
     # ======================================================================
     # Pago / cobro a tercero generico
@@ -1616,9 +1732,19 @@ class CRUDMoneyMovement:
         # Total count + suma de amount sobre el set filtrado completo (antes de paginar)
         subq = query.subquery()
         total = db.scalar(select(func.count()).select_from(subq))
-        amount_sum = db.scalar(
-            select(func.coalesce(func.sum(subq.c.amount), 0))
-        ) or Decimal("0")
+        # Q-80 (C6c): la nota credito RESTA. El total va firmado cuando el listado es
+        # un drill-down del P&L (`pnl_section`) o cuando el filtro por tipo incluye la
+        # nota credito; en cualquier otro caso queda igual que siempre.
+        types_in_filter = (
+            {x.strip() for x in movement_type.split(",")} if movement_type else set()
+        )
+        if pnl_section or "expense_credit_note" in types_in_filter:
+            sum_expr = func.sum(
+                case((subq.c.movement_type == "expense_credit_note", -subq.c.amount), else_=subq.c.amount)
+            )
+        else:
+            sum_expr = func.sum(subq.c.amount)
+        amount_sum = db.scalar(select(func.coalesce(sum_expr, 0))) or Decimal("0")
 
         # Sort con allowlist + tiebreaker estable id ASC (fallback silencioso a date desc).
         col_name = sort_by if (sort_by and sort_by in self.SORTABLE_COLUMNS) else self.DEFAULT_SORT_COLUMN
@@ -2017,6 +2143,11 @@ class CRUDMoneyMovement:
             # Sin cuenta, solo reversa tercero
             if third_party:
                 third_party.current_balance += amt
+
+        elif mt == "expense_credit_note":
+            # Sin cuenta; la nota credito SUBIO el saldo, la reversa lo baja (Q-80)
+            if third_party:
+                third_party.current_balance -= amt
 
         elif mt == "deferred_funding":
             # Reversa: account(+), third_party(-)

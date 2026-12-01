@@ -15,6 +15,8 @@ import type {
   AdvanceCollectionCreate,
   AssetPaymentCreate,
   ExpenseAccrualCreate,
+  ExpenseCreditNoteCreate,
+  ExpenseCreditNoteResponse,
   GenericPaymentCreate,
   GenericCollectionCreate,
   ThirdPartyTransferCreate,
@@ -124,6 +126,11 @@ export const moneyMovementService = {
 
   createExpenseAccrual: async (data: ExpenseAccrualCreate): Promise<MoneyMovementResponse> => {
     const response = await apiClient.post<MoneyMovementResponse>("/api/v1/money-movements/expense-accrual", data);
+    return response.data;
+  },
+
+  createExpenseCreditNote: async (data: ExpenseCreditNoteCreate): Promise<ExpenseCreditNoteResponse> => {
+    const response = await apiClient.post<ExpenseCreditNoteResponse>("/api/v1/money-movements/expense-credit-note", data);
     return response.data;
   },
 
