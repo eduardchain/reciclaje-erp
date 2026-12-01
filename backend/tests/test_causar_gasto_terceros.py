@@ -200,13 +200,41 @@ def test_t9_control_positivo_el_mismo_cuerpo_cambia_con_el_tercero(client, org_h
     assert client.post(URL, json=_body(sup.id, cat.id), headers=org_headers).status_code == 201
 
 
-def test_t10_permiso_y_alcance_no_cambian(client, org_headers2, db_session, test_organization2, test_organization, cat):
+def test_t10_permiso_no_cambia(client, org_headers2, db_session, test_organization2, test_organization, cat):
     """Un viewer (sin treasury.create_movements) recibe 403 antes de cualquier regla
     de tercero; el control positivo es el admin de T9 (201)."""
     sup = _tp(db_session, test_organization2, "Proveedor org2", "material_supplier")
     r = client.post(URL, json=_body(sup.id, cat.id), headers=org_headers2)
     assert r.status_code == 403, r.text
     assert _bal(db_session, sup) == 0
+
+
+def test_t10b_alcance_de_recolector_no_cambia(client, org_headers, db_session, test_organization, cat):
+    """C6 de QA 1: `expense_accrual` NO esta en la lista blanca del alcance (#129,
+    deny-by-default). Un usuario con TODOS los permisos pero con alcance de recolector
+    recibe 403 «Fuera de tu alcance»; el control positivo es el MISMO rol sin alcance
+    (201), que aisla el alcance del permiso. Ruta de dinero."""
+    from sqlalchemy import select as _select
+
+    from app.models.permission import Permission
+    from app.services.collector_scope import SCOPE_DENIED_PREFIX
+    from tests.test_sac_recolector_alcance import _member, _role
+
+    test_organization.settings = {"kg_ledger_enabled": True}
+    gl = _tp(db_session, test_organization, "Green Loop", "service_provider")
+    sup = _tp(db_session, test_organization, "Proveedor del alcance", "material_supplier")
+    todos = [p.code for p in db_session.execute(_select(Permission)).scalars().all()]
+    rol = _role(db_session, test_organization.id, "todo_causar", todos)
+    _, con_alcance = _member(db_session, test_organization.id, "ingrid_causar", rol.id, scope=gl.id)
+    _, sin_alcance = _member(db_session, test_organization.id, "libre_causar", rol.id)
+    db_session.commit()
+    n0 = _n_mm(db_session)
+    r = client.post(URL, json=_body(sup.id, cat.id), headers=con_alcance)
+    assert r.status_code == 403 and str(r.json().get("detail", "")).startswith(SCOPE_DENIED_PREFIX), r.text
+    assert _n_mm(db_session) == n0 and _bal(db_session, sup) == 0
+    r = client.post(URL, json=_body(sup.id, cat.id), headers=sin_alcance)
+    assert r.status_code == 201, r.text
+    assert _bal(db_session, sup) == -MONTO
 
 
 # ------------------------------------------------- el guard vive en el SERVICIO -----
