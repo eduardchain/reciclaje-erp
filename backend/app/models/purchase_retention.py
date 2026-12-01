@@ -31,6 +31,14 @@ if TYPE_CHECKING:
     from app.models.purchase import Purchase
 
 
+# Signo con que cada pata mueve su saldo al liquidar la compra (purchase._apply_retentions):
+# el proveedor queda acreditado NETO (la compra ya le resto el total completo, asi que la
+# retencion SUBE su saldo) y la entidad `[Retenciones] X` queda con el pasivo (BAJA).
+# Lo lee el saldo a una fecha (reports); el escritor y el estado de cuenta conservan sus
+# propios literales y los guarda la paridad por HTTP (test_retenciones_corte).
+RETENTION_SIGN_ON_PARTY = {"supplier": 1, "entity": -1}
+
+
 class PurchaseRetention(Base, OrganizationMixin, TimestampMixin):
     """Retencion tributaria aplicada en la liquidacion de una compra."""
 
