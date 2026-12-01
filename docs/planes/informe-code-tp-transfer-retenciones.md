@@ -21,7 +21,7 @@ Nivel: **lógica**. Rama `coder-1/tp-transfer-retenciones`, HEAD `6e1f43b` (cód
 - e2e E1–E4 a 1440 y 390: **78/78 PASS** (`e2e/e2e_completo_v2.log`; v1 de 72/72 conservado). Teclado real (Tab), no `fill()`; E1 deja escrito que antes del blur el campo mostraba el monto seguido.
 
 ## Plantado contra la matriz commiteada antes (no reescrita)
-**Backend P1–P17** (`plantado_backend.log`): 15 en la diagonal, 2 de más (P13 vía compartida del statement; una más) y **0 en dirección peligrosa real**. P1 salió «PELIGRO» por el instrumento: la regex `FAILED (\S+)` cortó el nodeid `t18[   ]`; reclasificado desde el log (el test sí cayó). La clasificación impresa en el log queda como salió, sin editarse.
+**Backend P1–P17** (`plantado_backend.log`): 15 en la diagonal, 2 de más (P7: cae también T23, que usa el registro; P13: vía compartida del statement) y **0 en dirección peligrosa real**. P1 salió «PELIGRO» por el instrumento: la regex `FAILED (\S+)` cortó el nodeid `t18[   ]` y el token no coincidió con la predicción `t18[   ]`; reclasificado desde el log (el test sí cayó). La clasificación impresa en el log queda como salió, sin editarse.
 
 **Pantalla PF1–PF13**: ronda 1 en `plantado/ronda1_front/`; ronda 2 (`plantado_front_r2.log`, e2e corregido) PF5–PF8 y PF11: PF7 diagonal; PF5, PF6, PF8, PF11 de más (barato, vía compartida); **0 peligro**. Huecos del e2e que el plantado destapó y se corrigieron (regla: un test que no discrimina se arregla y se reporta):
 - E4/PF7: el usuario con alcance veía «Acceso Denegado» y el check «0 requests a retention-*» pasaba vacuo → rol admin + control positivo «el formulario se montó» y «la página hizo requests».
@@ -31,4 +31,4 @@ En PF5 y PF8 el e2e termina por timeout después de las caídas previstas (los p
 
 ## Pendiente / abierto
 - Suite completa: diferida al checkpoint (regla del 19-nov).
-- Con O1 de Daniel de #142 sin relación; nada que cambie el alcance.
+- Nada cambió el alcance durante los gates.
