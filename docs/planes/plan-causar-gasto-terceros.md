@@ -1,4 +1,6 @@
-# Plan: «Causar Gasto» ofrece todos los terceros menos las provisiones, y el servidor las rechaza (v1.2)
+# Plan: «Causar Gasto» ofrece todos los terceros menos las provisiones, y el servidor las rechaza (v1.3)
+
+> **v1.3** incorpora la C5 del veredicto de QA 1 sobre la v1.1 (`veredicto_plan_v1.1.md`, sha ab8f9eca): P12 se corre por los **cinco** mapas del historial (P12a–P12e) y se reporta por mapa qué cae; E9 visita también `AccountMovementsPage`. Sin otro cambio.
 
 > **v1.2** responde al GO condicionado de QA 1 sobre la v1.0 (`veredicto_plan_v1.0.md`, sha 48dd29f8), C1–C4 y O2/O4. Solo cambian §1 (barrido de vecinos, C4), §3 (T2, T3, T11 reescrito, T12 y T13 nuevos), §4 (E10 sobre una org del tamaño de Costa, C3), §5 (P6 y P11, C1 y C2) y §6 (set dirigido). Su O1 («no tocar los 5 mapas») quedó **superada** por la decisión del Coordinador de la v1.1, que se mantiene; el Coordinador la informa a Daniel.
 
@@ -74,7 +76,7 @@ Org SAC de mi BD `reciclaje_coder_1` (:8011/:5181), usuario admin de revisión; 
 - **E5** `LiabilitiesPage` → «Causar Gasto — {pasivo}» sigue funcionando.
 - **E6** a 390: el selector abre, busca «oportuno» y elige; sin desborde horizontal.
 - **E7** red: sin la llamada `payable-liabilities`/`liabilities` extra de `useLiabilities` (l.90) en el tipo; el resto de tipos (pago de pasivo) sigue pidiendo la suya.
-- **E9** el nombre único: con el gasto causado de E3, el listado de Tesorería (fila, tab y badge), su detalle, el dashboard de tesorería y el estado de cuenta de la cuenta/tercero muestran «Gasto Causado» y **ninguna pantalla contiene «(Pasivo)»** junto al tipo; el Excel del estado de cuenta se lee con el mismo texto. Más un chequeo de texto: `grep -rn "Causado (Pasivo)\|Causar Gasto (Pasivo)" frontend/src` da 0 y los seis mapas valen lo mismo.
+- **E9** el nombre único: con el gasto causado de E3, el listado de Tesorería (fila, tab y badge), su detalle, el dashboard de tesorería, el estado de cuenta del tercero (`AccountStatementPage`) y el de la cuenta (`AccountMovementsPage`) muestran «Gasto Causado» y **ninguna pantalla contiene «(Pasivo)»** junto al tipo; el Excel del estado de cuenta se lee con el mismo texto. Más un chequeo de texto: `grep -rn "Causado (Pasivo)\|Causar Gasto (Pasivo)" frontend/src` da 0 y los seis mapas valen lo mismo.
 - **E10** pantalla compartida en una org del tamaño de Costa (C3): en mi BD `reciclaje_coder_1` está la org «Reciclajes de la Costa» (484 terceros activos de la réplica) con un usuario admin de revisión de esa org. `/treasury/new?type=expense_accrual` a 1440 y 390: el selector abre con **~481 opciones** (conteo de la base: activos − provisiones − sistema; el número exacto sale de la consulta y se escribe en el log), el buscador filtra («oportuno» o un nombre de Costa) y deja al elegido, sin desborde horizontal, **sin provisiones ni entidades `[...]`**, y el control positivo: una provisión de Costa aparece en «Gasto desde Provisión» y **no** en «Gasto Causado». Se registra la red (una sola `/third-parties`, sin la llamada de pasivos).
 - **E8** usuario con alcance de recolector (Ingrid de dev): `/treasury/new?type=expense_accrual` no cambia (no ofrece el tipo; ya no estaba en `SCOPED_TYPES`).
 - Unitarios del util: `accrualThirdPartyOptions` (activo, inactivo, provisión sola, provisión + otra categoría, sin categorías, lista vacía) por node.
@@ -93,7 +95,7 @@ Org SAC de mi BD `reciclaje_coder_1` (:8011/:5181), usuario admin de revisión; 
 | P8 | el util incluye inactivos | unitario, E1 |
 | P9 | la pantalla vuelve a `liabilities.map(tpOption)` | E1 |
 | P10 | el rótulo de creación con «(Pasivo)» | E1 |
-| P12 | revertir UNO de los cinco mapas del historial a «Gasto Causado (Pasivo)» (uno por corrida: `AccountStatementPage`, `TreasuryPage`) | E9 y el chequeo de los seis mapas (el e2e solo ve la pantalla que visita: la fila se corre una vez por mapa) |
+| P12a–P12e | revertir UNO de los cinco mapas del historial a «Gasto Causado (Pasivo)», una corrida por mapa: a `TreasuryPage` l.90, b `TreasuryDashboardPage` l.58, c `MovementDetailPage` l.60, d `AccountStatementPage` l.89, e `AccountMovementsPage` l.60 | cada una: E9 (la pantalla que visita) **y** el chequeo de texto de los seis mapas. Se reporta por mapa qué cae; si un mapa solo cae por el chequeo de texto, se declara así (cobertura distinta) |
 | P11 | el guard reconoce la provisión por el NOMBRE de su categoría (`ilike '%provisi%'`) y no por `behavior_type` | T13 (las dos mitades: «Fondos» pasa el guard, «Provisiones» con `generic` se rechaza) |
 
 Una fila marcada ≥ vive en una vía compartida y puede tumbar más (dirección barata). **La dirección peligrosa es que un test de la columna NO caiga**; se reporta.
