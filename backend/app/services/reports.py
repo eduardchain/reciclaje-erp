@@ -4,6 +4,7 @@ Servicio de reportes y dashboard.
 Clase standalone con queries de agregacion read-only.
 Todos los calculos internos usan Decimal para precision.
 """
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
@@ -22,6 +23,7 @@ from app.utils.org_settings import get_org_setting
 from app.models.money_movement import MoneyMovement, INTERNAL_MAQUILA_MOVEMENT_TYPES
 from app.models.purchase import Purchase, PurchaseLine
 from app.models.purchase import PurchaseCommission
+from app.models.purchase_retention import RETENTION_SIGN_ON_PARTY, PurchaseRetention
 from app.models.sale import Sale, SaleLine
 from app.models.third_party import ThirdParty
 from app.models.third_party_category import ThirdPartyCategory, ThirdPartyCategoryAssignment
@@ -2622,7 +2624,12 @@ class ReportService:
         organization_id: UUID,
         cutoff_dt: datetime,
     ) -> dict[UUID, Decimal]:
-        """Saldo de cada tercero a la fecha de corte (5 fuentes).
+        """Saldo de cada tercero a la fecha de corte (7 fuentes).
+
+        Las fuentes 1-5 estan aca; la 6 (IVA y retenciones de venta/Salida, IVA de
+        compra) y la 7 (retenciones de compra) en `_tax_and_retention_deltas`. Se
+        cuentan con: grep -nE "^\\s+# Fuente [0-9]+" backend/app/services/reports.py
+        sobre las dos funciones.
 
         Incluye terceros inactivos: existían al corte (desactivar exige saldo 0,
         pero al corte histórico su saldo era real). Antes el filtro is_active
@@ -2733,9 +2740,9 @@ class ReportService:
         for tp_id, total in sale_comm_rows:
             balances[tp_id] -= Decimal(str(total))
 
-        # Fuente 6: IVA y retenciones de venta (CC-013).
+        # Fuentes 6 y 7: IVA y retenciones de documento (CC-013) y retenciones de compra.
         #
-        # 🔴 Sin esta fuente, el saldo historico de las entidades "[Impuestos] X"
+        # 🔴 Sin estas fuentes, el saldo historico de las entidades "[Impuestos] X"
         # seria CERO y el del cliente quedaria en el subtotal en vez del total a
         # pagar. Y el modo de falla es el peor: los dos errores se CANCELAN en el
         # total del balance, asi que activos y pasivos cuadran igual y lo unico
@@ -2744,6 +2751,32 @@ class ReportService:
         #
         # Los dos lados salen de la MISMA tabla y con el mismo mapa de signos,
         # asi que no pueden desincronizarse.
+        # El cuerpo vive en `_tax_and_retention_deltas` (fuentes 6 y 7): el corte y
+        # la auditoria de saldos leen lo mismo.
+        for tp_id, delta in self._tax_and_retention_deltas(
+            db, organization_id, cutoff_dt
+        ).items():
+            balances[tp_id] += delta
+
+        return {k: v for k, v in balances.items() if v != 0}
+
+    def _tax_and_retention_deltas(
+        self,
+        db: Session,
+        organization_id: UUID,
+        cutoff_dt: datetime,
+    ) -> dict:
+        """Deltas por tercero (con signo) de las fuentes 6 y 7 del saldo a una fecha.
+
+        Fuente 6: IVA y retenciones de venta y de Salida, e IVA de compra
+        (`document_taxes`). Fuente 7: retenciones de compra (`purchase_retentions`).
+        Las dos leen el ESTADO ACTUAL del documento dueno (`liquidated_at` + estado
+        activo + fila no revertida) y cada pata sale de su mapa de signos.
+        """
+        deltas: dict = defaultdict(lambda: Decimal("0"))
+
+        # Fuente 6: IVA y retenciones de venta y de Salida, e IVA de compra (CC-013).
+        # El 🔴 de por que existe esta fuente esta en `_get_tp_balances_as_of`.
         from app.models.document_tax import TAX_SIGN_ON_PARTY, DocumentTax
         from app.models.willard_delivery import WillardDelivery
 
@@ -2818,10 +2851,37 @@ class ReportService:
                 sign = TAX_SIGN_ON_PARTY[kind][tax_type]
                 amount = Decimal(str(total))
                 if party_id is not None:
-                    balances[party_id] += sign * amount
-                balances[entity_id] -= sign * amount
+                    deltas[party_id] += sign * amount
+                deltas[entity_id] -= sign * amount
 
-        return {k: v for k, v in balances.items() if v != 0}
+        # Fuente 7: retenciones de compra (decision #75 D9). Sin ella, el corte deja a
+        # la entidad `[Retenciones] X` en cero y al proveedor sin el credito de la
+        # retencion: los dos errores se cancelan en el total y solo se ve en el
+        # reparto por seccion (la misma clase de defecto que P19).
+        #
+        # El proveedor es el de la compra; la entidad es `PurchaseRetention.third_party_id`.
+        # La fecha es la de la compra que la retencion compensa (`liquidated_at`, el
+        # mismo predicado de la fuente 2) y la fila revertida no cuenta (D3): el as-of
+        # reconstruye cada documento por su estado actual.
+        retention_rows = db.execute(
+            select(
+                Purchase.supplier_id,
+                PurchaseRetention.third_party_id,
+                func.sum(PurchaseRetention.amount),
+            ).join(Purchase, PurchaseRetention.purchase_id == Purchase.id)
+            .where(
+                Purchase.organization_id == organization_id,
+                Purchase.liquidated_at < cutoff_dt,
+                PurchaseRetention.reverted_at.is_(None),
+                self._active_at_cutoff(Purchase.status),
+            ).group_by(Purchase.supplier_id, PurchaseRetention.third_party_id)
+        ).all()
+        for supplier_id, entity_id, total in retention_rows:
+            amount = Decimal(str(total))
+            deltas[supplier_id] += RETENTION_SIGN_ON_PARTY["supplier"] * amount
+            deltas[entity_id] += RETENTION_SIGN_ON_PARTY["entity"] * amount
+
+        return dict(deltas)
 
     def _get_inventory_as_of(
         self,
