@@ -2764,16 +2764,28 @@ class ReportService:
         self,
         db: Session,
         organization_id: UUID,
-        cutoff_dt: datetime,
+        cutoff_dt: Optional[datetime],
     ) -> dict:
-        """Deltas por tercero (con signo) de las fuentes 6 y 7 del saldo a una fecha.
+        """Deltas por tercero (con signo) de las fuentes 6 y 7 del saldo.
 
         Fuente 6: IVA y retenciones de venta y de Salida, e IVA de compra
         (`document_taxes`). Fuente 7: retenciones de compra (`purchase_retentions`).
-        Las dos leen el ESTADO ACTUAL del documento dueno (`liquidated_at` + estado
-        activo + fila no revertida) y cada pata sale de su mapa de signos.
+        Las dos leen el ESTADO ACTUAL del documento dueno (estado activo + fila no
+        revertida) y cada pata sale de su mapa de signos.
+
+        - Con `cutoff_dt` (saldo a una fecha): ademas `liquidated_at < cutoff_dt`.
+        - Con `cutoff_dt=None` (modo VIVO, para `audit_balances`): sin corte de fecha;
+          el estado activo (`_active_at_cutoff`, el mismo `status == 'liquidated'` de
+          los pasos 2a/2c de la auditoria) y la fila no revertida bastan, porque el
+          saldo guardado de un tercero refleja todo lo vivo. Un `liquidated_at IS NOT
+          NULL` en vez del estado contaria las filas de un documento cancelado.
         """
         deltas: dict = defaultdict(lambda: Decimal("0"))
+
+        def _dentro_del_corte(liquidated_at_col) -> list:
+            """El filtro de fecha de cada rama, o ninguno en modo vivo (el SQL del
+            as-of queda identico: el mismo predicado en el mismo lugar del where)."""
+            return [] if cutoff_dt is None else [liquidated_at_col < cutoff_dt]
 
         # Fuente 6: IVA y retenciones de venta y de Salida, e IVA de compra (CC-013).
         # El 🔴 de por que existe esta fuente esta en `_get_tp_balances_as_of`.
@@ -2790,7 +2802,7 @@ class ReportService:
             ).join(Sale, DocumentTax.sale_id == Sale.id)
             .where(
                 Sale.organization_id == organization_id,
-                Sale.liquidated_at < cutoff_dt,
+                *_dentro_del_corte(Sale.liquidated_at),
                 DocumentTax.reverted_at.is_(None),
                 self._active_at_cutoff(Sale.status),
             ).group_by(DocumentTax.tax_type, Sale.customer_id, DocumentTax.third_party_id)
@@ -2812,7 +2824,7 @@ class ReportService:
             .outerjoin(Sale, WillardDelivery.sale_id == Sale.id)
             .where(
                 WillardDelivery.organization_id == organization_id,
-                WillardDelivery.liquidated_at < cutoff_dt,
+                *_dentro_del_corte(WillardDelivery.liquidated_at),
                 DocumentTax.reverted_at.is_(None),
                 self._active_at_cutoff(WillardDelivery.status, "liquidated"),
             ).group_by(
@@ -2835,7 +2847,7 @@ class ReportService:
             ).join(Purchase, DocumentTax.purchase_id == Purchase.id)
             .where(
                 Purchase.organization_id == organization_id,
-                Purchase.liquidated_at < cutoff_dt,
+                *_dentro_del_corte(Purchase.liquidated_at),
                 DocumentTax.reverted_at.is_(None),
                 self._active_at_cutoff(Purchase.status),
             ).group_by(DocumentTax.tax_type, Purchase.supplier_id, DocumentTax.third_party_id)
@@ -2871,7 +2883,7 @@ class ReportService:
             ).join(Purchase, PurchaseRetention.purchase_id == Purchase.id)
             .where(
                 Purchase.organization_id == organization_id,
-                Purchase.liquidated_at < cutoff_dt,
+                *_dentro_del_corte(Purchase.liquidated_at),
                 PurchaseRetention.reverted_at.is_(None),
                 self._active_at_cutoff(Purchase.status),
             ).group_by(Purchase.supplier_id, PurchaseRetention.third_party_id)
@@ -4567,6 +4579,15 @@ class ReportService:
             direction = THIRD_PARTY_BALANCE_DIRECTION.get(mv_type, 0)
             if direction != 0:
                 _add(tp_id, Decimal(str(total)) * direction)
+
+        # 2g. IVA y retenciones de documento (Fase B de retenciones-corte): `document_taxes`
+        # (venta, Salida e IVA de compra) y `purchase_retentions` mueven `current_balance`
+        # al liquidar y no pasaban por ningun paso de arriba, asi que el proveedor y la
+        # entidad `[Retenciones] X`/`[Impuestos] X` salian como «mismatch» con la
+        # diferencia exacta de lo no contado (y los dos errores se cancelan en la suma:
+        # solo se ve por tercero). El mismo helper que el saldo a una fecha, en modo vivo.
+        for tp_id, delta in self._tax_and_retention_deltas(db, organization_id, None).items():
+            _add(tp_id, delta)
 
         # Construir items de auditoria de terceros
         tp_items: list[ThirdPartyAuditItem] = []
