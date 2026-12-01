@@ -1,4 +1,6 @@
-# Plan: «Causar Gasto» ofrece todos los terceros menos las provisiones, y el servidor las rechaza (v1.0)
+# Plan: «Causar Gasto» ofrece todos los terceros menos las provisiones, y el servidor las rechaza (v1.1)
+
+> **v1.1** incorpora la decisión del Coordinador sobre la O1 (1-dic, la informa a Daniel): el tipo lleva UN solo nombre en todas las pantallas y «(Pasivo)» sale de los seis mapas de rótulos, no solo de la pantalla de creación. Cambian D4, §3 (sin cambios), §4 (E1, E9), §5 (P10, P12) y §7. Lo demás de la v1.0 no cambia (sha256 de la v1.0: `85bd7c04…1da2`, commit `a70bcea`).
 
 Nivel: **lógica** (regla de negocio nueva en el servidor y en una pantalla compartida de las 7 orgs). Base: develop `33da60f`, rama `coder-1/causar-gasto-terceros`. Encargo autorizado por Daniel el 1-dic (vía Coordinador); va en el deploy único con el cruce, el corte y la vista previa.
 
@@ -37,8 +39,11 @@ Nivel: **lógica** (regla de negocio nueva en el servidor y en una pantalla comp
 
 **D3 (Daniel).** Queda FUERA abrir «Pago a proveedor» a los socios (a un socio se le salda con «Devolución de capital»; el Coordinador le pregunta antes a Johana).
 
-**D4 — rótulos.** `MovementCreatePage` l.38: «Causar Gasto (Pasivo)» → «Causar Gasto»; l.434: «Tercero (Pasivo) *» → «Tercero *».
-- **O1 para QA 1 / Coordinador (recomiendo dejarlo así):** «Gasto Causado (Pasivo)» aparece también como nombre del tipo en el historial (`TreasuryPage` l.90, `TreasuryDashboardPage` l.58, `MovementDetailPage` l.60, `AccountStatementPage` l.89, `AccountMovementsPage` l.60). Ahí «(Pasivo)» describe el efecto (el saldo del tercero baja: le debemos), que sigue siendo cierto con cualquier tercero. Lo leí como «en el tipo y en el campo» de la pantalla de creación. Si Daniel lo quiere en los 5 mapas, son 5 líneas de texto sin lógica.
+**D4 — un solo nombre (decisión del Coordinador sobre la O1).** Hoy el mismo tipo tiene dos nombres: «Causar Gasto (Pasivo)» al crear y «Gasto Causado (Pasivo)» en el historial. Queda **«Gasto Causado»** en los seis mapas (un gasto causado a un socio rotulado «Pasivo» parece mal clasificado, y crear e historial deben nombrar igual el mismo movimiento):
+- `MovementCreatePage.tsx` l.38 («Causar Gasto (Pasivo)» → «Gasto Causado») y l.434 (campo: «Tercero (Pasivo) *» → «Tercero *»);
+- `TreasuryPage.tsx` l.90, `TreasuryDashboardPage.tsx` l.58, `MovementDetailPage.tsx` l.60, `AccountStatementPage.tsx` l.89, `AccountMovementsPage.tsx` l.60 («Gasto Causado (Pasivo)» → «Gasto Causado»).
+- Medido con `grep -rn "Causado (Pasivo)\|Causar Gasto (Pasivo)\|(Pasivo)" frontend/src backend/app`: son esas 7 líneas y no hay más. Cada una es un **rótulo de un mapa `movement_type → texto`**; ninguna es clave, filtro ni condición (el filtro y el tab usan el valor `expense_accrual`; el tab «Causaciones» de `TreasuryPage` l.341 es otro texto y no se toca). Los exports a Excel/PDF del estado de cuenta y de movimientos leen el mapa de su propia página, así que cambian con él. El backend no tiene ese rótulo (`grep` en `app/` vacío) y ningún test lo afirma.
+- **O2 (la decido yo, la informo):** el nombre es el sustantivo «Gasto Causado» (el del historial), no el verbo «Causar Gasto»: los demás tipos del selector de creación son nombres de movimiento («Pago a Proveedor», «Depósito a Provisión»), y un verbo se leería mal en una lista de movimientos ya hechos. El verbo se queda en las acciones: el diálogo y el botón «Causar Gasto» de `LiabilitiesPage` no cambian. Si Daniel prefiere «Causar Gasto» en los seis, es la misma edición con otro texto.
 
 ## 3. Efectos que se afirman (tests backend, `backend/tests/test_causar_gasto_terceros.py`)
 
@@ -57,13 +62,14 @@ Nivel: **lógica** (regla de negocio nueva en el servidor y en una pantalla comp
 ## 4. Pantalla (e2e a 1440 y 390, sin pytest corriendo; `e2e/e2e_causar_gasto.mjs`)
 
 Org SAC de mi BD `reciclaje_coder_1` (:8011/:5181), usuario admin de revisión; para Costa se usa un usuario de `reciclaje_db`/un fixture con provisión:
-- **E1** `/treasury/new?type=expense_accrual`: el selector se llama «Tercero *» (no «(Pasivo)»), el tipo en el selector «Causar Gasto»; ofrece un proveedor de servicios (Su Oportuno) y un socio, y **no ofrece** ninguna provisión ni ninguna entidad `[...]`; el número de opciones coincide con el conteo de la base (activos − provisiones − sistema).
+- **E1** `/treasury/new?type=expense_accrual`: el selector se llama «Tercero *» (no «(Pasivo)»), el tipo en el selector «Gasto Causado»; ofrece un proveedor de servicios (Su Oportuno) y un socio, y **no ofrece** ninguna provisión ni ninguna entidad `[...]`; el número de opciones coincide con el conteo de la base (activos − provisiones − sistema).
 - **E2** control positivo: se crea una provisión de prueba en la BD dev y se verifica que aparece en «Gasto desde Provisión» y **no** en «Causar Gasto».
 - **E3** causar el gasto de punta a punta contra Su Oportuno: 201 en la red, saldo del tercero −monto (se verifica en la BD tras el paso) y se **anula** al final.
 - **E4** forzar la provisión por la API (la pantalla no la ofrece): 400 con el mensaje, 0 movimientos.
 - **E5** `LiabilitiesPage` → «Causar Gasto — {pasivo}» sigue funcionando.
 - **E6** a 390: el selector abre, busca «oportuno» y elige; sin desborde horizontal.
 - **E7** red: sin la llamada `payable-liabilities`/`liabilities` extra de `useLiabilities` (l.90) en el tipo; el resto de tipos (pago de pasivo) sigue pidiendo la suya.
+- **E9** el nombre único: con el gasto causado de E3, el listado de Tesorería (fila, tab y badge), su detalle, el dashboard de tesorería y el estado de cuenta de la cuenta/tercero muestran «Gasto Causado» y **ninguna pantalla contiene «(Pasivo)»** junto al tipo; el Excel del estado de cuenta se lee con el mismo texto. Más un chequeo de texto: `grep -rn "Causado (Pasivo)\|Causar Gasto (Pasivo)" frontend/src` da 0 y los seis mapas valen lo mismo.
 - **E8** usuario con alcance de recolector (Ingrid de dev): `/treasury/new?type=expense_accrual` no cambia (no ofrece el tipo; ya no estaba en `SCOPED_TYPES`).
 - Unitarios del util: `accrualThirdPartyOptions` (activo, inactivo, provisión sola, provisión + otra categoría, sin categorías, lista vacía) por node.
 
@@ -80,7 +86,8 @@ Org SAC de mi BD `reciclaje_coder_1` (:8011/:5181), usuario admin de revisión; 
 | P7 | el util de front no excluye provisiones | unitarios, E1, E2 |
 | P8 | el util incluye inactivos | unitario, E1 |
 | P9 | la pantalla vuelve a `liabilities.map(tpOption)` | E1 |
-| P10 | rótulo con «(Pasivo)» | E1 |
+| P10 | el rótulo de creación con «(Pasivo)» | E1 |
+| P12 | revertir UNO de los cinco mapas del historial a «Gasto Causado (Pasivo)» (uno por corrida: `AccountStatementPage`, `TreasuryPage`) | E9 y el chequeo de los seis mapas (el e2e solo ve la pantalla que visita: la fila se corre una vez por mapa) |
 | P11 | el guard cuenta provisión con `is_active` solo | T3 (provisión activa pasa) |
 
 Una fila marcada ≥ vive en una vía compartida y puede tumbar más (dirección barata). **La dirección peligrosa es que un test de la columna NO caiga**; se reporta.
@@ -97,7 +104,7 @@ Una fila marcada ≥ vive en una vía compartida y puede tumbar más (dirección
 ## 7. Fuera de alcance (para anotar)
 
 - «Pago a proveedor» para socios (D3).
-- Los 5 mapas de rótulos del historial (O1).
+- Renombrar el tab «Causaciones» y cualquier texto de LiabilitiesPage (son acciones, no el nombre del tipo).
 - Una causación por la API contra un tercero de **otra categoría que sea cuenta del sistema** distinta de `[Retenciones]`/`[Impuestos]`/`[Prepago]`: no existe hoy (`is_system_entity` las cubre todas).
 - La lista de terceros se sigue cargando completa con `SELECT_LIMIT` (la guarda de #108 avisa si una org lo supera); buscar en el servidor es ciclo propio.
 
