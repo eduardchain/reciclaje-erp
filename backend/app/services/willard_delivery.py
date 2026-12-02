@@ -32,6 +32,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, selectinload
 
 from app.utils.advisory_locks import lock_sequences, next_number, sequence_lock_key
+from app.models.document_tax import SUBTOTAL_SIGN_ON_PARTY, TAX_SIGN_ON_PARTY
 from app.models.inventory_adjustment import InventoryAdjustment
 from app.models.kg_ledger import KgLedgerAccount, KgLedgerMovement
 from app.models.material import Material
@@ -49,6 +50,8 @@ from app.models.willard_delivery import (
 from app.schemas.inventory_adjustment import DecreaseCreate
 from app.schemas.sale import SaleCreate, SaleLineCreate
 from app.schemas.willard_delivery import (
+    BillingConcept,
+    BillingPreviewResponse,
     WillardDeliveryCreate,
     WillardDeliveryLiquidate,
     WillardDeliveryUpdate,
@@ -248,13 +251,7 @@ class WillardDeliveryService:
         # diferente porque inmediatamente queda la deuda: registrado y liquidar".
         # `reviewed` se sigue aceptando por las filas que quedaron de la version
         # anterior; ninguna nueva puede llegar a ese estado.
-        if delivery.status not in ("draft", "reviewed"):
-            raise _err(
-                "Solo se puede liquidar una salida registrada "
-                f"(esta es {self._status_label(delivery.status)})."
-            )
-        if not delivery.lines:
-            raise _err("La salida no tiene lineas.")
+        self._check_liquidable(delivery)
         # El peso de bascula se certificaba al revisar (#95 Q-13). Al desaparecer
         # ese paso, la liquidacion es la unica puerta antes de que se muevan kg y
         # pesos — la certificacion se mueve aqui, no se pierde.
@@ -324,6 +321,10 @@ class WillardDeliveryService:
         #    D10: la Salida es la DUENA aunque derive una venta — hay dos
         #    documentos para UNA factura y este es el que el usuario liquida.
         self._apply_document_taxes(db, delivery, data, organization_id)
+        # 5b. Descuento por pronto pago (plan v1.2, solo `venta`): gasto
+        #     financiero causado al cliente. Va DESPUES de los impuestos porque
+        #     su guard mira lo que esos impuestos retienen.
+        self._apply_prompt_payment(db, delivery, data, organization_id, user_id, liq_dt)
 
         # Q-30 (#107 D5): la sede que factura se estampa al liquidar (snapshot
         # del setting); el P&L por sede le atribuye la venta derivada.
@@ -365,16 +366,37 @@ class WillardDeliveryService:
     # Efectos                                                             #
     # ================================================================== #
 
-    def _compute_lead_kg(
+    def _check_liquidable(self, delivery: WillardDelivery) -> None:
+        """Estado y lineas: los dos primeros chequeos de `liquidate`.
+
+        Funcion COMPARTIDA con la vista previa (lección de #146: una sola regla,
+        un solo texto). No toca la base.
+        """
+        # Hugo, demo 28-ago: en salidas no hay revisor — "esto funciona muy
+        # diferente porque inmediatamente queda la deuda: registrado y liquidar".
+        # `reviewed` se sigue aceptando por las filas que quedaron de la version
+        # anterior; ninguna nueva puede llegar a ese estado.
+        if delivery.status not in ("draft", "reviewed"):
+            raise _err(
+                "Solo se puede liquidar una salida registrada "
+                f"(esta es {self._status_label(delivery.status)})."
+            )
+        if not delivery.lines:
+            raise _err("La salida no tiene lineas.")
+
+    def _lead_kg_by_line(
         self,
         db: Session,
         delivery: WillardDelivery,
         organization_id: UUID,
-        warnings: list[str],
-    ) -> tuple[Decimal, dict[str, Decimal]]:
-        """kg de plomo por linea y, ademas, por ETAPA de intersede (#107 D4):
-        crudo -> horno, puro -> crisol. El perfil ya lo valido
-        `_validate_lead_products`; aqui solo se lee."""
+    ) -> tuple[list[tuple], Decimal, dict[str, Decimal]]:
+        """kg de plomo por linea, por ETAPA y total — PURO (no escribe nada).
+
+        Devuelve `(filas, total, por_etapa)` con cada fila `(linea, kg,
+        snapshot_de_formula, unidad)`. Separa CALCULAR de APLICAR para que la
+        vista previa de facturacion use la misma regla sin mutar las lineas
+        (plan v1.2 C2). Conserva el orden de iteracion y el cuantizado a 0,0001.
+        """
         from app.services.material_conversion_formula import material_conversion_formula
 
         formulas = {
@@ -386,6 +408,7 @@ class WillardDeliveryService:
         )
         by_stage: dict[str, Decimal] = {s: Decimal("0") for s in INTERSEDE_STAGES}
         total = Decimal("0")
+        rows: list[tuple] = []
         for line in delivery.lines:
             material = db.get(Material, line.material_id)
             formula = formulas.get(line.material_id)
@@ -397,20 +420,38 @@ class WillardDeliveryService:
                 # que ese guard cierra: el aluminio y el plastico tampoco tienen
                 # formula, y saldaban la deuda 1:1.
                 kg = line.quantity
-                line.conversion_formula_snapshot = None
+                snapshot = None
             else:
                 kg = self._kg_from_formula(formula, line.quantity)
-                line.conversion_formula_snapshot = {
+                snapshot = {
                     "formula_id": str(formula.id),
                     "formula_type": formula.formula_type,
                     "parameters": formula.parameters,
                 }
-            line.kg_lead_equivalent = kg
-            line.unit = material.default_unit if material else None
+            unit = material.default_unit if material else None
+            rows.append((line, kg, snapshot, unit))
             total += kg
             by_stage[self._stage_of(leads.get(line.material_id))] += kg
         if total <= 0:
             raise _err("La salida no equivale a ningun kg de plomo.")
+        return rows, total, by_stage
+
+    def _compute_lead_kg(
+        self,
+        db: Session,
+        delivery: WillardDelivery,
+        organization_id: UUID,
+        warnings: list[str],
+    ) -> tuple[Decimal, dict[str, Decimal]]:
+        """kg de plomo por linea y, ademas, por ETAPA de intersede (#107 D4):
+        crudo -> horno, puro -> crisol. El perfil ya lo valido
+        `_validate_lead_products`; aqui solo se lee y se APLICA el calculo puro
+        de `_lead_kg_by_line` a las lineas."""
+        rows, total, by_stage = self._lead_kg_by_line(db, delivery, organization_id)
+        for line, kg, snapshot, unit in rows:
+            line.conversion_formula_snapshot = snapshot
+            line.kg_lead_equivalent = kg
+            line.unit = unit
         return total, by_stage
 
     @staticmethod
@@ -445,6 +486,102 @@ class WillardDeliveryService:
             delivery.freight_amount or Decimal("0")
         )
         return db.get(ThirdParty, delivery.third_party_id), billed
+
+    def _apply_prompt_payment(
+        self,
+        db: Session,
+        delivery: WillardDelivery,
+        data: WillardDeliveryLiquidate,
+        organization_id: UUID,
+        user_id: Optional[UUID],
+        liq_dt: datetime,
+    ) -> None:
+        """Descuento por pronto pago: `expense_accrual` al cliente de la venta.
+
+        Payload ausente = cero efecto. Es un gasto FINANCIERO (decision de
+        Daniel, 1-dic) y baja lo que debe Willard. Sin tipo de movimiento nuevo.
+
+        🔴 ORDEN DE ASIGNACION (M2): el CHECK de las tres columnas no es
+        diferible y `_create_movement` hace `flush` por dentro. Se crea PRIMERO
+        el movimiento y recien despues se asignan las tres columnas juntas; si
+        la tasa y el monto se asignaran antes, ese flush emitiria un UPDATE con
+        dos columnas presentes y la FK nula (CheckViolation a mitad de la
+        liquidacion).
+        """
+        pp = data.prompt_payment
+        if pp is None:
+            return
+        if not get_org_setting(db, organization_id, "kg_ledger_enabled"):
+            raise _err(
+                "Pronto pago: modulo no habilitado para esta organizacion",
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+            )
+        if delivery.delivery_type != "venta":
+            raise _err(
+                "El descuento por pronto pago solo aplica a las ventas de plomo.",
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+            )
+        customer, subtotal = self._tax_context(db, delivery)
+        if customer is None or subtotal <= 0:
+            raise _err(
+                "Esta salida no factura nada, asi que no hay sobre que aplicar "
+                "el descuento. Revise los precios.",
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+            )
+        amount = Decimal(str(pp.amount)).quantize(Decimal("0.01"))
+
+        # Guard del plan: monto + retenciones < subtotal + IVA. Vive aca y no
+        # en `apply_taxes` (compartido por compras y ventas). El signo de cada
+        # impuesto sale del mismo mapa que usa `apply_taxes`.
+        signs = TAX_SIGN_ON_PARTY["willard_delivery"]
+        subtotal_sign = SUBTOTAL_SIGN_ON_PARTY["willard_delivery"]
+        taxes = data.taxes or []
+        added = sum(
+            (Decimal(str(t.amount)) for t in taxes if signs[t.tax_type] == subtotal_sign),
+            Decimal("0"),
+        )
+        withheld = sum(
+            (Decimal(str(t.amount)) for t in taxes if signs[t.tax_type] == -subtotal_sign),
+            Decimal("0"),
+        )
+        if amount + withheld >= subtotal + added:
+            raise _err(
+                f"El descuento por pronto pago (${amount}) y las retenciones "
+                f"(${withheld}) no pueden igualar ni superar el total facturado "
+                f"(${subtotal + added}). Revise los montos de la factura.",
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+            )
+
+        from app.services.money_movement import money_movement
+        from app.services.system_categories import get_prompt_payment_category
+
+        category = get_prompt_payment_category(db, organization_id)
+        billing_wh = self._billing_warehouse_id(db, organization_id)
+        rate_txt = format(Decimal(str(pp.rate)).normalize(), "f").replace(".", ",")
+        movement = money_movement._create_movement(
+            db=db,
+            organization_id=organization_id,
+            movement_type="expense_accrual",
+            amount=amount,
+            account_id=None,
+            date=liq_dt,
+            description=(
+                f"Descuento por pronto pago {rate_txt} % Salida de Plomo — {delivery.label}"
+            ),
+            user_id=user_id,
+            third_party_id=customer.id,
+            expense_category_id=category.id,
+            source_type=KG_SOURCE_TYPE,
+            source_id=delivery.id,
+            warehouse_id=billing_wh,
+        )
+        # `_create_movement` NO aplica efectos (patron plant_maquila.py:113 y
+        # purchase.py:1960): el saldo se baja a mano. Willard debe menos.
+        customer.current_balance -= amount
+        # M2: las tres columnas JUNTAS, despues de crear el movimiento.
+        delivery.prompt_payment_rate = Decimal(str(pp.rate))
+        delivery.prompt_payment_amount = amount
+        delivery.prompt_payment_movement_id = movement.id
 
     def _apply_document_taxes(
         self,
@@ -654,6 +791,111 @@ class WillardDeliveryService:
                     created_by=user_id,
                 )
 
+    def _billing_amounts(
+        self,
+        db: Session,
+        organization_id: UUID,
+        delivery_type: str,
+        total_kg: Decimal,
+    ) -> dict:
+        """Montos facturables de un ABONO y las tarifas que los originan — PURO.
+
+        UNA sola regla para `_bill_and_split` y la vista previa: devuelve las
+        tarifas resueltas (maquila, flete, credito a planta) y los avisos de
+        tarifa faltante con su texto, que antes se armaban dentro del cuerpo de
+        `_bill_and_split` (plan v1.2 C2). No escribe nada.
+        """
+
+        def _amount(code: str) -> tuple[Optional[ServiceTariff], Decimal]:
+            tariff = self._current_tariff(db, organization_id, code)
+            if tariff is None:
+                return None, Decimal("0")
+            return tariff, (total_kg * tariff.unit_price_cop).quantize(Decimal("0.01"))
+
+        maquila_tariff, maquila = _amount(MAQUILA_TARIFF_CODE)
+        freight_tariff, freight = _amount(FREIGHT_TARIFF_CODE)
+        credit_code = PLANT_CREDIT_TARIFF_BY_TYPE.get(delivery_type)
+        credit_tariff, plant_credit = (
+            _amount(credit_code) if credit_code else (None, Decimal("0"))
+        )
+
+        warnings: list[str] = []
+        for tariff, code in (
+            (maquila_tariff, MAQUILA_TARIFF_CODE),
+            (freight_tariff, FREIGHT_TARIFF_CODE),
+        ):
+            if tariff is None:
+                warnings.append(
+                    f"Sin tarifa vigente '{code}': no se facturo esa parte. "
+                    "Configurela en Config → Tarifas y anule/rehaga la salida."
+                )
+        return {
+            "maquila_tariff": maquila_tariff,
+            "maquila": maquila,
+            "freight_tariff": freight_tariff,
+            "freight": freight,
+            "credit_code": credit_code,
+            "credit_tariff": credit_tariff,
+            "plant_credit": plant_credit,
+            "warnings": warnings,
+        }
+
+    def billing_preview(
+        self, db: Session, delivery_id: UUID, organization_id: UUID
+    ) -> BillingPreviewResponse:
+        """Vista previa SOLO LECTURA de la base que facturara un abono.
+
+        Mismos chequeos, mismo orden y mismas funciones que `liquidate`: estado
+        y lineas dan el MISMO 400; los tres de datos (peso de bascula, material
+        no entregable, kg 0) dan 200 con `blocked_reason` = el texto del 400 que
+        `liquidate` daria, para que la pantalla diga POR QUE no hay cifra.
+        """
+        delivery = self._get_or_404(db, delivery_id, organization_id)
+        self._check_liquidable(delivery)
+        if delivery.delivery_type == "venta":
+            raise _err(
+                "La vista previa de facturacion es solo para abonos: en una "
+                "venta la base es el precio del plomo, que la pantalla ya conoce."
+            )
+        warnings: list[str] = []
+        try:
+            self._require_scale_weights(db, delivery)
+            warnings.extend(
+                self._validate_lead_products(
+                    db,
+                    [ln.material_id for ln in delivery.lines],
+                    delivery.delivery_type,
+                    organization_id,
+                )
+            )
+            _rows, total_kg, _by_stage = self._lead_kg_by_line(
+                db, delivery, organization_id
+            )
+        except HTTPException as exc:
+            return BillingPreviewResponse(
+                warnings=warnings, blocked_reason=str(exc.detail)
+            )
+        amounts = self._billing_amounts(
+            db, organization_id, delivery.delivery_type, total_kg
+        )
+        warnings.extend(amounts["warnings"])
+        maquila_tariff, freight_tariff = amounts["maquila_tariff"], amounts["freight_tariff"]
+        return BillingPreviewResponse(
+            total_kg=total_kg,
+            maquila=BillingConcept(
+                tariff_code=MAQUILA_TARIFF_CODE,
+                unit_price=maquila_tariff.unit_price_cop if maquila_tariff else None,
+                amount=amounts["maquila"] if maquila_tariff else None,
+            ),
+            freight=BillingConcept(
+                tariff_code=FREIGHT_TARIFF_CODE,
+                unit_price=freight_tariff.unit_price_cop if freight_tariff else None,
+                amount=amounts["freight"] if freight_tariff else None,
+            ),
+            subtotal=amounts["maquila"] + amounts["freight"],
+            warnings=warnings,
+        )
+
     def _bill_and_split(
         self,
         db: Session,
@@ -683,28 +925,14 @@ class WillardDeliveryService:
         billing_wh = self._billing_warehouse_id(db, organization_id)
         willard = db.get(ThirdParty, delivery.third_party_id)
 
-        def _amount(code: str) -> tuple[Optional[ServiceTariff], Decimal]:
-            tariff = self._current_tariff(db, organization_id, code)
-            if tariff is None:
-                return None, Decimal("0")
-            return tariff, (total_kg * tariff.unit_price_cop).quantize(Decimal("0.01"))
-
-        maquila_tariff, maquila = _amount(MAQUILA_TARIFF_CODE)
-        freight_tariff, freight = _amount(FREIGHT_TARIFF_CODE)
-        credit_code = PLANT_CREDIT_TARIFF_BY_TYPE.get(delivery.delivery_type)
-        credit_tariff, plant_credit = (
-            _amount(credit_code) if credit_code else (None, Decimal("0"))
+        amounts = self._billing_amounts(
+            db, organization_id, delivery.delivery_type, total_kg
         )
-
-        for tariff, code in (
-            (maquila_tariff, MAQUILA_TARIFF_CODE),
-            (freight_tariff, FREIGHT_TARIFF_CODE),
-        ):
-            if tariff is None:
-                warnings.append(
-                    f"Sin tarifa vigente '{code}': no se facturo esa parte. "
-                    "Configurela en Config → Tarifas y anule/rehaga la salida."
-                )
+        maquila_tariff, maquila = amounts["maquila_tariff"], amounts["maquila"]
+        freight_tariff, freight = amounts["freight_tariff"], amounts["freight"]
+        credit_code = amounts["credit_code"]
+        credit_tariff, plant_credit = amounts["credit_tariff"], amounts["plant_credit"]
+        warnings.extend(amounts["warnings"])
 
         # (a) Factura a Willard — CxC. NO entra al flujo de caja: es causado.
         #     Solo llega aca un abono: la venta ya corto arriba.
@@ -1035,6 +1263,13 @@ class WillardDeliveryService:
         delivery.plant_credit_amount = Decimal("0")
         delivery.crucible_amount = Decimal("0")
         delivery.billing_warehouse_id = None
+        # Pronto pago: el movimiento ya se revirtio en el paso 4 (es de la
+        # Salida por source_type/source_id). Las tres columnas vuelven a NULL
+        # JUNTAS (CHECK `ck_willard_deliveries_prompt_payment`); una Salida sin
+        # pronto pago las tiene ya en NULL y esto no cambia nada (M2).
+        delivery.prompt_payment_rate = None
+        delivery.prompt_payment_amount = None
+        delivery.prompt_payment_movement_id = None
 
     # ================================================================== #
     # Validaciones y helpers                                              #

@@ -60,6 +60,10 @@ SETTING_DEFAULTS: dict = {
     # Planta como proveedor (plan-sac-planta-como-proveedor D1): tercero al que
     # se le causan las maquilas entre sedes. None = par interno (hoy, 7 orgs).
     "plant_third_party_id": None,
+    # Plantillas de impuestos por serie de Salida de Plomo (plan v1.2 §3.1,
+    # F2 de #80: sin la clave aqui `get_org_setting` lanza KeyError). El
+    # frontend (useOrgSettings) espeja el default.
+    "willard_tax_templates": None,
 }
 
 

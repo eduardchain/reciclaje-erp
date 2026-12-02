@@ -59,13 +59,21 @@ interface Props {
   onChange: (rows: TaxFormRow[]) => void;
   /** Texto que explica sobre que se factura — difiere entre venta y abono. */
   baseHint: string;
+  /**
+   * Plan ventas-willard v1.2: lo que se resta además de las retenciones (el
+   * descuento por pronto pago de la Salida tipo venta). Entra al «total a pagar»
+   * y al guard «no pueden igualar ni superar el total». La venta normal no la pasa.
+   */
+  extraDeduction?: number;
+  /** O-1: pista bajo el monto de una fila (la ReteFuente del abono en dos renglones). */
+  rowHint?: (row: TaxFormRow, amount: number) => string | null;
 }
 
 const fmtRate = (v: number): string =>
   new Intl.NumberFormat("es-CO", { maximumFractionDigits: 4 }).format(v);
 
 export function DocumentTaxesCard({
-  lineAmounts, ivaRatePct, configs, rows, onChange, baseHint,
+  lineAmounts, ivaRatePct, configs, rows, onChange, baseHint, extraDeduction = 0, rowHint,
 }: Props) {
   const subtotal = sumLines(lineAmounts);
   const options = taxTypeOptions(configs);
@@ -73,7 +81,7 @@ export function DocumentTaxesCard({
   const setRow = (key: number, fn: (r: TaxFormRow) => TaxFormRow) =>
     onChange(rows.map((r) => (r._key === key ? fn(r) : r)));
 
-  const net = taxNetDelta(rows, lineAmounts, ivaRatePct, configs);
+  const net = taxNetDelta(rows, lineAmounts, ivaRatePct, configs) - extraDeduction;
   const problems = taxRowsProblems(rows, lineAmounts, configs);
 
   return (
@@ -193,6 +201,12 @@ export function DocumentTaxesCard({
                   {row.source && !row.touched && (
                     <p className="text-xs text-slate-400 mt-0.5">
                       {fmtRate(row.rate)}% de {formatCurrency(base)} — editable
+                    </p>
+                  )}
+                  {/* O-1: pista de la fila (abono: ReteFuente en dos renglones) */}
+                  {row.source && rowHint?.(row, amount) && (
+                    <p className="text-xs text-slate-500 mt-0.5" data-testid="tax-row-hint">
+                      {rowHint(row, amount)}
                     </p>
                   )}
                   {/* R5: aviso ×5, no bloquea */}

@@ -1,4 +1,4 @@
-import type { DocumentTax } from "@/types/document-tax";
+import type { DocumentTax, DocumentTaxCreate } from "@/types/document-tax";
 // Salidas de Plomo desde planta (W1): ventas y abonos a Willard.
 //
 // ⚠️ Todo lo que el backend declara como Decimal llega como STRING (FastAPI
@@ -100,6 +100,9 @@ export interface WillardDelivery {
   crucible_amount: string | number;
   /** #107 D5 (Q-30): sede que factura la venta derivada, estampada al liquidar. */
   billing_warehouse_id: string | null;
+  /** Pronto pago (plan v1.2): tasa y monto causados al liquidar, o null. Decimal = string. */
+  prompt_payment_rate: string | number | null;
+  prompt_payment_amount: string | number | null;
   total_kg_lead: string | number;
   /** CC-013: IVA y retenciones registrados (solo en el detalle). */
   taxes: DocumentTax[];
@@ -155,6 +158,29 @@ export interface WillardDeliveryLinePrice {
 export interface WillardDeliveryLiquidate {
   line_prices: WillardDeliveryLinePrice[];
   customer_id?: string | null;
+  /** IVA y retenciones de la factura (CC-013). */
+  taxes?: DocumentTaxCreate[];
+  /** Descuento por pronto pago (solo `venta`). */
+  prompt_payment?: { rate: number; amount: number };
+}
+
+// Vista previa de facturación de un ABONO (plan v1.2 D3): POST /billing-preview.
+// Los Decimal llegan como string y se coercionan EN EL SERVICIO (clase (b) de
+// #93/#97/#107/#146): aquí el tipo ya es el que se cumple.
+export interface BillingConcept {
+  tariff_code: string;
+  unit_price: number | null;
+  amount: number | null;
+}
+
+export interface BillingPreview {
+  total_kg: number | null;
+  maquila: BillingConcept | null;
+  freight: BillingConcept | null;
+  subtotal: number | null;
+  warnings: string[];
+  /** El texto del 400 que `liquidate` daría; la pantalla dice POR QUÉ no hay cifra. */
+  blocked_reason: string | null;
 }
 
 

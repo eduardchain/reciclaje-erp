@@ -406,6 +406,18 @@ RETENTION_CONFIGS = [
     {"retention_type": "ica", "municipality": "Barranquilla", "rate_pct": "0.7"},
 ]
 
+# Tarifas de las plantillas de impuestos de Salidas de Plomo (plan ventas-willard
+# v1.2 §3.3). SOLO LOCAL (el criterio de THIRD_PARTIES_LOCAL): el municipio real
+# del ICA de SAC no esta confirmado, asi que contra produccion NO se crean — las
+# crea Johana por pantalla (Tesoreria -> Retenciones). Aca sirven para los tests
+# y los e2e de la plantilla.
+RETENTION_CONFIGS_LOCAL = [
+    {"retention_type": "retefuente", "concept": "Servicios", "rate_pct": "4", "base_kind": "subtotal"},
+    {"retention_type": "reteiva", "concept": "Ventas", "rate_pct": "15", "base_kind": "iva"},
+    {"retention_type": "ica", "municipality": "Barranquilla", "concept": "Venta de bienes", "rate_pct": "1.10"},
+    {"retention_type": "ica", "municipality": "Barranquilla", "concept": "Servicios", "rate_pct": "1.25"},
+]
+
 WILLARD_DISTRIBUTION_CENTERS = ["baq", "bog", "monteria", "santa_marta", "motocosta"]
 
 # Formato en papel «Materiales recolectados» (pedido de Johana, 19-nov; plan
@@ -1297,7 +1309,7 @@ class SacSeeder:
                 if row.get("config_id"):
                     existentes[clave(row["retention_type"], row.get("municipality"),
                                      row.get("concept"))] = row
-        for rc in RETENTION_CONFIGS:
+        for rc in RETENTION_CONFIGS + (RETENTION_CONFIGS_LOCAL if self.api.is_local else []):
             if existentes:
                 ya = existentes.get(clave(rc["retention_type"], rc.get("municipality"),
                                           rc.get("concept")))

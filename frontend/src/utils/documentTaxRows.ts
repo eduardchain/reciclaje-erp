@@ -64,7 +64,7 @@ export interface TaxTypeOption {
 
 /** El nombre de una tarifa: tipo · municipio (ICA) · concepto (si se pide) ·
  * «(sobre el IVA)». */
-function configLabel(cfg: RetentionRow, withConcept: boolean): string {
+export function configLabel(cfg: RetentionRow, withConcept: boolean): string {
   const type = cfg.retention_type as TaxType;
   return [
     TAX_TYPE_LABELS[type] ?? cfg.retention_type,
@@ -276,4 +276,237 @@ export function taxRowsValid(
   rows: TaxFormRow[], lineAmounts: number[], _ivaRatePct: number, configs: RetentionRow[],
 ): boolean {
   return taxRowsProblems(rows, lineAmounts, configs).length === 0;
+}
+
+// ---------------------------------------------------------------------------
+// Plantillas por serie de Salida de Plomo (plan-sac-ventas-willard v1.2 §3.1)
+// ---------------------------------------------------------------------------
+
+/** Lo que guarda `willard_tax_templates[serie]` en los settings de la org. */
+export interface TaxTemplate {
+  iva: boolean;
+  config_ids: string[];
+  /** solo en `venta` */
+  prompt_payment_pct?: number | null;
+}
+
+export interface TemplateRowsResult {
+  rows: TaxFormRow[];
+  /** C6b: lo que la plantilla propone y NO se pudo precargar, en ámbar. */
+  warnings: string[];
+}
+
+/** C6b: las filas que la plantilla propone, sin tocar (monto = % × base,
+ * editable). Omite —y avisa— lo que bloquearía Liquidar sin explicación:
+ * 1) la tarifa ya no existe o está desactivada; 2) la tarifa pasó a sobre-el-IVA
+ * y la plantilla no lleva IVA; 3) dos tarifas comparten la clave de servidor. */
+export function templateRows(
+  template: TaxTemplate | null | undefined,
+  configs: RetentionRow[],
+  ivaRatePct: number,
+): TemplateRowsResult {
+  const rows: TaxFormRow[] = [];
+  const warnings: string[] = [];
+  if (!template) return { rows, warnings };
+  if (template.iva) rows.push(selectTaxType(createEmptyTax(), IVA_KEY, configs, ivaRatePct));
+  const used = new Set<string>(rows.map((r) => serverKeyOf(r, configs)));
+  for (const id of template.config_ids ?? []) {
+    const cfg = configs.find((c) => c.config_id === id) ?? null;
+    if (!cfg || !isUsableTaxConfig(cfg) || optionFor(id, configs) === null) {
+      warnings.push(
+        `La plantilla propone una tarifa que ya no está activa${cfg ? ` (${configLabel(cfg, true)})` : ""}.`,
+      );
+      continue;
+    }
+    if (cfg.base_kind === "iva" && !template.iva) {
+      warnings.push(
+        `La tarifa ${configLabel(cfg, true)} ahora se calcula sobre el IVA y la plantilla no incluye IVA.`,
+      );
+      continue;
+    }
+    const key = optionFor(id, configs)!.serverKey;
+    if (used.has(key)) {
+      warnings.push(
+        `La plantilla trae dos tarifas del mismo tipo y municipio (${configLabel(cfg, true)}): solo se precarga una.`,
+      );
+      continue;
+    }
+    used.add(key);
+    rows.push(selectTaxType(createEmptyTax(), id, configs, ivaRatePct));
+  }
+  return { rows, warnings };
+}
+
+export interface ApplyTemplateInput {
+  deliveryId: string | undefined;
+  /** el id de la Salida para la que ya se aplicó (el ref se marca AL aplicar) */
+  appliedFor: string | null;
+  deliveryLoaded: boolean;
+  settingsLoaded: boolean;
+  configsLoaded: boolean;
+  taxRowsEmpty: boolean;
+  status: string | undefined;
+}
+
+/** C4: la decisión de aplicar la plantilla es una función pura. Con los
+ * settings o el catálogo todavía cargando devuelven su default (plantilla null,
+ * catálogo vacío); si el efecto corriera ahí y marcara el ref, la plantilla
+ * NUNCA se aplicaría cuando llegara después. Solo con las tres cargas listas. */
+export function shouldApplyTemplate(i: ApplyTemplateInput): boolean {
+  return !!i.deliveryId
+    && i.appliedFor !== i.deliveryId
+    && i.deliveryLoaded && i.settingsLoaded && i.configsLoaded
+    && i.taxRowsEmpty
+    && (i.status === "draft" || i.status === "reviewed");
+}
+
+/** O-1: una Salida de abono factura maquila y flete en DOS renglones y Siigo
+ * imprime la ReteFuente en dos renglones también. La tarjeta tiene UNA fila, así
+ * que bajo ella se muestra de dónde sale la suma. Solo para una ReteFuente sobre
+ * el subtotal; usa el % de la fila y el mismo `pctOf` del monto. */
+export function abonoRetefuenteHint(
+  row: TaxFormRow,
+  configs: RetentionRow[],
+  maquila: number,
+  freight: number,
+): string | null {
+  if (!row.source || row.source === IVA_KEY) return null;
+  const cfg = optionFor(row.source, configs)?.cfg;
+  if (!cfg || cfg.retention_type !== "retefuente" || cfg.base_kind === "iva") return null;
+  if (!(maquila > 0) && !(freight > 0)) return null;
+  const fmt = (n: number) =>
+    new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+  return `Incluye maquila + flete. Siigo la imprime en dos renglones: maquila ${fmt(pctOf(maquila, row.rate))} + flete ${fmt(pctOf(freight, row.rate))}`;
+}
+
+// ---------------------------------------------------------------------------
+// Descuento por pronto pago (solo serie `venta`; plan v1.2 §3.4)
+// ---------------------------------------------------------------------------
+
+export interface PromptPaymentRow {
+  /** % digitado (o el de la plantilla) */
+  rate: number;
+  /** vigente solo cuando `touched` */
+  amount: number;
+  touched: boolean;
+}
+
+export const newPromptPayment = (rate: number): PromptPaymentRow => ({ rate, amount: 0, touched: false });
+
+/** El monto efectivo: el digitado si se tocó, y si no `% × subtotal sin IVA`
+ * (la hoja: 0,25 % × 106.718.801 = 266.797). No reduce la base de las
+ * retenciones. */
+export const effPromptPayment = (pp: PromptPaymentRow, subtotal: number): number =>
+  pp.touched ? pp.amount : pctOf(subtotal, pp.rate);
+
+/** Editar el % recalcula el monto; editar el monto lo deja fijo (gana el último). */
+export function withPromptPaymentRate(pp: PromptPaymentRow, rate: number): PromptPaymentRow {
+  if (round4(rate) === round4(pp.rate)) return pp;
+  return { rate, amount: 0, touched: false };
+}
+export const withPromptPaymentAmount = (pp: PromptPaymentRow, amount: number): PromptPaymentRow =>
+  ({ ...pp, amount, touched: true });
+
+/** Lo que bloquea Liquidar por el pronto pago, con su texto. */
+export function promptPaymentProblems(
+  pp: PromptPaymentRow | null,
+  rows: TaxFormRow[],
+  lineAmounts: number[],
+  configs: RetentionRow[],
+): string[] {
+  if (!pp) return [];
+  const out: string[] = [];
+  const subtotal = sumLines(lineAmounts);
+  const amount = effPromptPayment(pp, subtotal);
+  if (rateOutOfRange(pp.rate)) out.push("El % del pronto pago debe estar entre 0 y 100.");
+  if (!(amount > 0)) out.push("El descuento por pronto pago tiene monto en cero.");
+  // Mismo guard del servidor: monto + retenciones < subtotal + IVA.
+  const iva = effectiveIva(rows, lineAmounts);
+  const withheld = rows.reduce(
+    (s, r) => (r.source && r.source !== IVA_KEY ? s + effectiveTaxAmount(r, rows, lineAmounts, configs) : s),
+    0,
+  );
+  if (amount > 0 && amount + withheld >= subtotal + iva) {
+    out.push("El descuento por pronto pago y las retenciones no pueden igualar ni superar el total facturado.");
+  }
+  return out;
+}
+
+/** El bloque que va al servidor. `undefined` si no hay fila: ausente = byte a byte. */
+export function buildPromptPaymentPayload(
+  pp: PromptPaymentRow | null,
+  lineAmounts: number[],
+): { rate: number; amount: number } | undefined {
+  if (!pp) return undefined;
+  const amount = effPromptPayment(pp, sumLines(lineAmounts));
+  return amount > 0 ? { rate: pp.rate, amount } : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Editor de plantillas (Tesorería → Retenciones, plan v1.2 §3.1)
+// ---------------------------------------------------------------------------
+
+/** C6b: por cada tarifa de la plantilla guardada que `templateRows` omitiría,
+ * el motivo — es lo que el bloque de Tesorería marca «revisar». */
+export function templateReview(
+  template: TaxTemplate | null | undefined,
+  configs: RetentionRow[],
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!template) return out;
+  const seen = new Set<string>();
+  for (const id of template.config_ids ?? []) {
+    const cfg = configs.find((c) => c.config_id === id) ?? null;
+    if (!cfg || !isUsableTaxConfig(cfg)) {
+      out[id] = "ya no está activa";
+      continue;
+    }
+    if (cfg.base_kind === "iva" && !template.iva) {
+      out[id] = "se calcula sobre el IVA y la plantilla no incluye IVA";
+      continue;
+    }
+    const key = taxKey(cfg.retention_type as TaxType, cfg.municipality);
+    if (seen.has(key)) out[id] = "repite el tipo y municipio de otra tarifa";
+    seen.add(key);
+  }
+  return out;
+}
+
+export const MAX_TEMPLATE_CONFIGS = 8;
+
+/** Lo que el servidor rechazaría al guardar (422), dicho antes de enviar. */
+export function templateDraftProblems(
+  draft: TaxTemplate,
+  series: "venta" | "abono",
+  configs: RetentionRow[],
+): string[] {
+  const out: string[] = [];
+  const ids = draft.config_ids ?? [];
+  if (ids.length > MAX_TEMPLATE_CONFIGS) out.push(`Máximo ${MAX_TEMPLATE_CONFIGS} tarifas por plantilla.`);
+  const review = templateReview(draft, configs);
+  for (const id of ids) {
+    if (review[id]) {
+      const cfg = configs.find((c) => c.config_id === id);
+      out.push(`${cfg ? configLabel(cfg, true) : "Una tarifa"}: ${review[id]}.`);
+    }
+  }
+  if (series === "venta" && draft.prompt_payment_pct != null) {
+    const x = draft.prompt_payment_pct;
+    if (!(x > 0 && x <= 100)) out.push("El % de pronto pago debe ser mayor que 0 y no pasar de 100.");
+  }
+  return out;
+}
+
+/** El cuerpo del PUT: una plantilla vacía se manda `null` (la serie queda sin plantilla). */
+export function templateToPayload(
+  draft: TaxTemplate,
+  series: "venta" | "abono",
+): TaxTemplate | null {
+  const pct = series === "venta" && draft.prompt_payment_pct ? draft.prompt_payment_pct : null;
+  if (!draft.iva && (draft.config_ids ?? []).length === 0 && pct === null) return null;
+  return {
+    iva: draft.iva,
+    config_ids: draft.config_ids ?? [],
+    ...(series === "venta" ? { prompt_payment_pct: pct } : {}),
+  };
 }

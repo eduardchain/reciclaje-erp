@@ -52,6 +52,18 @@ TAX_LABELS = {
 }
 
 
+def tax_server_key(tax_type: str, municipality: Optional[str]) -> tuple[str, Optional[str]]:
+    """Clave con la que el servidor decide que dos impuestos son el MISMO.
+
+    UNA sola definicion: la usan `apply_taxes` (duplicados 422) y los tests de
+    equivalencia con el espejo TS. Conserva byte a byte la expresion que vivia
+    inline en `apply_taxes`: municipio `None` y `""` dan `None`; `"  "` da `""`
+    (es truthy y `normalize_entity_name` lo recorta), que es el comportamiento
+    de antes y no se "arregla" aqui.
+    """
+    return (tax_type, normalize_entity_name(municipality) if municipality else None)
+
+
 def tax_entity_name(tax_type: str, municipality: Optional[str]) -> str:
     if tax_type == "ica":
         return f"{ICA_PREFIX}{(municipality or '').strip()}"

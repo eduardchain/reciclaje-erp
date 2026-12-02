@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Ban, CheckCircle2, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,7 @@ import { MoneyInput } from "@/components/shared/MoneyInput";
 import { SaleLink, ThirdPartyLink } from "@/components/shared/EntityLink";
 import { usePermissions } from "@/hooks/usePermissions";
 import {
-  useAnnulWillardDelivery, useLiquidateWillardDelivery,
+  useAnnulWillardDelivery, useBillingPreview, useLiquidateWillardDelivery,
   useWillardDelivery,
 } from "@/hooks/useWillardDeliveries";
 import { formatCurrency, formatDate, formatDateTime, formatWeight } from "@/utils/formatters";
@@ -24,9 +24,26 @@ import {
   DocumentTaxesCard, buildTaxPayload, taxRowsValid,
 } from "@/components/shared/DocumentTaxesCard";
 import type { TaxFormRow } from "@/components/shared/DocumentTaxesCard";
+import {
+  abonoRetefuenteHint, buildPromptPaymentPayload, effPromptPayment, newPromptPayment,
+  promptPaymentProblems, shouldApplyTemplate, templateRows, withPromptPaymentAmount,
+  withPromptPaymentRate,
+} from "@/utils/documentTaxRows";
+import type { PromptPaymentRow, TaxTemplate } from "@/utils/documentTaxRows";
+import { rateOutOfRange } from "@/utils/taxRows";
 import { DeliveryStatusBadge, DeliveryTypeBadge } from "./WillardDeliveriesPage";
 
+/** Plantillas por serie (`willard_tax_templates`, plan ventas-willard v1.2). */
+type WillardTemplates = { venta?: TaxTemplate | null; abono?: TaxTemplate | null } | null;
+
+// El estado de la pantalla (filas de impuestos, pronto pago, precios) es de UNA
+// Salida: con `key` por id, ir a otra Salida no arrastra lo digitado en la anterior.
 export default function WillardDeliveryDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  return <WillardDeliveryDetail key={id} />;
+}
+
+function WillardDeliveryDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { hasPermission } = usePermissions();
@@ -46,11 +63,15 @@ export default function WillardDeliveryDetailPage() {
 
   // CC-013: IVA y retenciones de la factura. Todo el modulo ya vive detras de
   // `kg_ledger_enabled`, asi que acá no hay pantalla compartida que proteger.
-  const { getSetting } = useOrgSettings();
+  const { getSetting, isLoading: settingsLoading } = useOrgSettings();
   const ivaRatePct = Number(getSetting("iva_rate_pct") ?? 19);
-  const { data: retentionRows } = useRetentionRows(true);
+  const { data: retentionRows, isSuccess: configsLoaded } = useRetentionRows(true);
   const taxConfigs = useMemo(() => retentionRows ?? [], [retentionRows]);
   const [taxRows, setTaxRows] = useState<TaxFormRow[]>([]);
+  // Plantilla: avisos de lo que no se pudo precargar y fila de pronto pago.
+  const [templateWarnings, setTemplateWarnings] = useState<string[]>([]);
+  const [promptPayment, setPromptPayment] = useState<PromptPaymentRow | null>(null);
+  const appliedFor = useRef<string | null>(null);
 
   // ⚠️ Todos los hooks ANTES del primer return condicional (#93 bloqueante a:
   // un useMemo despues de un `return` dejo la pantalla en blanco).
@@ -66,16 +87,61 @@ export default function WillardDeliveryDetailPage() {
   // ABONO es la maquila mas el flete, que salen de las tarifas vigentes AL
   // liquidar — por eso acá vale 0 y la sugerencia es 0. El monto de la base lo
   // deriva el servidor (D5); lo que se pierde es solo el precalculo.
+  const isPending = delivery?.status === "draft" || delivery?.status === "reviewed";
+  const canLiquidate = hasPermission("sales.liquidate");
+  // Plan v1.2 D3 (R8): la base del abono viene de la vista previa del servidor
+  // (las mismas funciones de `liquidate`). Si falla o no hay cifra, la tarjeta
+  // queda como antes: base 0 y monto digitado.
+  const { data: preview } = useBillingPreview(
+    delivery?.id, !!delivery && !isVenta && isPending && canLiquidate,
+  );
+  const abonoAmounts = useMemo(
+    () => (preview && !preview.blocked_reason && preview.subtotal !== null
+      ? [preview.maquila?.amount ?? 0, preview.freight?.amount ?? 0]
+      : []),
+    [preview],
+  );
   const taxLineAmounts = useMemo(() => {
-    if (!delivery || !isVenta) return [];
+    if (!delivery) return [];
+    if (!isVenta) return abonoAmounts;
     return delivery.lines.map((l) => {
       const mode = priceMode[l.id] ?? "unit";
       return mode === "total"
         ? (totals[l.id] ?? 0)
         : (prices[l.id] ?? 0) * num(l.quantity);
     });
-  }, [delivery, isVenta, prices, totals, priceMode]);
+  }, [delivery, isVenta, abonoAmounts, prices, totals, priceMode]);
   const taxesValid = taxRowsValid(taxRows, taxLineAmounts, ivaRatePct, taxConfigs);
+
+  // C4: la plantilla se aplica UNA vez por Salida y solo con Salida, settings y
+  // catálogo cargados (los dos últimos devuelven un default mientras cargan: si
+  // el efecto corriera antes y marcara el ref, la plantilla nunca se aplicaría).
+  const templates = getSetting("willard_tax_templates") as WillardTemplates;
+  useEffect(() => {
+    if (!shouldApplyTemplate({
+      deliveryId: delivery?.id,
+      appliedFor: appliedFor.current,
+      deliveryLoaded: !!delivery,
+      settingsLoaded: !settingsLoading,
+      configsLoaded,
+      taxRowsEmpty: taxRows.length === 0,
+      status: delivery?.status,
+    })) return;
+    appliedFor.current = delivery!.id; // se marca AL aplicar (incluida una plantilla ausente)
+    const series = delivery!.delivery_type === "venta" ? "venta" : "abono";
+    const tpl = templates?.[series] ?? null;
+    const res = templateRows(tpl, taxConfigs, ivaRatePct);
+    setTaxRows(res.rows);
+    setTemplateWarnings(res.warnings);
+    if (series === "venta" && tpl?.prompt_payment_pct) {
+      setPromptPayment(newPromptPayment(tpl.prompt_payment_pct));
+    }
+  }, [delivery, settingsLoading, configsLoaded, taxRows.length, templates, taxConfigs, ivaRatePct]);
+
+  const ppProblems = isVenta
+    ? promptPaymentProblems(promptPayment, taxRows, taxLineAmounts, taxConfigs)
+    : [];
+  const ppAmount = promptPayment ? effPromptPayment(promptPayment, taxLineAmounts.reduce((a, b) => a + b, 0)) : 0;
 
   if (isLoading) return <div className="p-8 text-center text-slate-500">Cargando…</div>;
   if (!delivery) return <div className="p-8 text-center text-slate-500">Salida no encontrada</div>;
@@ -95,6 +161,9 @@ export default function WillardDeliveryDetailPage() {
           const taxes = buildTaxPayload(taxRows, taxLineAmounts, ivaRatePct, taxConfigs);
           return taxes ? { taxes } : {};
         })(),
+        // propiedad directa (no spread condicional de claves dinámicas): TS sí
+        // revisa la clave. undefined = el JSON la omite = byte a byte como antes.
+        prompt_payment: isVenta ? buildPromptPaymentPayload(promptPayment, taxLineAmounts) : undefined,
       },
     });
 
@@ -265,6 +334,17 @@ export default function WillardDeliveryDetailPage() {
                 <span className="tabular-nums">{formatCurrency(num(delivery.crucible_amount))}</span>
               </div>
             )}
+            {delivery.prompt_payment_amount != null && num(delivery.prompt_payment_amount) > 0 && (
+              <div className="flex justify-between gap-3" data-testid="prompt-payment-row">
+                <span className="text-slate-500">
+                  Descuento por pronto pago
+                  {delivery.prompt_payment_rate != null && (
+                    <span className="text-xs text-slate-400"> ({num(delivery.prompt_payment_rate)}%)</span>
+                  )}
+                </span>
+                <span className="tabular-nums">{formatCurrency(num(delivery.prompt_payment_amount))}</span>
+              </div>
+            )}
             {delivery.sale_id && (
               <div className="flex justify-between gap-3">
                 <span className="text-slate-500">Venta</span>
@@ -285,18 +365,95 @@ export default function WillardDeliveryDetailPage() {
           liquidacion es la unica puerta, igual que el peso de bascula (#95). */}
       {(delivery.status === "draft" || delivery.status === "reviewed") &&
         hasPermission("sales.liquidate") && (
+        <>
         <DocumentTaxesCard
           lineAmounts={taxLineAmounts}
           ivaRatePct={ivaRatePct}
           configs={taxConfigs}
           rows={taxRows}
           onChange={setTaxRows}
+          extraDeduction={isVenta ? ppAmount : 0}
+          rowHint={isVenta ? undefined : (row) =>
+            abonoRetefuenteHint(row, taxConfigs, abonoAmounts[0] ?? 0, abonoAmounts[1] ?? 0)}
           baseHint={
             isVenta
               ? "Se aplican sobre el valor del plomo vendido."
-              : "Se aplican sobre lo que se le factura a Willard (maquila y flete). Esos montos salen de las tarifas vigentes al liquidar, asi que acá no hay sugerencia: digite lo que dice la factura."
+              : abonoAmounts.length > 0
+                ? "Se aplican sobre lo que se le factura a Willard (maquila y flete), con las tarifas vigentes hoy. Al liquidar el servidor recalcula la base: el monto es editable."
+                : "Se aplican sobre lo que se le factura a Willard (maquila y flete). Esos montos salen de las tarifas vigentes al liquidar, asi que acá no hay sugerencia: digite lo que dice la factura."
           }
         />
+        {templateWarnings.map((w) => (
+          <p key={w} className="text-xs text-amber-700" data-testid="template-warning">{w}</p>
+        ))}
+        {!isVenta && preview?.blocked_reason && (
+          <p className="text-xs text-amber-700" data-testid="preview-blocked">
+            No se puede calcular la base de la factura todavía: {preview.blocked_reason}
+          </p>
+        )}
+        {!isVenta && preview && preview.warnings.map((w) => (
+          <p key={w} className="text-xs text-amber-700" data-testid="preview-warning">{w}</p>
+        ))}
+        {isVenta && promptPayment && (
+          <Card className="shadow-sm" data-testid="prompt-payment-card">
+            <CardHeader className="flex flex-row items-center justify-between">
+              <CardTitle className="text-sm font-semibold uppercase tracking-wider text-slate-500">
+                Descuento por pronto pago
+              </CardTitle>
+              <Button
+                variant="outline" size="sm" className="w-full sm:w-auto"
+                onClick={() => setPromptPayment(null)}
+              >
+                Quitar
+              </Button>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    % del subtotal
+                  </Label>
+                  <MoneyInput
+                    value={promptPayment.rate}
+                    onChange={(v) => setPromptPayment((pp) => (pp ? withPromptPaymentRate(pp, v) : pp))}
+                    decimals={4}
+                    liveChange
+                    className={rateOutOfRange(promptPayment.rate) ? "border-red-300" : ""}
+                  />
+                </div>
+                <div data-field="prompt-payment-amount">
+                  <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Monto *
+                  </Label>
+                  <MoneyInput
+                    value={ppAmount}
+                    onChange={(v) => v !== ppAmount && setPromptPayment((pp) => (pp ? withPromptPaymentAmount(pp, v) : pp))}
+                    decimals={2}
+                    className={ppAmount <= 0 ? "border-red-300" : ""}
+                  />
+                </div>
+              </div>
+              <p className="text-xs text-slate-500">
+                Se causa como gasto financiero y baja lo que debe el cliente. No reduce la base
+                de las retenciones.
+              </p>
+              {ppProblems.map((p) => (
+                <p key={p} className="text-xs text-red-500 font-medium" data-testid="pp-problem">{p}</p>
+              ))}
+            </CardContent>
+          </Card>
+        )}
+        {isVenta && !promptPayment && (templates?.venta?.prompt_payment_pct ?? 0) > 0 && (
+          <div>
+            <Button
+              variant="outline" size="sm" className="w-full sm:w-auto"
+              onClick={() => setPromptPayment(newPromptPayment(templates!.venta!.prompt_payment_pct!))}
+            >
+              Agregar descuento por pronto pago
+            </Button>
+          </div>
+        )}
+        </>
       )}
 
       {delivery.status === "liquidated" && delivery.taxes.length > 0 && (
@@ -327,7 +484,7 @@ export default function WillardDeliveryDetailPage() {
           hasPermission("sales.liquidate") && (
           <Button
             onClick={liquidate}
-            disabled={missingPrice || !taxesValid || liquidateMutation.isPending}
+            disabled={missingPrice || !taxesValid || ppProblems.length > 0 || liquidateMutation.isPending}
             className="w-full sm:w-auto"
           >
             <CheckCircle2 className="h-4 w-4 mr-2" /> Liquidar

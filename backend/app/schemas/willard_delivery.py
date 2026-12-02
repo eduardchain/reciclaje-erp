@@ -99,6 +99,19 @@ class WillardDeliveryUpdate(BaseModel):
     lines: Optional[list[WillardDeliveryLineCreate]] = Field(None, min_length=1)
 
 
+class PromptPaymentIn(BaseModel):
+    """Descuento por pronto pago otorgado a Willard (solo serie `venta`).
+
+    La tasa es informativa y el MONTO es la verdad (#79 F1, #112 D1): lo que
+    Johana digita es lo que se causa, igual que un impuesto.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rate: Decimal = Field(..., gt=0, le=100, max_digits=7, decimal_places=4)
+    amount: Decimal = Field(..., gt=0, max_digits=15, decimal_places=2)
+
+
 class WillardDeliveryLiquidate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -114,6 +127,13 @@ class WillardDeliveryLiquidate(BaseModel):
         description=(
             "IVA y retenciones de la factura (CC-013). En venta se aplican sobre el "
             "plomo; en abono sobre la maquila mas el flete — son dos facturas distintas"
+        ),
+    )
+    prompt_payment: Optional[PromptPaymentIn] = Field(
+        None,
+        description=(
+            "Descuento por pronto pago (solo `venta`): gasto financiero causado "
+            "al cliente de la venta. Ausente = camino de siempre, byte a byte"
         ),
     )
 
@@ -164,6 +184,9 @@ class WillardDeliveryResponse(BaseModel):
     plant_credit_amount: Decimal = Decimal("0")
     crucible_amount: Decimal = Decimal("0")
     billing_warehouse_id: Optional[UUID] = None
+    #: Pronto pago (plan v1.2): tasa y monto causados al liquidar, o None.
+    prompt_payment_rate: Optional[Decimal] = None
+    prompt_payment_amount: Optional[Decimal] = None
 
     total_kg_lead: Decimal = Decimal("0")
     #: IVA y retenciones de la factura (CC-013). El endpoint arma este
@@ -176,6 +199,31 @@ class WillardDeliveryResponse(BaseModel):
     # Advertencias no bloqueantes de la liquidacion (#17/#76). Sin este campo
     # el servicio las calculaba y el endpoint las tiraba a la basura.
     warnings: list[str] = Field(default_factory=list)
+
+
+class BillingConcept(BaseModel):
+    """Un concepto facturado en la vista previa (maquila o flete)."""
+
+    tariff_code: str
+    unit_price: Optional[Decimal] = None
+    amount: Optional[Decimal] = None
+
+
+class BillingPreviewResponse(BaseModel):
+    """Vista previa SOLO LECTURA de la base que facturara un abono (plan D3).
+
+    El servidor sigue derivando la base al liquidar (#112 D5); esto es la
+    sugerencia para que la pantalla no vea 0 (R8 de #136). `blocked_reason` lleva
+    el texto del 400 que `liquidate` daria por un dato faltante: la pantalla dice
+    POR QUE no hay cifra en vez de dejar la tarjeta muda.
+    """
+
+    total_kg: Optional[Decimal] = None
+    maquila: Optional[BillingConcept] = None
+    freight: Optional[BillingConcept] = None
+    subtotal: Optional[Decimal] = None
+    warnings: list[str] = Field(default_factory=list)
+    blocked_reason: Optional[str] = None
 
 
 class WillardDeliveryListResponse(BaseModel):

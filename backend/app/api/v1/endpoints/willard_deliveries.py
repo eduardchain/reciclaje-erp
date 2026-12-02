@@ -19,6 +19,7 @@ from app.models.sale import Sale
 from app.models.user import User
 from app.models.willard_delivery import WillardDelivery, WillardDeliveryLine
 from app.schemas.willard_delivery import (
+    BillingPreviewResponse,
     WillardDeliveryAnnul,
     WillardDeliveryCreate,
     WillardDeliveryLineResponse,
@@ -146,6 +147,8 @@ def _enrich(db: Session, delivery: WillardDelivery) -> WillardDeliveryResponse:
         plant_credit_amount=delivery.plant_credit_amount,
         crucible_amount=delivery.crucible_amount,
         billing_warehouse_id=delivery.billing_warehouse_id,
+        prompt_payment_rate=delivery.prompt_payment_rate,
+        prompt_payment_amount=delivery.prompt_payment_amount,
         total_kg_lead=total_kg,
         taxes=_tax_rows(db, delivery.id),
         lines=lines,
@@ -328,6 +331,20 @@ def liquidate_delivery(
     response = _enrich(db, delivery)
     response.warnings = warnings or []
     return response
+
+
+@router.post("/{delivery_id}/billing-preview", response_model=BillingPreviewResponse)
+def billing_preview(
+    delivery_id: UUID,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission("sales.liquidate")),
+):
+    """Vista previa SOLO LECTURA de lo que facturaria un abono al liquidar.
+
+    Corre las MISMAS funciones y en el MISMO orden que `liquidate`, sin escribir
+    nada (lección de #146: una sola regla, no una copia en la pantalla).
+    """
+    return willard_delivery.billing_preview(db, delivery_id, context["organization_id"])
 
 
 @router.post("/{delivery_id}/annul", response_model=WillardDeliveryResponse)
