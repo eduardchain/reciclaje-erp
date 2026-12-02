@@ -13,6 +13,11 @@ El falso se porta como el backend (memoria: fake-mas-permisivo-que-backend):
 - el POST da 409 SOLO si choca con una ACTIVA, con la misma normalización
   del servicio (`find_active_config`); si no, crea la fila.
 
+El fake se porta como un backend REMOTO (`is_local=False`) por defecto: es el
+camino de producción que T6 protege, y es el que no suma las tarifas
+`RETENTION_CONFIGS_LOCAL` (#149: solo local). El camino local se prueba aparte
+(`TestTarifasSoloLocales`).
+
 Todo PURO: sin base de datos.
 """
 import copy
@@ -41,10 +46,10 @@ def _row(tipo, rate, *, muni=None, concept=None, active=True, cid=None):
 
 
 class FakeRetentionApi:
-    def __init__(self, rows):
+    def __init__(self, rows, *, is_local=False):
         self.rows = copy.deepcopy(rows)
         self.dry_run = False
-        self.is_local = True
+        self.is_local = is_local
         self.posts: list[dict] = []
         self.conflicts: list[dict] = []
 
@@ -70,14 +75,31 @@ class FakeRetentionApi:
         return {"id": self.rows[-1]["config_id"]}
 
 
-def _run(rows):
-    api = FakeRetentionApi(rows)
+def _run(rows, *, is_local=False):
+    api = FakeRetentionApi(rows, is_local=is_local)
     seed.SacSeeder(api, "x").create_retention_configs()
     return api
 
 
 def _tipos_posteados(api):
     return [(p["retention_type"], p.get("municipality")) for p in api.posts]
+
+
+def _claves_posteadas(api):
+    return {
+        (p["retention_type"], p.get("municipality"), p.get("concept"))
+        for p in api.posts
+    }
+
+
+# Las 4 tarifas que el seeder suma SOLO contra un backend local (#149), escritas
+# a mano: si alguien cambia la constante, este test lo dice en vez de seguirla.
+LOCALES = {
+    ("retefuente", None, "Servicios"),
+    ("reteiva", None, "Ventas"),
+    ("ica", "Barranquilla", "Venta de bienes"),
+    ("ica", "Barranquilla", "Servicios"),
+}
 
 
 class TestCreateRetentionConfigs:
@@ -124,3 +146,42 @@ class TestCreateRetentionConfigs:
         api.get = None  # si se llama, revienta
         seed.SacSeeder(api, "x").create_retention_configs()
         assert len(api.posts) == 3
+
+
+class TestTarifasSoloLocales:
+    """#149: `RETENTION_CONFIGS_LOCAL` solo se crea si `api.is_local`."""
+
+    def test_remoto_no_crea_ninguna_local(self):
+        api = _run([])
+        assert len(api.posts) == 3
+        assert _claves_posteadas(api) & LOCALES == set()
+
+    def test_local_suma_exactamente_las_cuatro(self):
+        api = _run([], is_local=True)
+        assert len(api.posts) == 7
+        posteadas = _claves_posteadas(api)
+        assert LOCALES <= posteadas
+        # Las tres de siempre siguen ahí, sin concepto
+        assert posteadas - LOCALES == {
+            ("retefuente", None, None), ("reteiva", None, None),
+            ("ica", "Barranquilla", None),
+        }
+
+    def test_local_desactivada_no_renace(self):
+        api = _run(
+            [_row("retefuente", "4", concept="Servicios", active=False),
+             _row("ica", "1.25", muni="barranquillá", concept="servicios", active=False)],
+            is_local=True,
+        )
+        posteadas = _claves_posteadas(api)
+        assert ("retefuente", None, "Servicios") not in posteadas
+        assert ("ica", "Barranquilla", "Servicios") not in posteadas
+        # Las otras dos locales y las tres base sí se crean
+        assert len(api.posts) == 5
+
+    def test_local_segunda_corrida_no_postea_nada(self):
+        api = _run([], is_local=True)
+        antes = len(api.posts)
+        seed.SacSeeder(api, "x").create_retention_configs()
+        assert len(api.posts) == antes
+        assert api.conflicts == []
