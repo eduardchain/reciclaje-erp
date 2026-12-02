@@ -217,6 +217,13 @@ class SaleResponse(SaleBase):
     # Double-entry link
     double_entry_id: Optional[UUID] = Field(None, description="Link to double-entry operation (if applicable)")
 
+    # Salida de Plomo que derivo esta venta (W1). NULL = venta normal (todas las
+    # orgs que no son SAC). La pantalla decide por el ID, jamas por el label.
+    willard_delivery_id: Optional[UUID] = Field(None, description="Salida de Plomo que genero esta venta (si aplica)")
+    # SOLO en el detalle (GET /{id} y GET /by-number): un lookup por id. En los
+    # listados y en las respuestas de update/liquidate/cancel viaja None.
+    willard_delivery_label: Optional[str] = Field(None, description="Etiqueta de la Salida («Venta #3»); solo en el detalle")
+
     # Diferencia de bascula (cantidad recibida por cliente)
     total_quantity_difference: Optional[float] = Field(None, description="Suma de diferencias de cantidad")
     total_amount_difference: Optional[float] = Field(None, description="Impacto total en monto por diferencias")

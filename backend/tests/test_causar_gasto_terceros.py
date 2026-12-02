@@ -386,7 +386,11 @@ def test_t20_un_solo_predicado_con_los_traslados_de_obligaciones():
         )
 
     assert _llama_al_predicado(fo.FinancialObligationService._validate_transfer_counterpart)
-    assert _llama_al_predicado(mm_service.create_expense_accrual)
+    # Q-80: el predicado lo llama UN validador (`_validate_accrual_counterpart`) y los dos
+    # creadores —Gasto Causado y Nota Credito de Gasto— pasan por el
+    assert _llama_al_predicado(mm_service._validate_accrual_counterpart)
+    for creador in (mm_service.create_expense_accrual, mm_service.create_expense_credit_note):
+        assert "_validate_accrual_counterpart" in inspect.getsource(creador)
     # money_movement.py no consulta obligaciones por su cuenta (ni ORM ni SQL crudo):
     # un select propio seria una segunda copia del predicado (P6/O6)
     mm_src = pathlib.Path(inspect.getsourcefile(type(mm_service))).read_text()

@@ -45,6 +45,7 @@ from app.models.base import Base, GUID, OrganizationMixin, TimestampMixin
 if TYPE_CHECKING:
     from app.models.fleet import Driver, Vehicle
     from app.models.material import Material
+    from app.models.money_movement import MoneyMovement
     from app.models.sale import Sale
     from app.models.third_party import ThirdParty
     from app.models.warehouse import Warehouse
@@ -200,6 +201,26 @@ class WillardDelivery(Base, OrganizationMixin, TimestampMixin):
         server_default="0",
         comment="Diferencial del crisol: $300/kg de puro VENDIDO, planta->CV (#107 D4)",
     )
+    # Descuento por pronto pago (venta). Las TRES columnas van juntas o ninguna:
+    # CHECK `ck_willard_deliveries_prompt_payment`. La FK al movimiento es lo que
+    # el P&L por sede lee para atribuirlo a la sede que factura (N1 del plan v1.2:
+    # nunca por el nombre de la categoria). Patron `sale_movement_id` de #88.
+    prompt_payment_rate: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(7, 4),
+        nullable=True,
+        comment="% de pronto pago digitado (informativo: el monto es la verdad, #79 F1)",
+    )
+    prompt_payment_amount: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(15, 2),
+        nullable=True,
+        comment="Monto del descuento por pronto pago (expense_accrual al cliente)",
+    )
+    prompt_payment_movement_id: Mapped[Optional[UUID]] = mapped_column(
+        GUID(),
+        ForeignKey("money_movements.id", ondelete="RESTRICT"),
+        nullable=True,
+        comment="Movimiento del descuento: el P&L por sede lo une por aqui",
+    )
     billing_warehouse_id: Mapped[Optional[UUID]] = mapped_column(
         GUID(),
         ForeignKey("warehouses.id", ondelete="SET NULL"),
@@ -232,6 +253,9 @@ class WillardDelivery(Base, OrganizationMixin, TimestampMixin):
         "Vehicle", foreign_keys=[vehicle_id]
     )
     sale: Mapped[Optional["Sale"]] = relationship("Sale", foreign_keys=[sale_id])
+    prompt_payment_movement: Mapped[Optional["MoneyMovement"]] = relationship(
+        "MoneyMovement", foreign_keys=[prompt_payment_movement_id]
+    )
     # CC-013: la Salida es el DUENO de los impuestos cuando deriva una venta
     # (D10) — hay dos documentos para una sola factura y el que el usuario
     # liquida es este.
@@ -263,6 +287,11 @@ class WillardDelivery(Base, OrganizationMixin, TimestampMixin):
         CheckConstraint(
             "status IN ('draft', 'reviewed', 'liquidated', 'annulled')",
             name="ck_willard_delivery_status",
+        ),
+        CheckConstraint(
+            "(prompt_payment_rate IS NULL) = (prompt_payment_amount IS NULL) "
+            "AND (prompt_payment_amount IS NULL) = (prompt_payment_movement_id IS NULL)",
+            name="ck_willard_deliveries_prompt_payment",
         ),
         Index("ix_willard_deliveries_org_status", "organization_id", "status"),
         Index("ix_willard_deliveries_org_date", "organization_id", "date"),

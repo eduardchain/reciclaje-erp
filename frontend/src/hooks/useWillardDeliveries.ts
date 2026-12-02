@@ -38,6 +38,22 @@ export function useWillardDelivery(id: string | undefined) {
   });
 }
 
+// Vista previa de lo que facturará un ABONO (plan v1.2 D3). Raíz de clave propia:
+// se invalida al editar la Salida (cambian kg o material) sin tocar las listas.
+export const BILLING_PREVIEW_KEY = "willard-billing-preview";
+
+export function useBillingPreview(id: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: [BILLING_PREVIEW_KEY, id],
+    queryFn: () => willardDeliveryService.billingPreview(id!),
+    enabled: !!id && enabled,
+    // Una vista previa no se reintenta ni se reusa vieja: si falla, la tarjeta
+    // queda como hoy (R8).
+    retry: false,
+    staleTime: 0,
+  });
+}
+
 export function useCreateWillardDelivery() {
   const qc = useQueryClient();
   return useMutation({
@@ -60,6 +76,7 @@ export function useUpdateWillardDelivery() {
     mutationFn: ({ id, data }: { id: string; data: WillardDeliveryUpdate }) =>
       willardDeliveryService.update(id, data),
     onSuccess: (d) => {
+      qc.invalidateQueries({ queryKey: [BILLING_PREVIEW_KEY] });
       toast.success("Salida actualizada");
       // El backend los entrega en los 4 endpoints (#103 C2): si la
       // pantalla los descarta, el aviso llega igual de tarde que si no

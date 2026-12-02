@@ -81,6 +81,25 @@ class TestPatchSettings:
         assert api.stored == {**_del_seed(), "plant_third_party_id": PLANTA}
         assert s.respected_settings == []
 
+    def test_conserva_la_plantilla_de_impuestos_de_salidas(self):
+        """C5 de QA 2 (plan ventas-willard v1.2): el seeder no conoce
+        `willard_tax_templates`; una re-provision no la borra ni la respeta como
+        decision pendiente (es una clave AJENA, no suya)."""
+        plantilla = {
+            "venta": {"iva": True, "config_ids": [], "prompt_payment_pct": 0.25},
+            "abono": {"iva": True, "config_ids": []},
+        }
+        vivos = {k: v for k, v in _del_seed().items() if k != "aging_buckets"}
+        vivos["willard_tax_templates"] = copy.deepcopy(plantilla)
+        api = FakeOrgApi(vivos)
+        s = _seeder(api)
+
+        s.patch_settings()
+
+        assert api.stored["willard_tax_templates"] == plantilla
+        assert api.stored["aging_buckets"] == [30, 60, 90]     # lo que faltaba se escribio
+        assert s.respected_settings == []
+
     def test_al_dia_no_escribe(self):
         api = FakeOrgApi({**_del_seed(), "plant_third_party_id": PLANTA})
         s = _seeder(api)

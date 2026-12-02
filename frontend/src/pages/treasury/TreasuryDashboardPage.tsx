@@ -56,6 +56,7 @@ const MOVEMENT_TYPE_LABELS: Record<string, string> = {
   loan_interest_transfer: "Traslado Intereses Préstamo",
   loan_capital_transfer: "Recaudo Capital Préstamo (desde Tercero)",
   expense_accrual: "Gasto Causado",
+  expense_credit_note: "Nota Crédito de Gasto",
   deferred_funding: "Pago Gasto Diferido",
   deferred_expense: "Cuota Gasto Diferido",
   commission_accrual: "Comisión Causada",

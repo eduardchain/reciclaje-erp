@@ -17,6 +17,7 @@ import { useOrgSettings } from "@/hooks/useOrgSettings";
 import { usePermissions } from "@/hooks/usePermissions";
 import { EditClassificationModal } from "@/components/treasury/EditClassificationModal";
 import { formatCurrency, formatDate } from "@/utils/formatters";
+import { signedMovementAmount } from "@/utils/movementAmount";
 import { ROUTES } from "@/utils/constants";
 import apiClient from "@/services/api";
 
@@ -58,6 +59,7 @@ const typeLabels: Record<string, string> = {
   loan_interest_transfer: "Traslado Intereses Préstamo",
   loan_capital_transfer: "Recaudo Capital Préstamo (desde Tercero)",
   expense_accrual: "Gasto Causado",
+  expense_credit_note: "Nota Crédito de Gasto",
   deferred_funding: "Pago Gasto Diferido",
   deferred_expense: "Cuota Gasto Diferido",
   commission_accrual: "Comisión Causada",
@@ -71,7 +73,7 @@ const typeLabels: Record<string, string> = {
   tp_adjustment_debit: "Ajuste Saldo (Debito)",
 };
 
-const EDITABLE_EXPENSE_TYPES = ["expense", "expense_accrual", "provision_expense", "deferred_expense", "depreciation_expense"];
+const EDITABLE_EXPENSE_TYPES = ["expense", "expense_accrual", "expense_credit_note", "provision_expense", "deferred_expense", "depreciation_expense"];
 
 // Movimientos que pertenecen a un activo fijo: se anulan desde el activo, no desde Tesorería (backend responde 422)
 const ASSET_OWNED_TYPES = ["asset_payment", "depreciation_expense", "asset_purchase", "asset_revaluation_payment", "asset_revaluation_credit", "asset_devaluation_collection", "asset_devaluation_receivable", "asset_sale_collection", "asset_sale_receivable"];
@@ -206,7 +208,7 @@ export default function MovementDetailPage() {
               <div className="flex justify-between"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Estado</dt><dd><StatusBadge status={movement.status} /></dd></div>
               <div className="flex justify-between"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Tipo</dt><dd><Badge variant="outline">{typeLabels[movement.movement_type]}</Badge></dd></div>
               <div className="flex justify-between"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Fecha</dt><dd>{formatDate(movement.date)}</dd></div>
-              <div className="flex justify-between"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Monto</dt><dd className="font-bold text-lg">{formatCurrency(movement.amount)}</dd></div>
+              <div className="flex justify-between"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Monto</dt><dd className="font-bold text-lg">{formatCurrency(signedMovementAmount(movement))}</dd></div>
               <div className="flex justify-between"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Descripcion</dt><dd>{movement.description}</dd></div>
             </dl>
           </CardContent>
@@ -225,7 +227,7 @@ export default function MovementDetailPage() {
                 <div className="flex justify-between"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Unidad de Negocio</dt><dd>{movement.business_unit_name ? movement.business_unit_name : movement.applicable_business_unit_names?.length ? movement.applicable_business_unit_names.join(", ") : "General (todas)"}</dd></div>
               )}
               {movement.reference_number && <div className="flex justify-between"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Referencia</dt><dd>{movement.reference_number}</dd></div>}
-              {movement.notes && <div><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">Notas</dt><dd>{movement.notes}</dd></div>}
+              {movement.notes && <div><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">{movement.movement_type === "expense_credit_note" ? "Anotación" : "Notas"}</dt><dd>{movement.notes}</dd></div>}
               <div className="flex justify-between"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Creado</dt><dd>{formatDate(movement.created_at)}</dd></div>
             </dl>
           </CardContent>
@@ -317,6 +319,13 @@ export default function MovementDetailPage() {
           <Label>Razon de anulacion *</Label>
           <Input value={annulReason} onChange={(e) => setAnnulReason(e.target.value)} placeholder="Ingrese la razon..." />
         </div>
+        {movement?.movement_type === "expense_accrual" && (
+          // Texto estático (plan nota-credito-gasto C1): anular el gasto NO anula las notas
+          // crédito que se le registraron al mismo tercero y categoría; el mes queda negativo.
+          <p data-testid="annul-accrual-note" className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md p-2">
+            Si este gasto ya tiene notas crédito registradas contra este tercero y esta categoría, no se anulan solas: el mes quedará con gasto negativo.
+          </p>
+        )}
       </ConfirmDialog>
 
       <ConfirmDialog

@@ -1,5 +1,7 @@
 import apiClient from "./api";
+import { parseBillingPreview } from "@/utils/billingPreview";
 import { num } from "@/types/willard-delivery";
+import type { BillingPreview } from "@/types/willard-delivery";
 import type {
   WillardDeliverySummary,
   WillardDelivery,
@@ -25,6 +27,11 @@ export interface WillardDeliveryFilters {
 const BASE = "/api/v1/willard-deliveries";
 
 export const willardDeliveryService = {
+  billingPreview: async (id: string): Promise<BillingPreview> => {
+    const { data } = await apiClient.post(`${BASE}/${id}/billing-preview`);
+    return parseBillingPreview(data);
+  },
+
   // Los Decimal llegan como string: se coercionan AQUÍ (regla de #107).
   getSummary: async (dateFrom: string, dateTo: string): Promise<WillardDeliverySummary> => {
     const { data } = await apiClient.get<WillardDeliverySummary>(`${BASE}/summary`, {

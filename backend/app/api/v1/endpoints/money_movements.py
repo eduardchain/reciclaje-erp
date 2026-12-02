@@ -41,6 +41,8 @@ from app.schemas.money_movement import (
     AdvanceCollectionCreate,
     AssetPaymentCreate,
     ExpenseAccrualCreate,
+    ExpenseCreditNoteCreate,
+    ExpenseCreditNoteResponse,
     GenericPaymentCreate,
     GenericCollectionCreate,
     ThirdPartyTransferCreate,
@@ -75,6 +77,7 @@ THIRD_PARTY_BALANCE_DIRECTION = {
     "advance_collection": -1,       # Anticipo de cliente: nosotros debemos al cliente
     # asset_payment: tercero es solo referencia, NO afecta balance
     "expense_accrual": -1,          # Gasto causado: le debemos mas (balance baja)
+    "expense_credit_note": 1,       # Nota credito de gasto (Q-80): le debemos menos (balance sube)
     "deferred_funding": 1,          # Pago gasto diferido: prepago nos debe (balance sube)
     "deferred_expense": -1,         # Cuota gasto diferido: reduce prepago (balance baja)
     "commission_accrual": -1,        # Comision causada: les debemos comision (balance baja)
@@ -560,6 +563,33 @@ def create_expense_accrual(
     )
     loaded = money_movement.get(db, movement.id, org_context["organization_id"])
     return _to_response(loaded, db)
+
+
+@router.post(
+    "/expense-credit-note",
+    response_model=ExpenseCreditNoteResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_expense_credit_note(
+    data: ExpenseCreditNoteCreate,
+    org_context: dict = Depends(require_permission("treasury.create_movements")),
+    db: Session = Depends(get_db),
+):
+    """
+    Nota credito de gasto (Q-80) — NO mueve dinero de cuentas.
+
+    Efectos: third_party.balance(+), RESTA del gasto de su categoria en el P&L,
+    en el mes de su fecha. Si supera lo causado al tercero en esa categoria,
+    `warnings` trae el aviso y la nota se guarda igual.
+    """
+    movement, warnings = money_movement.create_expense_credit_note(
+        db=db,
+        data=data,
+        organization_id=org_context["organization_id"],
+        user_id=org_context["user_id"],
+    )
+    loaded = money_movement.get(db, movement.id, org_context["organization_id"])
+    return {**_to_response(loaded, db), "warnings": warnings}
 
 
 @router.post(
@@ -1990,7 +2020,7 @@ def update_movement_classification(
 
     Solo permite modificar: expense_category_id, business_unit_id, applicable_business_unit_ids.
     Solo para movimientos confirmed de tipo: expense, expense_accrual, provision_expense,
-    deferred_expense, depreciation_expense.
+    deferred_expense, depreciation_expense, expense_credit_note.
     """
     target = money_movement.get_or_404(db, movement_id, org_context["organization_id"])
     _require_movement_visible(db, org_context, target)

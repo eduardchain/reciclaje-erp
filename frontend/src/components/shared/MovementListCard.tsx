@@ -9,6 +9,8 @@ interface MovementListCardProps {
   typeLabel: string;
   amount: number;
   isInflow: boolean;
+  /** Monto ya firmado (nota crédito de gasto): sin prefijo +/-, en verde y con su signo. */
+  signed?: boolean;
   description?: ReactNode;
   thirdPartyName?: ReactNode;
   movementNumber?: string | number;
@@ -23,6 +25,7 @@ export function MovementListCard({
   typeLabel,
   amount,
   isInflow,
+  signed = false,
   description,
   thirdPartyName,
   movementNumber,
@@ -31,8 +34,8 @@ export function MovementListCard({
   onClick,
   extras,
 }: MovementListCardProps) {
-  const amountColor = isInflow ? "text-emerald-700" : "text-rose-700";
-  const amountPrefix = isInflow ? "+" : "-";
+  const amountColor = signed || isInflow ? "text-emerald-700" : "text-rose-700";
+  const amountPrefix = signed ? "" : isInflow ? "+" : "-";
 
   return (
     <div

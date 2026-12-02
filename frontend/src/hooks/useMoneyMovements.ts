@@ -64,6 +64,7 @@ export function useCreateMovement(type: string) {
     advance_collection: moneyMovementService.createAdvanceCollection,
     asset_payment: moneyMovementService.createAssetPayment,
     expense_accrual: moneyMovementService.createExpenseAccrual,
+    expense_credit_note: moneyMovementService.createExpenseCreditNote,
     payment_to_generic: moneyMovementService.createPaymentToGeneric,
     collection_from_generic: moneyMovementService.createCollectionFromGeneric,
   };
@@ -74,9 +75,12 @@ export function useCreateMovement(type: string) {
       if (!fn) throw new Error(`Tipo de movimiento desconocido: ${type}`);
       return fn(data);
     },
-    onSuccess: () => {
+    onSuccess: (created: { warnings?: string[] } | undefined) => {
       invalidateAfterTreasury(queryClient);
       toast.success("Movimiento creado exitosamente");
+      // Nota crédito de gasto: el aviso de tope viaja en la RESPUESTA (§5.2) y no
+      // bloquea — el movimiento ya quedó guardado. 12 s para que se alcance a leer.
+      for (const w of created?.warnings ?? []) toast.warning(w, { duration: 12000 });
     },
     onError: (error: unknown) => {
       toast.error(getApiErrorMessage(error, "Error al crear el movimiento"));

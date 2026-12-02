@@ -59,9 +59,12 @@ function ActionsCell({ sale }: { sale: SaleResponse }) {
   const linkedPaymentTotal = linkedQuery.data?.linked_payment_total ?? 0;
   const linkedLoading = cancelOpen && isLiquidated && linkedQuery.isLoading;
 
-  const canEdit = sale.status === "registered" && !sale.double_entry_id && hasPermission("sales.edit");
-  const canLiquidate = sale.status === "registered" && !sale.double_entry_id && hasPermission("sales.liquidate");
-  const canCancel = (sale.status === "registered" || sale.status === "liquidated") && !sale.double_entry_id && hasPermission("sales.cancel");
+  // La venta que DERIVA una Salida de Plomo se maneja desde la Salida (#134 B):
+  // por el ID, jamas por el label (en el listado el label viaja null).
+  const fromWillard = !!sale.willard_delivery_id;
+  const canEdit = sale.status === "registered" && !sale.double_entry_id && !fromWillard && hasPermission("sales.edit");
+  const canLiquidate = sale.status === "registered" && !sale.double_entry_id && !fromWillard && hasPermission("sales.liquidate");
+  const canCancel = (sale.status === "registered" || sale.status === "liquidated") && !sale.double_entry_id && !fromWillard && hasPermission("sales.cancel");
 
   const currentUrl = location.pathname + location.search;
 

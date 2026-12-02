@@ -1,8 +1,51 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 import re
+
+
+class TaxTemplate(BaseModel):
+    """Plantilla de impuestos de UNA serie de Salida de Plomo (plan v1.2 §3.1).
+
+    SOLO tipos JSON-nativos (ids como `str`, % como `float`): es parte de
+    `OrgSettingsPayload` y el write path no admite Decimal (H1). La plantilla
+    REFERENCIA tarifas del catalogo por id: el % sale del catalogo al cargar la
+    pantalla, nada se copia.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    iva: bool = False
+    config_ids: list[str] = Field(default_factory=list, max_length=8)
+    prompt_payment_pct: float | None = Field(None, gt=0, le=100)
+
+    @field_validator("config_ids")
+    @classmethod
+    def _config_ids_are_uuid(cls, v: list[str]) -> list[str]:
+        out: list[str] = []
+        for raw in v:
+            try:
+                out.append(str(UUID(raw)))
+            except ValueError:
+                raise ValueError(f"config_ids debe llevar ids (UUID) de tarifas; llego {raw!r}")
+        return out
+
+
+class WillardTaxTemplates(BaseModel):
+    """`willard_tax_templates`: una plantilla por serie (`venta` y `abono`)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    venta: TaxTemplate | None = None
+    abono: TaxTemplate | None = None
+
+    @model_validator(mode="after")
+    def _prompt_payment_only_in_venta(self):
+        if self.abono is not None and self.abono.prompt_payment_pct is not None:
+            raise ValueError("prompt_payment_pct solo aplica a la serie venta")
+        return self
 
 
 class OrgSettingsPayload(BaseModel):
@@ -82,6 +125,13 @@ class OrgSettingsPayload(BaseModel):
         description="Third party ID (str) de la planta cuando funciona como proveedor de maquila; None = par interno entre sedes",
     )
 
+    # Plantillas de impuestos por serie de Salida de Plomo (plan v1.2). None =
+    # sin plantilla: la Salida queda exactamente como hoy.
+    willard_tax_templates: WillardTaxTemplates | None = Field(
+        None,
+        description="Impuestos y pronto pago que se proponen al liquidar una Salida de Plomo, por serie (venta / abono)",
+    )
+
     @field_validator("plant_third_party_id")
     @classmethod
     def _plant_third_party_is_uuid(cls, v: str | None) -> str | None:
@@ -110,6 +160,27 @@ class WillardDistributionCentersUpdate(BaseModel):
         min_length=1,
         description="Centros de distribucion Willard validos en la recepcion",
     )
+
+
+class WillardTaxTemplateUpdate(BaseModel):
+    """Autoservicio de UNA serie de la plantilla (calco de #87c).
+
+    Superficie estrecha: este endpoint solo toca la clave `willard_tax_templates`
+    y, dentro de ella, la serie pedida. Los feature flags siguen siendo del
+    superusuario.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    series: Literal["venta", "abono"]
+    template: TaxTemplate | None = Field(
+        None, description="Plantilla de la serie; null la quita"
+    )
+
+
+class WillardTaxTemplateResponse(BaseModel):
+    templates: dict
+    warnings: list[str] = []
 
 
 class WillardDistributionCentersResponse(BaseModel):

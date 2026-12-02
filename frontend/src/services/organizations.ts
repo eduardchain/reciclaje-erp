@@ -17,6 +17,21 @@ export const organizationService = {
     return response.data;
   },
 
+  /**
+   * Plan ventas-willard v1.2: plantilla de impuestos de UNA serie (venta |
+   * abono). Misma superficie estrecha que los centros: solo toca esa clave.
+   */
+  updateWillardTaxTemplate: async (
+    series: "venta" | "abono",
+    template: { iva: boolean; config_ids: string[]; prompt_payment_pct?: number | null } | null,
+  ): Promise<{ templates: Record<string, unknown>; warnings: string[] }> => {
+    const response = await apiClient.put(
+      "/api/v1/organizations/settings/willard-tax-templates",
+      { series, template },
+    );
+    return response.data;
+  },
+
   getOrganizations: async (): Promise<OrganizationResponse[]> => {
     const response = await apiClient.get<OrganizationResponse[]>("/api/v1/organizations");
     return response.data;
