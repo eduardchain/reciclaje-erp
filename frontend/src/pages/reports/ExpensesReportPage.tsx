@@ -54,7 +54,12 @@ interface DetailContext {
 
 function SummaryHeader({ data }: { data: ExpensesReportResponse }) {
   const { total, total_direct, total_shared, total_general, movement_count } = data;
-  const pct = (v: number) => (total > 0 ? (v / total) * 100 : 0);
+  // Con notas crédito un segmento puede quedar negativo y el total, menor que la suma de los
+  // positivos: los porcentajes salen sobre los segmentos POSITIVOS (la barra nunca pasa de
+  // 100 % ni dibuja un ancho negativo) y una nota lo aclara.
+  const positiveSum = [total_direct, total_shared, total_general].filter((v) => v > 0).reduce((a, b) => a + b, 0);
+  const hasCreditNotes = [total_direct, total_shared, total_general].some((v) => v < 0) || positiveSum - total > 0.005;
+  const pct = (v: number) => (positiveSum > 0 ? (v / positiveSum) * 100 : 0);
   const segments: { type: ExpenseAllocationType; value: number; pctVal: number }[] = [
     { type: "direct", value: total_direct, pctVal: pct(total_direct) },
     { type: "shared", value: total_shared, pctVal: pct(total_shared) },
@@ -108,6 +113,11 @@ function SummaryHeader({ data }: { data: ExpensesReportResponse }) {
               ))}
             </div>
           </>
+        )}
+        {hasCreditNotes && (
+          <div data-testid="summary-credit-note-note" className="mt-2 text-xs text-slate-500">
+            El total incluye notas crédito (restan del gasto); los porcentajes se calculan sobre los segmentos positivos.
+          </div>
         )}
       </CardContent>
     </Card>

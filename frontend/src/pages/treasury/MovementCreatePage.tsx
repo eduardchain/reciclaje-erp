@@ -21,7 +21,7 @@ import { formatCurrency, toLocalDateInput } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
 import type { ThirdPartyTransferCreate } from "@/types/money-movement";
 
-type MovementType = "payment_to_supplier" | "collection_from_client" | "expense" | "service_income" | "transfer" | "capital_injection" | "capital_return" | "commission_payment" | "provision_deposit" | "provision_expense" | "advance_payment" | "advance_collection" | "asset_payment" | "expense_accrual" | "liability_payment" | "payment_to_generic" | "collection_from_generic" | "tp_transfer" | "tp_adjustment";
+type MovementType = "payment_to_supplier" | "collection_from_client" | "expense" | "service_income" | "transfer" | "capital_injection" | "capital_return" | "commission_payment" | "provision_deposit" | "provision_expense" | "advance_payment" | "advance_collection" | "asset_payment" | "expense_accrual" | "expense_credit_note" | "liability_payment" | "payment_to_generic" | "collection_from_generic" | "tp_transfer" | "tp_adjustment";
 
 const typeLabels: Record<MovementType, string> = {
   payment_to_supplier: "Pago a Proveedor",
@@ -38,6 +38,7 @@ const typeLabels: Record<MovementType, string> = {
   advance_collection: "Anticipo de Cliente",
   asset_payment: "Pago Activo Fijo",
   expense_accrual: "Gasto Causado",
+  expense_credit_note: "Nota Crédito de Gasto",
   liability_payment: "Pago de Pasivo",
   payment_to_generic: "Pago a Tercero Generico",
   collection_from_generic: "Cobro a Tercero Generico",
@@ -100,7 +101,7 @@ export default function MovementCreatePage() {
   // del modulo; sin la lista el servidor igual rechaza con un 400 legible.
   const { data: activeObligations } = useFinancialObligations(
     { status: "active" },
-    type === "expense_accrual" && unscoped && hasPermission("treasury.view_obligations"),
+    (type === "expense_accrual" || type === "expense_credit_note") && unscoped && hasPermission("treasury.view_obligations"),
   );
   // plan-tp-transfer-retenciones D4: las entidades «[Retenciones] X» entran SOLO
   // al Origen del cruce. Sin el flag no sale ni una request (F2 de #75, #98 D10);
@@ -199,7 +200,7 @@ export default function MovementCreatePage() {
   const isProvisionExpenseBlocked = type === "provision_expense" && provisionId && amount > availableFunds;
 
   // Pre-seleccionar tipo de asignacion UN cuando cambia la categoria
-  const needsBusinessUnit = ["expense", "expense_accrual", "provision_expense"].includes(type);
+  const needsBusinessUnit = ["expense", "expense_accrual", "expense_credit_note", "provision_expense"].includes(type);
 
   const handleCategoryChange = (catId: string) => {
     setExpCategoryId(catId);
@@ -270,6 +271,9 @@ export default function MovementCreatePage() {
         return { ...base, account_id: accountId, description, third_party_id: thirdPartyId || undefined };
       case "expense_accrual":
         return { ...base, third_party_id: thirdPartyId, expense_category_id: expCategoryId, description, ...getBuPayloadFields() };
+      case "expense_credit_note":
+        // El número de la NC es obligatorio y va sin espacios sobrantes (el servidor también los quita).
+        return { ...base, reference_number: referenceNumber.trim(), third_party_id: thirdPartyId, expense_category_id: expCategoryId, description, ...getBuPayloadFields() };
       case "payment_to_generic":
       case "collection_from_generic":
         return { ...base, third_party_id: thirdPartyId, account_id: accountId };
@@ -422,7 +426,8 @@ export default function MovementCreatePage() {
       case "capital_injection":
       case "capital_return": return investors.map(tpOption);
       case "commission_payment": return thirdParties.map(tpOption);
-      case "expense_accrual": return accrualThirdPartyOptions(thirdParties, new Set((activeObligations ?? []).map((o) => o.third_party_id))).map(tpOption);
+      case "expense_accrual":
+      case "expense_credit_note": return accrualThirdPartyOptions(thirdParties, new Set((activeObligations ?? []).map((o) => o.third_party_id))).map(tpOption);
       case "payment_to_generic":
       case "collection_from_generic": return generics.map(tpOption);
       default: return thirdParties.map(tpOption);
@@ -439,7 +444,8 @@ export default function MovementCreatePage() {
       case "capital_injection":
       case "capital_return": return "Inversionista *";
       case "commission_payment": return "Comisionista *";
-      case "expense_accrual": return "Tercero *";
+      case "expense_accrual":
+      case "expense_credit_note": return "Tercero *";
       case "payment_to_generic":
       case "collection_from_generic": return "Tercero *";
       default: return "Tercero";
@@ -448,13 +454,14 @@ export default function MovementCreatePage() {
 
   const isTpTransfer = type === "tp_transfer";
   const isTpAdjustment = type === "tp_adjustment";
-  const needsThirdParty = ["payment_to_supplier", "collection_from_client", "capital_injection", "capital_return", "commission_payment", "advance_payment", "advance_collection", "expense_accrual", "liability_payment", "payment_to_generic", "collection_from_generic"].includes(type);
+  const isCreditNote = type === "expense_credit_note";
+  const needsThirdParty = ["payment_to_supplier", "collection_from_client", "capital_injection", "capital_return", "commission_payment", "advance_payment", "advance_collection", "expense_accrual", "expense_credit_note", "liability_payment", "payment_to_generic", "collection_from_generic"].includes(type);
   const optionalThirdParty = type === "asset_payment";
   const needsProvision = type === "provision_deposit" || type === "provision_expense";
-  const needsExpenseCategory = type === "expense" || type === "provision_expense" || type === "expense_accrual";
+  const needsExpenseCategory = type === "expense" || type === "provision_expense" || type === "expense_accrual" || type === "expense_credit_note";
   const needsDestAccount = type === "transfer";
-  const needsAccount = type !== "transfer" && type !== "provision_expense" && type !== "expense_accrual" && !isTpTransfer && !isTpAdjustment;
-  const needsDescription = ["expense", "service_income", "transfer", "provision_expense", "asset_payment", "expense_accrual", "tp_transfer", "tp_adjustment"].includes(type);
+  const needsAccount = type !== "transfer" && type !== "provision_expense" && type !== "expense_accrual" && type !== "expense_credit_note" && !isTpTransfer && !isTpAdjustment;
+  const needsDescription = ["expense", "service_income", "transfer", "provision_expense", "asset_payment", "expense_accrual", "expense_credit_note", "tp_transfer", "tp_adjustment"].includes(type);
 
   return (
     <div className="space-y-6">
@@ -741,12 +748,12 @@ export default function MovementCreatePage() {
             )}
 
             <div>
-              <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">{originIsRetention ? "Factura / referencia *" : "Referencia"}</Label>
-              <Input value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} placeholder="Numero de referencia" />
+              <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">{originIsRetention ? "Factura / referencia *" : isCreditNote ? "Número de la nota crédito *" : "Referencia"}</Label>
+              <Input value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} placeholder={isCreditNote ? "Número de la nota crédito" : "Numero de referencia"} />
             </div>
             <div>
-              <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Notas</Label>
-              <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="Notas adicionales..." />
+              <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">{isCreditNote ? "Anotación (opcional)" : "Notas"}</Label>
+              <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder={isCreditNote ? "p. ej. corresponde al gasto de noviembre" : "Notas adicionales..."} />
             </div>
             <div>
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Comprobante</Label>
@@ -783,7 +790,7 @@ export default function MovementCreatePage() {
           <Button variant="outline" onClick={() => navigate(-1)} className="w-full sm:w-auto">Cancelar</Button>
           <Button
             onClick={handleSubmit}
-            disabled={create.isPending || createTpTransfer.isPending || createTpAdjustment.isPending || effAmount <= 0 || !!isProvisionExpenseBlocked || (isTpTransfer && (!thirdPartyId || !destThirdPartyId || !description)) || (originIsRetention && (!retConfigId || retBase <= 0 || !retRateOk || !referenceNumber.trim())) || (isTpAdjustment && (!thirdPartyId || !description))}
+            disabled={create.isPending || createTpTransfer.isPending || createTpAdjustment.isPending || effAmount <= 0 || !!isProvisionExpenseBlocked || (isTpTransfer && (!thirdPartyId || !destThirdPartyId || !description)) || (originIsRetention && (!retConfigId || retBase <= 0 || !retRateOk || !referenceNumber.trim())) || (isCreditNote && (!thirdPartyId || !expCategoryId || !description.trim() || !referenceNumber.trim())) || (isTpAdjustment && (!thirdPartyId || !description))}
             className="bg-emerald-600 hover:bg-emerald-700 w-full sm:w-auto"
           >
             {(create.isPending || createTpTransfer.isPending || createTpAdjustment.isPending) ? "Creando..." : "Crear Movimiento"}

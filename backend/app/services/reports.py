@@ -20,7 +20,7 @@ from app.models.material_cost_history import MaterialCostHistory
 from app.models.money_account import MoneyAccount
 from app.utils.dates import business_today
 from app.utils.org_settings import get_org_setting
-from app.models.money_movement import MoneyMovement, INTERNAL_MAQUILA_MOVEMENT_TYPES
+from app.models.money_movement import MoneyMovement, INTERNAL_MAQUILA_MOVEMENT_TYPES, expense_sign
 from app.models.purchase import Purchase, PurchaseLine
 from app.models.purchase import PurchaseCommission
 from app.models.purchase_retention import RETENTION_SIGN_ON_PARTY, PurchaseRetention
@@ -138,6 +138,7 @@ THIRD_PARTY_BALANCE_DIRECTION = {
     "advance_payment": 1,
     "advance_collection": -1,
     "expense_accrual": -1,          # Gasto causado: le debemos mas
+    "expense_credit_note": 1,       # Nota credito de gasto (Q-80): le debemos menos
     "deferred_funding": 1,          # Pago gasto diferido: prepago nos debe
     "deferred_expense": -1,         # Cuota gasto diferido: reduce prepago
     "commission_accrual": -1,        # Comision causada: les debemos comision (balance-=)
@@ -1014,7 +1015,7 @@ class ReportService:
         mm_filters = [
             MoneyMovement.organization_id == organization_id,
             self._active_at_cutoff(MoneyMovement.status, "confirmed"),
-            MoneyMovement.movement_type.in_(["expense", "provision_expense", "expense_accrual", "deferred_expense", "depreciation_expense", "obligation_interest_accrual", "service_income", "loan_interest_accrual"]),
+            MoneyMovement.movement_type.in_([*self.EXPENSE_MOVEMENT_TYPES, "service_income", "loan_interest_accrual"]),
         ]
         if has_dates:
             mm_filters += [MoneyMovement.date >= dt_from, MoneyMovement.date < dt_to]
@@ -1054,14 +1055,14 @@ class ReportService:
         section_map = self._get_pnl_section_by_category(db, organization_id)
 
         for mt, cat_id, cat_name, is_direct, total in mm_rows:
-            total_dec = Decimal(str(total))
+            total_dec = Decimal(str(total)) * expense_sign(mt)
             if mt == "service_income":
                 service_income += total_dec
             elif mt == "loan_interest_accrual":
                 # Ingresos financieros (plan F): espejo filtro-por-filtro de
                 # service_income — misma query, mismos cortes as-of
                 interest_income += total_dec
-            elif mt in ("expense", "provision_expense", "expense_accrual", "deferred_expense", "depreciation_expense", "obligation_interest_accrual"):
+            elif mt in self.EXPENSE_MOVEMENT_TYPES:
                 operating_expenses += total_dec
                 if mt == "depreciation_expense":
                     section = "depreciacion"
@@ -4641,6 +4642,9 @@ class ReportService:
         # Interes causado de obligaciones (plan F): gasto financiero por
         # categoria. loan_interest_accrual NO entra (es ingreso, linea propia).
         "obligation_interest_accrual",
+        # Q-80: nota credito de gasto. Entra con signo -1 (`expense_sign`): RESTA del
+        # gasto de su categoria en el mes de su fecha.
+        "expense_credit_note",
     ]
 
     # ==================================================================
@@ -4901,6 +4905,7 @@ class ReportService:
             select(
                 MoneyMovement.id,
                 MoneyMovement.amount,
+                MoneyMovement.movement_type,
                 MoneyMovement.business_unit_id,
                 MoneyMovement.applicable_business_unit_ids,
                 MoneyMovement.expense_category_id,
@@ -4929,7 +4934,7 @@ class ReportService:
         pasamano_general_detail: dict[str, dict] = {}  # cat_name -> {pct, amount}
 
         for row in expense_rows:
-            amt = Decimal(str(row.amount))
+            amt = Decimal(str(row.amount)) * expense_sign(row.movement_type)
             bu_id = str(row.business_unit_id) if row.business_unit_id else None
             applicable = row.applicable_business_unit_ids  # JSONB: list of UUID strings or None
 
@@ -4971,7 +4976,7 @@ class ReportService:
                     pct = dp_pct_by_cat.get(str(row.expense_category_id), Decimal("0"))
                     if pct > 0:
                         slice_amt = self._dp_slice(amt, pct)
-                        if slice_amt > 0:
+                        if slice_amt != 0:
                             pasamano_general += slice_amt
                             cat_name = row.cat_name or "Sin Categoría"
                             entry = pasamano_general_detail.setdefault(
@@ -5241,6 +5246,7 @@ class ReportService:
         expense_rows = db.execute(
             select(
                 MoneyMovement.amount,
+                MoneyMovement.movement_type,
                 MoneyMovement.business_unit_id,
                 MoneyMovement.applicable_business_unit_ids,
                 MoneyMovement.expense_category_id,
@@ -5260,7 +5266,7 @@ class ReportService:
         total_expenses_by_bu: dict[str, Decimal] = {k: Decimal("0") for k in all_bu_keys}
 
         for row in expense_rows:
-            amt = Decimal(str(row.amount))
+            amt = Decimal(str(row.amount)) * expense_sign(row.movement_type)
             bu_id = str(row.business_unit_id) if row.business_unit_id else None
             applicable = row.applicable_business_unit_ids
 
@@ -5447,6 +5453,7 @@ class ReportService:
             select(
                 MoneyMovement.id,
                 MoneyMovement.amount,
+                MoneyMovement.movement_type,
                 MoneyMovement.business_unit_id,
                 MoneyMovement.applicable_business_unit_ids,
                 MoneyMovement.expense_category_id,
@@ -5458,7 +5465,7 @@ class ReportService:
 
         allocations: list[dict] = []
         for row in rows:
-            amt = Decimal(str(row.amount))
+            amt = Decimal(str(row.amount)) * expense_sign(row.movement_type)
             bu_id_str = str(row.business_unit_id) if row.business_unit_id else None
             applicable = row.applicable_business_unit_ids
             cat_id_str = str(row.expense_category_id) if row.expense_category_id else "none"
@@ -5508,7 +5515,7 @@ class ReportService:
                     pct = dp_pct_by_cat.get(str(row.expense_category_id), Decimal("0"))
                     if pct > 0:
                         slice_amt = self._dp_slice(amt, pct)
-                        if slice_amt > 0:
+                        if slice_amt != 0:
                             allocations.append({
                                 **base,
                                 "bu_id": system_bu_id,
@@ -5902,7 +5909,7 @@ class ReportService:
                 movement_id=mov.id,
                 movement_number=mov.movement_number,
                 date=mov.date.date() if hasattr(mov.date, "date") else mov.date,
-                amount=float(mov.amount),
+                amount=float(mov.amount * expense_sign(mov.movement_type)),
                 allocated_amount=float(alloc),
                 allocation_type=per_mov_type[mov_id],
                 description=mov.description,

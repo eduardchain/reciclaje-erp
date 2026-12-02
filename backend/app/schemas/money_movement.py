@@ -18,10 +18,10 @@ Schemas especializados por tipo de operacion:
 """
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_serializer, model_validator
 
 from app.utils.dates import BusinessDate
 
@@ -214,6 +214,34 @@ class ExpenseAccrualCreate(BaseModel):
     description: str = Field(..., min_length=1, max_length=500, description="Descripcion del gasto")
     reference_number: Optional[str] = Field(None, max_length=100)
     notes: Optional[str] = None
+    business_unit_id: Optional[UUID] = Field(None, description="Directo: 100% a esta UN")
+    applicable_business_unit_ids: Optional[list[UUID]] = Field(None, description="Compartido: prorrateo entre estas UNs")
+
+    @model_validator(mode="after")
+    def validate_business_unit_allocation(self):
+        if self.business_unit_id and self.applicable_business_unit_ids:
+            raise ValueError("Seleccione asignacion directa O compartida, no ambas")
+        if self.applicable_business_unit_ids is not None and len(self.applicable_business_unit_ids) == 0:
+            self.applicable_business_unit_ids = None
+        return self
+
+
+# Q-80: el numero de la nota credito (el del proveedor) es OBLIGATORIO; el strip va
+# ANTES de min_length para que "  " no pase (patron RemissionStr, #141).
+CreditNoteNumberStr = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
+]
+
+
+class ExpenseCreditNoteCreate(BaseModel):
+    """Nota credito de gasto (Q-80) — NO cuenta, third_party.balance(+), RESTA del gasto en el P&L."""
+    third_party_id: UUID = Field(..., description="Tercero (mismos que el gasto causado)")
+    amount: Decimal = Field(..., gt=0, description="Monto de la nota credito (parcial o total)")
+    expense_category_id: UUID = Field(..., description="Categoria del gasto que se reversa")
+    date: BusinessDate = Field(..., description="Fecha de la nota credito (define el mes del P&L)")
+    description: str = Field(..., min_length=1, max_length=500, description="Descripcion")
+    reference_number: CreditNoteNumberStr = Field(..., description="Numero de la nota credito del proveedor")
+    notes: Optional[str] = Field(None, description="Anotacion libre (p. ej. corresponde a otro mes)")
     business_unit_id: Optional[UUID] = Field(None, description="Directo: 100% a esta UN")
     applicable_business_unit_ids: Optional[list[UUID]] = Field(None, description="Compartido: prorrateo entre estas UNs")
 
@@ -441,6 +469,15 @@ class MoneyMovementResponse(BaseModel):
 
 class AnnulMovementResponse(MoneyMovementResponse):
     """Respuesta de anulacion con posibles warnings."""
+    warnings: list[str] = []
+
+
+class ExpenseCreditNoteResponse(MoneyMovementResponse):
+    """Respuesta de la nota credito de gasto con el aviso de tope (Q-80 §5.2).
+
+    Modelo PROPIO: MoneyMovementResponse no gana la clave `warnings`, asi que ni
+    las demas rutas ni el listado (captura `money_movements` del golden) cambian.
+    """
     warnings: list[str] = []
 
 

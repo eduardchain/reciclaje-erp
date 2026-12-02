@@ -19,6 +19,7 @@ import { KpiCard } from "@/components/shared/KpiCard";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { useMoneyMovements } from "@/hooks/useMoneyMovements";
 import { formatCurrency, formatDate } from "@/utils/formatters";
+import { isSignedAmountType, signedMovementAmount } from "@/utils/movementAmount";
 import { ROUTES } from "@/utils/constants";
 import type { MoneyMovementResponse, MoneyMovementType } from "@/types/money-movement";
 import type { MetricCard } from "@/types/reports";
@@ -88,6 +89,7 @@ const typeLabels: Record<MoneyMovementType, string> = {
   loan_interest_transfer: "Traslado Intereses Préstamo",
   loan_capital_transfer: "Recaudo Capital Préstamo (desde Tercero)",
   expense_accrual: "Gasto Causado",
+  expense_credit_note: "Nota Crédito de Gasto",
   deferred_funding: "Pago Gasto Diferido",
   deferred_expense: "Cuota Gasto Diferido",
   commission_accrual: "Comisión Causada",
@@ -133,6 +135,7 @@ const typeColors: Record<string, string> = {
   loan_interest_collection: "bg-sky-100 text-sky-800",
   loan_capital_collection: "bg-sky-100 text-sky-800",
   expense_accrual: "bg-rose-100 text-rose-800",
+  expense_credit_note: "bg-emerald-100 text-emerald-800",
   deferred_funding: "bg-indigo-100 text-indigo-800",
   deferred_expense: "bg-cyan-100 text-cyan-800",
   commission_accrual: "bg-pink-100 text-pink-800",
@@ -156,7 +159,7 @@ const columns: ColumnDef<MoneyMovementResponse, unknown>[] = [
       {row.original.evidence_url && <Paperclip className="h-3.5 w-3.5 text-slate-400 shrink-0" />}
     </span>
   ) },
-  { accessorKey: "amount", header: "Monto", enableSorting: true, cell: ({ row }) => <span className="font-medium tabular-nums">{formatCurrency(row.original.amount)}</span> },
+  { accessorKey: "amount", header: "Monto", enableSorting: true, cell: ({ row }) => <span className="font-medium tabular-nums">{formatCurrency(signedMovementAmount(row.original))}</span> },
   { accessorKey: "account_name", header: "Cuenta", meta: { hideOnMobile: true }, cell: ({ row }) => <AccountLink id={row.original.account_id}>{row.original.account_name ?? "-"}</AccountLink> },
   { accessorKey: "third_party_name", header: "Tercero", meta: { hideOnMobile: true }, cell: ({ row }) => <ThirdPartyLink id={row.original.third_party_id}>{row.original.third_party_name ?? "-"}</ThirdPartyLink> },
   { accessorKey: "status", header: "Estado", meta: { hideOnMobile: true }, cell: ({ row }) => <StatusBadge status={row.original.status} /> },
@@ -230,7 +233,7 @@ export default function TreasuryPage() {
 
   const TAB_TYPES = new Set([
     "payment_to_supplier", "collection_from_client", "expense", "transfer_out",
-    "provision_deposit", "service_income", "provision_expense", "expense_accrual",
+    "provision_deposit", "service_income", "provision_expense", "expense_accrual", "expense_credit_note",
     "deferred_expense", "depreciation_expense", "commission_accrual",
     "obligation_interest_accrual", "loan_interest_accrual", "tp_adjustment",
   ]);
@@ -290,7 +293,8 @@ export default function TreasuryPage() {
     if (all.total > all.items.length) {
       toast.warning(`Excel limitado a ${all.items.length} filas. Hay ${all.total} en total — refina filtros para descargar todo.`);
     }
-    return all.items;
+    // El Excel lleva la nota crédito en negativo, como la lista (el monto guardado es positivo).
+    return all.items.map((m) => (isSignedAmountType(m.movement_type) ? { ...m, amount: signedMovementAmount(m) } : m));
   };
 
   return (
@@ -339,6 +343,7 @@ export default function TreasuryPage() {
             <TabsTrigger value="service_income">Ing. Servicios</TabsTrigger>
             <TabsTrigger value="provision_expense">Gasto Provisión</TabsTrigger>
             <TabsTrigger value="expense_accrual">Causaciones</TabsTrigger>
+            <TabsTrigger value="expense_credit_note">Notas crédito</TabsTrigger>
             <TabsTrigger value="deferred_expense">Diferidos</TabsTrigger>
             <TabsTrigger value="depreciation_expense">Depreciación</TabsTrigger>
             <TabsTrigger value="commission_accrual">Comisiones y Cargos</TabsTrigger>
@@ -445,8 +450,9 @@ export default function TreasuryPage() {
             date={m.date}
             typeLabel={typeLabels[m.movement_type] ?? m.movement_type}
             movementNumber={m.movement_number}
-            amount={m.amount}
+            amount={signedMovementAmount(m)}
             isInflow={INFLOW_TYPES.has(m.movement_type)}
+            signed={isSignedAmountType(m.movement_type)}
             description={m.description}
             thirdPartyName={m.third_party_name ?? (m.account_name ?? undefined)}
             annulled={m.status === "annulled"}

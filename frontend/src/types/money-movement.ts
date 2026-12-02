@@ -26,6 +26,7 @@ export type MoneyMovementType =
   | "internal_maquila_expense"
   | "internal_maquila_income"
   | "expense_accrual"
+  | "expense_credit_note"
   | "deferred_funding"
   | "deferred_expense"
   | "commission_accrual"
@@ -230,6 +231,26 @@ export interface ExpenseAccrualCreate {
   description: string;
   reference_number?: string | null;
   notes?: string | null;
+}
+
+/** Nota crédito de gasto (Q-80): baja lo que le debemos al tercero y resta del gasto de su
+ *  categoría en el mes de `date`. El número de la NC es obligatorio; `notes` lleva la
+ *  anotación libre («corresponde al gasto de noviembre»). */
+export interface ExpenseCreditNoteCreate {
+  third_party_id: string;
+  amount: number;
+  expense_category_id: string;
+  date: string;
+  description: string;
+  reference_number: string;
+  notes?: string | null;
+  business_unit_id?: string | null;
+  applicable_business_unit_ids?: string[] | null;
+}
+
+/** La respuesta de la NC trae el aviso de tope (§5.2): solo esta ruta devuelve `warnings`. */
+export interface ExpenseCreditNoteResponse extends MoneyMovementResponse {
+  warnings: string[];
 }
 
 export interface GenericPaymentCreate {

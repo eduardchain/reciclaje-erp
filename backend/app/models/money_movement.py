@@ -104,7 +104,20 @@ VALID_MOVEMENT_TYPES = [
     "loan_capital_transfer",         # Recaudo de capital desde tercero: NO cuenta, tp.balance(-). Par con tp_transfer_in
     "internal_maquila_expense",      # Maquila intersede (sede origen): NO cuenta, NO tercero. Solo P&L por sede (SAC E3.1)
     "internal_maquila_income",       # Maquila intersede (sede destino): NO cuenta, NO tercero. Solo P&L por sede (SAC E3.1)
+    "expense_credit_note",           # Nota credito de gasto (Q-80): NO cuenta, tp.balance(+), P&L RESTA del gasto de su categoria
 ]
+
+# Q-80: signo con que un tipo de gasto entra a las SUMAS del P&L y de los reportes
+# de gasto (EXPENSE_MOVEMENT_TYPES). La nota credito RESTA del gasto de su
+# categoria en el mes de su fecha; el `amount` guardado es siempre positivo. UNA
+# sola fuente: todo consumidor que sume gastos por movimiento multiplica por
+# `expense_sign(tipo)` (guarda estructural: tests/test_nota_credito_gasto.py T14).
+EXPENSE_SIGN = {"expense_credit_note": -1}
+
+
+def expense_sign(movement_type: str) -> int:
+    """+1 para todo tipo de gasto, -1 para la nota credito de gasto."""
+    return EXPENSE_SIGN.get(movement_type, 1)
 
 # SAC E3.1 (E5/E9): el par de maquila intersede se anula desde el servicio de
 # traslados (cascade con inventario + kg), nunca desde Tesoreria — mismo patron
