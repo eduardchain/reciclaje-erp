@@ -1345,6 +1345,9 @@ class CRUDMoneyMovement:
             "transfer": ("el traslado", "Traslados"),
             "willard_delivery": ("la salida", "Salidas de Plomo"),
             "crucible_charge": ("el documento de crisol", "Salidas de Plomo → Crisol"),
+            # Factura de servicio (Q-87): el devengo se anula con la factura,
+            # que revierte tambien sus impuestos.
+            "service_invoice": ("la factura de servicio", "Facturas de servicio"),
         }
         if movement.movement_type in INTERNAL_MAQUILA_MOVEMENT_TYPES:
             doc, module = _OWNER_MODULE.get(

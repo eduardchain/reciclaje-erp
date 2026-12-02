@@ -100,6 +100,10 @@ const CrucibleChargeDetailPage = lazy(() => import("@/pages/willard/CrucibleChar
 const ControlDispatchesPage = lazy(() => import("@/pages/control-dispatches/ControlDispatchesPage"));
 const ControlDispatchFormPage = lazy(() => import("@/pages/control-dispatches/ControlDispatchFormPage"));
 const ControlDispatchDetailPage = lazy(() => import("@/pages/control-dispatches/ControlDispatchDetailPage"));
+// Factura de servicio (SAC, Q-87)
+const ServiceInvoicesPage = lazy(() => import("@/pages/service-invoices/ServiceInvoicesPage"));
+const ServiceInvoiceCreatePage = lazy(() => import("@/pages/service-invoices/ServiceInvoiceCreatePage"));
+const ServiceInvoiceDetailPage = lazy(() => import("@/pages/service-invoices/ServiceInvoiceDetailPage"));
 const RemissionBookPage = lazy(() => import("@/pages/control-dispatches/RemissionBookPage"));
 const TransfersPage = lazy(() => import("@/pages/transfers/TransfersPage"));
 const TransferCreatePage = lazy(() => import("@/pages/transfers/TransferCreatePage"));
@@ -184,6 +188,9 @@ function App() {
               <Route path={ROUTES.CRUCIBLE_CHARGE_DETAIL} element={<FP flag="kg_ledger_enabled" permission="sales.view"><CrucibleChargeDetailPage /></FP>} />
               <Route path={ROUTES.WILLARD_DELIVERY_DETAIL} element={<FP flag="kg_ledger_enabled" permission="sales.view"><WillardDeliveryDetailPage /></FP>} />
               <Route path={ROUTES.WILLARD_DELIVERY_EDIT} element={<FP flag="kg_ledger_enabled" permission="sales.edit"><WillardDeliveryEditPage /></FP>} />
+              <Route path={ROUTES.SERVICE_INVOICES} element={<FP flag="kg_ledger_enabled" permission="sales.view"><ServiceInvoicesPage /></FP>} />
+              <Route path={ROUTES.SERVICE_INVOICE_NEW} element={<FP flag="kg_ledger_enabled" permission="sales.create"><ServiceInvoiceCreatePage /></FP>} />
+              <Route path={ROUTES.SERVICE_INVOICE_DETAIL} element={<FP flag="kg_ledger_enabled" permission="sales.view"><ServiceInvoiceDetailPage /></FP>} />
               <Route path={ROUTES.CONTROL_DISPATCHES} element={<FP flag="kg_ledger_enabled" permission="sales.view"><ControlDispatchesPage /></FP>} />
               <Route path={ROUTES.CONTROL_DISPATCH_NEW} element={<FP flag="kg_ledger_enabled" permission="sales.create"><ControlDispatchFormPage /></FP>} />
               <Route path={ROUTES.CONTROL_DISPATCH_DETAIL} element={<FP flag="kg_ledger_enabled" permission="sales.view"><ControlDispatchDetailPage /></FP>} />

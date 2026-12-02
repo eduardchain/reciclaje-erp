@@ -1353,6 +1353,7 @@ def get_by_third_party(
     from sqlalchemy import func as sa_func
 
     from app.models.document_tax import TAX_SIGN_ON_PARTY, DocumentTax, owner_kind
+    from app.models.service_invoice import ServiceInvoice
     from app.models.willard_delivery import WillardDelivery
     from app.services.tax_entities import tax_label
     from app.services.willard_delivery import KG_SOURCE_TYPE
@@ -1425,6 +1426,21 @@ def get_by_third_party(
             return (purchase.liquidated_at, purchase.created_at, purchase.date,
                     f"Compra #{purchase.purchase_number}", purchase.purchase_number,
                     purchase.status == "cancelled", purchase.cancelled_at, 0)
+        if tax.service_invoice_id:
+            # Factura de servicio (Q-87, C1 de QA 2): la factura es el devengo
+            # (`service_income_accrual`), un evento de TESORERIA — clase 1, como
+            # el abono. El impuesto hereda la posicion COMPLETA de ese
+            # movimiento: la fecha de la factura, SU instante y SU numero. Rama
+            # propia: `_abono_invoice_pos` no se toca (lo sostienen t10e/P4h).
+            inv = db.get(ServiceInvoice, tax.service_invoice_id)
+            if inv is None:
+                return None
+            mm = db.get(MoneyMovement, inv.movement_id)
+            if mm is None:
+                return None
+            return (inv.date, mm.created_at, inv.date,
+                    f"Factura de servicio #{inv.service_invoice_number}",
+                    mm.movement_number, inv.status == "annulled", inv.annulled_at, 1)
         if tax.sale_id:
             sale = db.get(Sale, tax.sale_id)
             if sale is None or sale.liquidated_at is None:
@@ -1506,6 +1522,13 @@ def get_by_third_party(
             .join(Sale, DocumentTax.sale_id == Sale.id)
             .where(DocumentTax.organization_id == org_id,
                    Sale.customer_id == third_party_id)),
+        # Lado CLIENTE de una factura de servicio (C1 de QA 2): sin esta consulta
+        # solo la entrada de ENTIDAD alcanzaria la fila y el statement del
+        # cliente cerraria en el subtotal contra un saldo vivo con impuestos.
+        (1, sa_select(DocumentTax)
+            .join(ServiceInvoice, DocumentTax.service_invoice_id == ServiceInvoice.id)
+            .where(DocumentTax.organization_id == org_id,
+                   ServiceInvoice.customer_id == third_party_id)),
         (1, sa_select(DocumentTax)
             .join(WillardDelivery, DocumentTax.willard_delivery_id == WillardDelivery.id)
             .outerjoin(Sale, WillardDelivery.sale_id == Sale.id)
