@@ -48,9 +48,19 @@ Respaldo por ruta (no por basename) y cierre absoluto por hash del árbol y `git
 | P36 | Subtotal sin redondear por línea | `test_varias_lineas_suman…` | — |
 | P37 | `_enrich` con `iva_total` fijo en 0 | `test_emitir…`, `test_lista_y_detalle…` | — |
 | P38 | `_tax_owner` devuelve la fecha de HOY (o `mm.created_at`) en vez de `inv.date` (C1 de QA 2, su fila C7-4) | `test_fecha_del_impuesto_en_el_statement…` (el nuevo: ventana `date_from=date_to=2026-11-06`, los 3 impuestos tienen que salir con la fecha del devengo) | **`test_c1_el_corrido_del_cliente…` NO cae** y `test_la_factura_va_primero…` tampoco: usan la ventana ancha 2026-01-01..2030-12-31 y solo comparan posiciones. Asimetría escrita de antemano: lo que mide la fecha es SOLO el test nuevo |
-| P39 | `validate_not_transit_warehouse` fuera de `_validate_warehouse` (C3 de QA 2) | `test_bodega_de_transito_con_bandera_…` (422 esperado, llega 201) | el PAR con bandera apagada → 201 (no cae); `test_bodega_invalida` (inactiva / otra org) tampoco |
+| P39 | `validate_not_transit_warehouse` fuera de `_validate_warehouse` (C3 de QA 2) | `test_bodega_de_transito_con_bandera_…` (400 esperado —no 422—, llega 201) | el PAR con bandera apagada → 201 (no cae); `test_bodega_invalida` (inactiva / otra org) tampoco |
 | P40 | `lineAmount` del front en flotante `Math.round(q*p*100)/100` (C2 de QA 2) | pruebas U de node: los 3 casos de QA (0,075×3 → 0,23; 0,0232×6,25 → 0,15; 0,075×13,4 → 1,01) y 3×33,335 → 100,01 | los casos sin empate a medio centavo (1×36.000.000, 100000×360) no cambian |
 
 ## Frontend (se plantan con el e2e a 1440/390, matriz en el informe)
 
 PF1 la sede no arranca en `willard_sede_facturacion`; PF2 «Total a pagar» sin el neto de impuestos; PF3 «Corregir factura» visible sin `sales.edit`; PF4 botones de editar/anular sobre una factura anulada; PF5 el aviso de número repetido no se muestra. Predicciones por fila se escriben en la matriz del e2e ANTES de plantar.
+
+## Resultado de la r1 (1-dic, 22:03–23:07; árbol igual al inicio) — notas declaradas
+
+Corrida de P1–P37 y P39 (P38 ya había dado DIAGONAL OK; P40 y PF1–PF5 van con node y con el e2e). Predicciones escritas antes de plantar, no reescritas. Log: `plantado/corrida_r1.log`, detalle por fila en `plantado/resumen.txt`. 32 filas en la diagonal; el resto:
+
+- **P18, mutante equivalente declarado** (previsto en la matriz): sin caídas.
+- **P34, mutante equivalente declarado**: sin caídas. `get_db` hace `db.close()` sin commit, que es un rollback implícito; el `db.rollback()` del servicio es una defensa para quien llame al servicio directo. La prueba por HTTP no la distingue.
+- **P25, predicción mal apuntada**: el test del PATCH no cae porque el aviso solo se calcula si el número cambió, y entonces la propia factura nunca coincide con el número nuevo: excluirla ahí es inalcanzable. En el POST la factura ya está flusheada y sí necesita la exclusión; ahí cayó `test_consecutivo_y_numero_de_factura_repetido_avisa`.
+- **P1, P9, P15, «al menos estos»**: la predicción nombraba un test que no cayó, pero el defecto lo detectan otros (P1: 5 tests; P9: 3; P15: 15). La red de P15 es `test_c4_cada_columna_de_dueno_tiene_clase_y_signos`; `test_c4_owner_kind_lee_cada_columna` se parametriza desde `OWNER_COLUMNS` y con el defecto no genera el caso.
+- **P16, hueco REAL del test, cerrado**: `test_el_check_exige_exactamente_un_dueno` usaba `uuid4()` sueltos, y con el CHECK roto igual daba `IntegrityError` por la FK. Ahora afirma `ck_document_taxes_single_owner` en el error. Re-plantado (`plantado/corrida_r2_P16.log`): DIAGONAL OK, cae con 44 tests, árbol igual al inicio.
