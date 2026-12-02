@@ -22,6 +22,19 @@ export function formatCurrency(value: number | null | undefined): string {
   return currencyFormatter.format(value);
 }
 
+/** Un rubro de gasto negativo (más nota crédito que gasto en el mes) está «a favor». Único predicado: lo usan el texto y el color. */
+export const isExpenseInFavor = (value: number): boolean => value < 0;
+
+/**
+ * Gasto tal como lo pinta el Estado de Resultados: los gastos van con «-» delante
+ * ("-$ 600.000"). Una nota crédito de gasto puede dejar un rubro NEGATIVO en el mes
+ * (más crédito que gasto); ese valor se lee a favor y se pinta SIN el «-» ("$ 100.000"),
+ * no con un segundo menos. Con x >= 0 la salida es exactamente `-${formatCurrency(x)}`.
+ */
+export function formatExpenseSigned(value: number): string {
+  return isExpenseInFavor(value) ? formatCurrency(-value) : `-${formatCurrency(value)}`;
+}
+
 export function formatCurrencyDecimals(value: number | null | undefined): string {
   if (value == null) return "$ 0,00";
   return currencyFormatterDecimals.format(value);

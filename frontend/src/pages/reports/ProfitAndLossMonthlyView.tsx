@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { DateRangePicker } from "@/components/shared/DateRangePicker";
 import { FileSpreadsheet } from "lucide-react";
 import { useProfitAndLossMonthly } from "@/hooks/useReports";
-import { formatCurrency } from "@/utils/formatters";
+import { formatCurrency, formatExpenseSigned, isExpenseInFavor } from "@/utils/formatters";
 import { exportPnlMonthlyExcel } from "@/utils/excelExport";
 import type {
   ProfitAndLossMonthlyResponse,
@@ -368,6 +368,7 @@ export default function ProfitAndLossMonthlyView() {
                       data.periods.some((p) => selector(p) !== 0) || selector(data.totals) !== 0;
                     const interestVisible = data.periods.some((p) => Math.abs(p.interest_income ?? 0) > 0.01) || Math.abs(data.totals.interest_income ?? 0) > 0.01;
 
+                    const expenseClass = (v: number) => (isExpenseInFavor(v) ? "text-emerald-700" : "text-red-600");
                     const rubroRow = (
                       key: string,
                       label: string,
@@ -379,19 +380,19 @@ export default function ProfitAndLossMonthlyView() {
                         {data.periods.map((p, i) => {
                           const v = selector(p);
                           return (
-                            <td key={i} className="text-right py-1.5 px-3 tabular-nums text-red-600">
-                              {v > 0 ? (
-                                <CellLink to={withDateRange(drillBase, p.period_from, p.period_to)} valueClass="text-red-600">
-                                  -{formatCurrency(v)}
+                            <td key={i} className={`text-right py-1.5 px-3 tabular-nums ${expenseClass(v)}`}>
+                              {v !== 0 ? (
+                                <CellLink to={withDateRange(drillBase, p.period_from, p.period_to)} valueClass={expenseClass(v)}>
+                                  {formatExpenseSigned(v)}
                                 </CellLink>
                               ) : "-"}
                             </td>
                           );
                         })}
-                        <td className="text-right py-1.5 px-3 tabular-nums border-l text-red-600">
-                          {selector(data.totals) > 0 ? (
-                            <CellLink to={withDateRange(drillBase, data.range_from, data.range_to)} valueClass="text-red-600">
-                              -{formatCurrency(selector(data.totals))}
+                        <td className={`text-right py-1.5 px-3 tabular-nums border-l ${expenseClass(selector(data.totals))}`}>
+                          {selector(data.totals) !== 0 ? (
+                            <CellLink to={withDateRange(drillBase, data.range_from, data.range_to)} valueClass={expenseClass(selector(data.totals))}>
+                              {formatExpenseSigned(selector(data.totals))}
                             </CellLink>
                           ) : "-"}
                         </td>

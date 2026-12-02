@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useOrgSettings } from "@/hooks/useOrgSettings";
 import { useWarehouses } from "@/hooks/useMasterData";
 import { useProfitAndLoss } from "@/hooks/useReports";
-import { formatCurrency } from "@/utils/formatters";
+import { formatCurrency, formatExpenseSigned, isExpenseInFavor } from "@/utils/formatters";
 import { exportPnlExcel } from "@/utils/excelExport";
 import { PNL_EXPENSE_DRILL_URLS } from "@/utils/pnlSections";
 
@@ -217,15 +217,15 @@ export default function ProfitAndLossPeriodView() {
               <DrillRow
                 to={PNL_EXPENSE_DRILL_URLS.operativo}
                 label="Gastos Operativos"
-                value={`-${formatCurrency(data.expenses_operating)}`}
-                valueClass="text-red-600"
+                value={formatExpenseSigned(data.expenses_operating)}
+                valueClass={isExpenseInFavor(data.expenses_operating) ? "text-emerald-700" : "text-red-600"}
               />
               {data.expenses_depreciation !== 0 && (
                 <DrillRow
                   to={PNL_EXPENSE_DRILL_URLS.depreciacion}
                   label="Depreciación de Activos"
-                  value={`-${formatCurrency(data.expenses_depreciation)}`}
-                  valueClass="text-red-600"
+                  value={formatExpenseSigned(data.expenses_depreciation)}
+                  valueClass={isExpenseInFavor(data.expenses_depreciation) ? "text-emerald-700" : "text-red-600"}
                 />
               )}
               <Separator />
@@ -248,8 +248,8 @@ export default function ProfitAndLossPeriodView() {
                   <DrillRow
                     to={PNL_EXPENSE_DRILL_URLS.financiero}
                     label="Gastos Financieros"
-                    value={`-${formatCurrency(data.expenses_financial)}`}
-                    valueClass="text-red-600"
+                    value={formatExpenseSigned(data.expenses_financial)}
+                    valueClass={isExpenseInFavor(data.expenses_financial) ? "text-emerald-700" : "text-red-600"}
                   />
                 )}
               </div>
