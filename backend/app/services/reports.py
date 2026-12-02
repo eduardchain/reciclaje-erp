@@ -25,6 +25,7 @@ from app.models.purchase import Purchase, PurchaseLine
 from app.models.purchase import PurchaseCommission
 from app.models.purchase_retention import RETENTION_SIGN_ON_PARTY, PurchaseRetention
 from app.models.sale import Sale, SaleLine
+from app.models.service_invoice import ServiceInvoice
 from app.models.third_party import ThirdParty
 from app.models.third_party_category import ThirdPartyCategory, ThirdPartyCategoryAssignment
 from app.models.fixed_asset import FixedAsset, AssetDepreciation, AssetRevaluation
@@ -2923,11 +2924,37 @@ class ReportService:
             ).group_by(DocumentTax.tax_type, Purchase.supplier_id, DocumentTax.third_party_id)
         ).all()
 
+        # (d) Impuestos de una factura de servicio (Q-87): el dueno es la
+        #     ServiceInvoice y el tercero es su cliente. La fecha que corta es la de
+        #     la factura (`ServiceInvoice.date`, el mismo mediodia UTC del devengo
+        #     `MoneyMovement.date`).
+        #
+        #     🔴 `_active_at_cutoff` TIENE default `"liquidated"`: copiar el join de
+        #     arriba sin pasar `"issued"` da cero filas SIN error (el defecto de
+        #     #145). Por eso el estado va explicito.
+        tax_service_rows = db.execute(
+            select(
+                DocumentTax.tax_type,
+                ServiceInvoice.customer_id,
+                DocumentTax.third_party_id,
+                func.sum(DocumentTax.amount),
+            ).join(ServiceInvoice, DocumentTax.service_invoice_id == ServiceInvoice.id)
+            .where(
+                ServiceInvoice.organization_id == organization_id,
+                *_dentro_del_corte(ServiceInvoice.date),
+                DocumentTax.reverted_at.is_(None),
+                self._active_at_cutoff(ServiceInvoice.status, "issued"),
+            ).group_by(
+                DocumentTax.tax_type, ServiceInvoice.customer_id, DocumentTax.third_party_id
+            )
+        ).all()
+
         # El signo sale del mapa por CLASE de dueno, nunca de un `if`.
         for kind, rows in (
             ("sale", tax_sale_rows),
             ("willard_delivery", tax_delivery_rows),
             ("purchase", tax_purchase_rows),
+            ("service_invoice", tax_service_rows),
         ):
             for tax_type, party_id, entity_id, total in rows:
                 sign = TAX_SIGN_ON_PARTY[kind][tax_type]

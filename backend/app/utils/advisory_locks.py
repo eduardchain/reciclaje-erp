@@ -46,6 +46,7 @@ SEQUENCES: dict[str, tuple[str, str, str | None]] = {
     "willard_delivery": ("willard_deliveries", "delivery_number", "series"),
     "crucible_number": ("crucible_charges", "charge_number", None),
     "control_dispatch_number": ("control_dispatches", "dispatch_number", None),
+    "service_invoice_number": ("service_invoices", "service_invoice_number", None),
     "purchase_number": ("purchases", "purchase_number", None),
     "sale_number": ("sales", "sale_number", None),
     "movement_number": ("money_movements", "movement_number", None),
@@ -68,6 +69,9 @@ RANK: dict[str, int] = {
     # Salida de control (plan-sac-documentos-control §4.3): documento, rango
     # unico en la banda 10-15. Se toma solo y al crear.
     "control_dispatch_number": 15,
+    # Factura de servicio (Q-87): crea UN movimiento (30) al emitir, asi que su
+    # rango va antes que el de `movement_number`.
+    "service_invoice_number": 16,
     "purchase_number": 20,
     "sale_number": 21,
     "movement_number": 30,

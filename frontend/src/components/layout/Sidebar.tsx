@@ -42,6 +42,7 @@ import {
   PackageMinus,
   MapPin,
   BookOpen,
+  FileText,
 } from "lucide-react";
 import { cn } from "@/utils";
 import { ROUTES } from "@/utils/constants";
@@ -170,6 +171,15 @@ const orgNavItems: NavItem[] = [
     name: "Salidas de Plomo",
     path: ROUTES.WILLARD_DELIVERIES,
     icon: <Send className="w-5 h-5" />,
+    section: "OPERACIONES",
+    permission: "sales.view",
+    orgFlag: "kg_ledger_enabled",
+  },
+  {
+    // Factura de servicio (Q-87): servicios a crédito con IVA y retenciones.
+    name: "Facturas de servicio",
+    path: ROUTES.SERVICE_INVOICES,
+    icon: <FileText className="w-5 h-5" />,
     section: "OPERACIONES",
     permission: "sales.view",
     orgFlag: "kg_ledger_enabled",

@@ -210,6 +210,7 @@ class TestMapa:
         from app.services.willard_delivery import willard_delivery
         from app.services.crucible_charge import crucible_charge_service
         from app.services.control_dispatch import control_dispatch_service
+        from app.services.service_invoice import service_invoice_service
 
         casos = [
             (purchase._generate_purchase_number, ("purchase_number", None)),
@@ -225,6 +226,8 @@ class TestMapa:
             (lambda db, org: willard_delivery._next_number(db, org, "venta"), ("willard_delivery", "venta")),
             # Documentos de control: la Salida de control numera con su secuencia propia (D7)
             (control_dispatch_service._generate_dispatch_number, ("control_dispatch_number", None)),
+            # Factura de servicio (Q-87): consecutivo propio, RANK 16 < movement_number
+            (service_invoice_service._generate_invoice_number, ("service_invoice_number", None)),
         ]
         org = uuid4()
         vistos = []

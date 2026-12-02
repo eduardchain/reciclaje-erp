@@ -45,6 +45,7 @@ from app.models.base import Base, GUID, OrganizationMixin, TimestampMixin
 if TYPE_CHECKING:
     from app.models.purchase import Purchase
     from app.models.sale import Sale
+    from app.models.service_invoice import ServiceInvoice
     from app.models.willard_delivery import WillardDelivery
 
 
@@ -75,6 +76,9 @@ TAX_SIGN_ON_PARTY = {
     "sale": TAX_SIGN_ON_CUSTOMER,
     "willard_delivery": TAX_SIGN_ON_CUSTOMER,
     "purchase": {"iva": -1},
+    # Factura de servicio (Q-87): signos de una venta — IVA acredita al cliente,
+    # las retenciones lo debitan.
+    "service_invoice": TAX_SIGN_ON_CUSTOMER,
 }
 
 #: Signo del SUBTOTAL sobre el tercero, por clase de dueno: la venta le carga
@@ -82,16 +86,31 @@ TAX_SIGN_ON_PARTY = {
 #: impuesto "suma a la factura" si su signo coincide con este, y "se retiene"
 #: si es el contrario — asi el guard de retenciones >= total no depende de que
 #: el documento sea una venta.
-SUBTOTAL_SIGN_ON_PARTY = {"sale": 1, "willard_delivery": 1, "purchase": -1}
+SUBTOTAL_SIGN_ON_PARTY = {"sale": 1, "willard_delivery": 1, "purchase": -1, "service_invoice": 1}
+
+
+#: Columnas FK de dueno de `DocumentTax` -> clase de dueno. Fuente unica: el test
+#: de `owner_kind` enumera las columnas `*_id` de dueno del modelo y exige que
+#: cada una este aca, con su clase en los dos mapas de signos (C4 de QA 2).
+OWNER_COLUMNS = {
+    "sale_id": "sale",
+    "willard_delivery_id": "willard_delivery",
+    "purchase_id": "purchase",
+    "service_invoice_id": "service_invoice",
+}
 
 
 def owner_kind(tax: "DocumentTax") -> str:
-    """Clase de dueno de una fila: sale | willard_delivery | purchase."""
-    if tax.purchase_id is not None:
-        return "purchase"
-    if tax.willard_delivery_id is not None:
-        return "willard_delivery"
-    return "sale"
+    """Clase de dueno de una fila: sale | willard_delivery | purchase | service_invoice.
+
+    🔴 Explicito, sin descarte: antes el caso final caia a "sale" por omision, y
+    con un 4.o dueno una fila de factura de servicio se habria leido como de
+    venta SIN error (el signo coincide). Sin dueno es un error de datos.
+    """
+    for column, kind in OWNER_COLUMNS.items():
+        if getattr(tax, column) is not None:
+            return kind
+    raise ValueError("DocumentTax sin dueno: el CHECK de dueno unico lo impide")
 
 
 class DocumentTax(Base, OrganizationMixin, TimestampMixin):
@@ -118,6 +137,13 @@ class DocumentTax(Base, OrganizationMixin, TimestampMixin):
     purchase_id: Mapped[Optional[UUID]] = mapped_column(
         GUID(),
         ForeignKey("purchases.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+
+    # Factura de servicio (Q-87): IVA y retenciones de un servicio facturado a credito
+    service_invoice_id: Mapped[Optional[UUID]] = mapped_column(
+        GUID(),
+        ForeignKey("service_invoices.id", ondelete="CASCADE"),
         nullable=True,
     )
 
@@ -177,7 +203,7 @@ class DocumentTax(Base, OrganizationMixin, TimestampMixin):
     __table_args__ = (
         CheckConstraint(
             "(sale_id IS NOT NULL)::int + (willard_delivery_id IS NOT NULL)::int"
-            " + (purchase_id IS NOT NULL)::int = 1",
+            " + (purchase_id IS NOT NULL)::int + (service_invoice_id IS NOT NULL)::int = 1",
             name="ck_document_taxes_single_owner",
         ),
         CheckConstraint("amount > 0", name="ck_document_taxes_amount_positive"),
@@ -192,6 +218,7 @@ class DocumentTax(Base, OrganizationMixin, TimestampMixin):
         Index("ix_document_taxes_sale", "sale_id"),
         Index("ix_document_taxes_delivery", "willard_delivery_id"),
         Index("ix_document_taxes_purchase", "purchase_id"),
+        Index("ix_document_taxes_service_invoice", "service_invoice_id"),
     )
 
     # --- Relationships ---
@@ -200,6 +227,9 @@ class DocumentTax(Base, OrganizationMixin, TimestampMixin):
         "WillardDelivery", back_populates="taxes"
     )
     purchase: Mapped[Optional["Purchase"]] = relationship("Purchase", back_populates="taxes")
+    service_invoice: Mapped[Optional["ServiceInvoice"]] = relationship(
+        "ServiceInvoice", back_populates="taxes"
+    )
 
     def __repr__(self) -> str:
         return f"<DocumentTax {self.tax_type} ${self.amount}>"

@@ -56,6 +56,7 @@ def apply_taxes(
     sale_id: Optional[UUID] = None,
     willard_delivery_id: Optional[UUID] = None,
     purchase_id: Optional[UUID] = None,
+    service_invoice_id: Optional[UUID] = None,
 ) -> Decimal:
     """Aplica los impuestos capturados y devuelve el delta NETO sobre el tercero
     del documento (`customer`: el cliente de una venta o el PROVEEDOR de una
@@ -69,10 +70,14 @@ def apply_taxes(
             ("sale", sale_id),
             ("willard_delivery", willard_delivery_id),
             ("purchase", purchase_id),
+            ("service_invoice", service_invoice_id),
         ) if v is not None
     ]
     if not owners:
-        raise ValueError("apply_taxes necesita un dueno: sale_id, willard_delivery_id o purchase_id")
+        raise ValueError(
+            "apply_taxes necesita un dueno: sale_id, willard_delivery_id, "
+            "purchase_id o service_invoice_id"
+        )
     if len(owners) > 1:
         raise ValueError("apply_taxes acepta UN dueno, no varios")
     kind = owners[0]
@@ -156,6 +161,7 @@ def apply_taxes(
             sale_id=sale_id,
             willard_delivery_id=willard_delivery_id,
             purchase_id=purchase_id,
+            service_invoice_id=service_invoice_id,
             third_party_id=entity.id,
             tax_type=t.tax_type,
             municipality=t.municipality.strip() if t.municipality else None,
@@ -180,6 +186,7 @@ def revert_taxes(
     sale_id: Optional[UUID] = None,
     willard_delivery_id: Optional[UUID] = None,
     purchase_id: Optional[UUID] = None,
+    service_invoice_id: Optional[UUID] = None,
 ) -> Decimal:
     """Deshace los impuestos vivos de un documento y devuelve el delta aplicado.
 
@@ -197,8 +204,13 @@ def revert_taxes(
         query = query.where(DocumentTax.willard_delivery_id == willard_delivery_id)
     elif purchase_id is not None:
         query = query.where(DocumentTax.purchase_id == purchase_id)
+    elif service_invoice_id is not None:
+        query = query.where(DocumentTax.service_invoice_id == service_invoice_id)
     else:
-        raise ValueError("revert_taxes necesita un dueno: sale_id, willard_delivery_id o purchase_id")
+        raise ValueError(
+            "revert_taxes necesita un dueno: sale_id, willard_delivery_id, "
+            "purchase_id o service_invoice_id"
+        )
 
     # Timestamp de AUDITORIA, no fecha de negocio: responde *cuando exactamente*
     # y nunca se usa para cortar un reporte (regla del reloj unico, #87/#91).
