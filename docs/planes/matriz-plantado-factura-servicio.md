@@ -37,7 +37,7 @@ Respaldo por ruta (no por basename) y cierre absoluto por hash del árbol y `git
 | P25 | El aviso no excluye la propia factura | `test_aviso_de_numero_repetido…` (3.er paso) | — |
 | P26 | El aviso no excluye las anuladas | `test_aviso_de_numero_repetido…` (1.er paso) | — |
 | P27 | `get(lock=True)` sin `FOR UPDATE` | `test_editar_y_anular_bloquean…` | — |
-| P28 | «Sin cambio» escribe igual (toca `updated_at`) | `test_sin_cambio_no_escribe…` | `test_vencimiento_y_notas…` |
+| P28 | «Sin cambio» escribe igual: se planta FORZANDO un cambio real (asignar `invoice.updated_at = now()`; asignar el mismo valor no genera UPDATE, O3 de QA 2) | `test_sin_cambio_no_escribe…` | `test_vencimiento_y_notas…` |
 | P29 | Notas sin `strip`/vacío→null (`_clean_notes`) | `test_vencimiento_y_notas…`, `test_null_explicito_borra…` | — |
 | P30 | PATCH sin validar `due_date ≥ date` | `test_vencimiento_anterior…` | — |
 | P31 | Schema del PATCH con `extra="allow"` | `test_lo_que_no_se_edita…` (los campos extra) | los casos de número en blanco/null |
@@ -47,6 +47,9 @@ Respaldo por ruta (no por basename) y cierre absoluto por hash del árbol y `git
 | P35 | Emitir sin `customer.current_balance += subtotal` | `test_emitir…`, `test_c1_…`, `test_c3_la_auditoria…` | — |
 | P36 | Subtotal sin redondear por línea | `test_varias_lineas_suman…` | — |
 | P37 | `_enrich` con `iva_total` fijo en 0 | `test_emitir…`, `test_lista_y_detalle…` | — |
+| P38 | `_tax_owner` devuelve la fecha de HOY (o `mm.created_at`) en vez de `inv.date` (C1 de QA 2, su fila C7-4) | `test_fecha_del_impuesto_en_el_statement…` (el nuevo: ventana `date_from=date_to=2026-11-06`, los 3 impuestos tienen que salir con la fecha del devengo) | **`test_c1_el_corrido_del_cliente…` NO cae** y `test_la_factura_va_primero…` tampoco: usan la ventana ancha 2026-01-01..2030-12-31 y solo comparan posiciones. Asimetría escrita de antemano: lo que mide la fecha es SOLO el test nuevo |
+| P39 | `validate_not_transit_warehouse` fuera de `_validate_warehouse` (C3 de QA 2) | `test_bodega_de_transito_con_bandera_…` (422 esperado, llega 201) | el PAR con bandera apagada → 201 (no cae); `test_bodega_invalida` (inactiva / otra org) tampoco |
+| P40 | `lineAmount` del front en flotante `Math.round(q*p*100)/100` (C2 de QA 2) | pruebas U de node: los 3 casos de QA (0,075×3 → 0,23; 0,0232×6,25 → 0,15; 0,075×13,4 → 1,01) y 3×33,335 → 100,01 | los casos sin empate a medio centavo (1×36.000.000, 100000×360) no cambian |
 
 ## Frontend (se plantan con el e2e a 1440/390, matriz en el informe)
 
