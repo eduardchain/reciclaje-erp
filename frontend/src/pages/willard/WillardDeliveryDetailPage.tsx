@@ -173,7 +173,21 @@ function WillardDeliveryDetail() {
         title={delivery.label}
         description={delivery.warehouse_name ?? undefined}
       >
-        <Button variant="outline" onClick={() => navigate("/willard-deliveries")} className="w-full sm:w-auto">
+        {(delivery.status === "draft" || delivery.status === "reviewed") &&
+          hasPermission("sales.liquidate") && (
+          <Button
+            onClick={liquidate}
+            disabled={missingPrice || !taxesValid || ppProblems.length > 0 || liquidateMutation.isPending}
+          >
+            <CheckCircle2 className="h-4 w-4 mr-2" /> Liquidar
+          </Button>
+        )}
+        {delivery.status !== "annulled" && hasPermission("sales.cancel") && (
+          <Button variant="outline" onClick={() => setAnnulOpen(true)} className="text-red-600 border-red-200 hover:bg-red-50">
+            <Ban className="h-4 w-4 mr-2" /> Anular
+          </Button>
+        )}
+        <Button variant="outline" onClick={() => navigate("/willard-deliveries")}>
           <ArrowLeft className="h-4 w-4 mr-2" /> Volver
         </Button>
       </PageHeader>
@@ -478,24 +492,6 @@ function WillardDeliveryDetail() {
           </CardContent>
         </Card>
       )}
-
-      <div className="flex flex-col sm:flex-row sm:justify-end gap-2">
-        {(delivery.status === "draft" || delivery.status === "reviewed") &&
-          hasPermission("sales.liquidate") && (
-          <Button
-            onClick={liquidate}
-            disabled={missingPrice || !taxesValid || ppProblems.length > 0 || liquidateMutation.isPending}
-            className="w-full sm:w-auto"
-          >
-            <CheckCircle2 className="h-4 w-4 mr-2" /> Liquidar
-          </Button>
-        )}
-        {delivery.status !== "annulled" && hasPermission("sales.cancel") && (
-          <Button variant="outline" onClick={() => setAnnulOpen(true)} className="w-full sm:w-auto">
-            <Ban className="h-4 w-4 mr-2" /> Anular
-          </Button>
-        )}
-      </div>
 
       <ConfirmDialog
         open={annulOpen}
