@@ -103,6 +103,18 @@ export const invalidateAfterControlDispatch = (qc: QueryClient) => {
   qc.invalidateQueries({ queryKey: ["remissions"] });
 };
 
+// Factura de servicio (Q-87): un devengo de servicios + saldo del cliente +
+// impuestos (entidades de sistema) — toca Tesoreria, terceros, reportes (P&L,
+// balances, panel de dinero inactivo) y el estado de cuenta.
+export const invalidateAfterServiceInvoice = (qc: QueryClient) => {
+  qc.invalidateQueries({ queryKey: ["service-invoices"] });
+  qc.invalidateQueries({ queryKey: ["money-movements"] });
+  qc.invalidateQueries({ queryKey: ["third-parties"] });
+  qc.invalidateQueries({ queryKey: ["third-party-categories"] });
+  qc.invalidateQueries({ queryKey: ["reports"] });
+  qc.invalidateQueries({ queryKey: ["treasury-dashboard"] });
+};
+
 // Movimiento manual kg / anulacion (SAC E2, D17): solo toca el ledger kg
 export const invalidateAfterKgMovement = (qc: QueryClient) => {
   qc.invalidateQueries({ queryKey: ["kg-ledger"] });
