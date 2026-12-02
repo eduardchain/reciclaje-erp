@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { PageHeader } from "@/components/shared/PageHeader";
 import { SearchInput } from "@/components/shared/SearchInput";
 import { MoneyDisplay } from "@/components/shared/MoneyDisplay";
+import { WillardTaxTemplatesBlock } from "@/components/treasury/WillardTaxTemplatesBlock";
 import { useRetentionRows, useTaxEntityRows, useCreateRetentionConfig, useUpdateRetentionConfig } from "@/hooks/useMasterData";
 import { taxBalanceNature } from "@/utils/taxBalanceNature";
 import { ROUTES } from "@/utils/constants";
@@ -272,6 +273,9 @@ export default function RetentionsPage() {
           </CardContent>
         </Card>
       </section>
+
+      {/* Plantillas de impuestos de las Salidas de Plomo (plan ventas-willard v1.2) */}
+      <WillardTaxTemplatesBlock configs={data ?? []} />
 
       {/* Sección 2 — Retenciones que practicamos (la tabla de siempre) */}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2">

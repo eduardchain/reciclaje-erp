@@ -26,6 +26,8 @@ from app.schemas.organization import (
     ResetMemberPasswordRequest,
     WillardDistributionCentersUpdate,
     WillardDistributionCentersResponse,
+    WillardTaxTemplateResponse,
+    WillardTaxTemplateUpdate,
 )
 from app.services.organization import (
     create_organization,
@@ -43,6 +45,7 @@ from app.services.organization import (
     users_in_other_active_org,
     user_in_other_active_org,
     update_willard_distribution_centers,
+    update_willard_tax_template,
 )
 from app.services.user import get_user_by_email, get_user_by_id, create_user, reset_password, delete_user
 from app.schemas.user import UserCreate
@@ -175,6 +178,37 @@ def put_willard_distribution_centers(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e)
         )
     return WillardDistributionCentersResponse(centers=centers, warnings=warnings)
+
+
+@router.put(
+    "/settings/willard-tax-templates",
+    response_model=WillardTaxTemplateResponse,
+    summary="Actualizar la plantilla de impuestos de una serie de Salida de Plomo",
+    dependencies=[
+        Depends(require_org_flag("kg_ledger_enabled")),
+        Depends(require_permission("config.manage_sac_settings")),
+    ],
+)
+def put_willard_tax_template(
+    data: WillardTaxTemplateUpdate,
+    db: Session = Depends(get_db),
+    org_context: dict = Depends(get_required_org_context),
+) -> WillardTaxTemplateResponse:
+    """Autoservicio de las plantillas de impuestos al liquidar (plan v1.2).
+
+    Superficie ESTRECHA como la de los centros Willard: solo puede tocar la
+    clave `willard_tax_templates` y, dentro de ella, UNA serie por llamada.
+    Los feature flags siguen siendo del superusuario.
+    """
+    try:
+        templates, warnings = update_willard_tax_template(
+            db, org_context["organization_id"], data.series, data.template
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e)
+        )
+    return WillardTaxTemplateResponse(templates=templates, warnings=warnings)
 
 
 @router.get(

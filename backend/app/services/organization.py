@@ -694,3 +694,80 @@ def update_willard_distribution_centers(
     db.commit()
 
     return normalized, warnings
+
+
+def update_willard_tax_template(
+    db: Session,
+    organization_id: UUID,
+    series: str,
+    template,
+) -> tuple[dict, list[str]]:
+    """Reemplaza SOLO la serie pedida de `willard_tax_templates` (plan v1.2).
+
+    Calco de `update_willard_distribution_centers` (#87c) con tres diferencias:
+
+    * **Valida contra el catalogo** (422 con `ValueError`): cada tarifa existe en
+      la org, esta activa y es usable (ICA con municipio); no hay dos tarifas con
+      la misma clave de servidor (`tax_server_key`, la MISMA que usa
+      `apply_taxes`); una tarifa sobre el IVA exige `iva: true` (si no, la fila
+      no tendria base); `prompt_payment_pct` solo en `venta`.
+    * **Bloquea la fila de la organizacion** con `FOR UPDATE` y la **refresca**
+      (`populate_existing=True`): `Session.get(..., with_for_update=True)` emite
+      el bloqueo pero NO refresca un objeto ya cargado, y `require_org_flag` ya
+      cargo la organizacion antes de entrar. Sin el refresco, la segunda
+      escritura de dos administradores simultaneos leeria `settings` viejo y
+      pisaria la primera (N2 de QA 2).
+    * Conserva TODAS las demas claves (`plant_third_party_id`, flags...): se
+      copia el dict, se cambia una clave y se REASIGNA (la columna no usa
+      `MutableDict`; mutar in-place no persiste y falla en silencio).
+    """
+    from app.models.retention_config import RetentionConfig
+    from app.services.tax_entities import tax_server_key
+
+    org = db.get(
+        Organization, organization_id, with_for_update=True, populate_existing=True
+    )
+    if org is None:
+        raise ValueError("Organizacion no encontrada")
+
+    if template is not None:
+        if series != "venta" and template.prompt_payment_pct is not None:
+            raise ValueError("prompt_payment_pct solo aplica a la serie venta")
+        seen: set = set()
+        needs_iva = False
+        for raw in template.config_ids:
+            cfg = db.get(RetentionConfig, UUID(raw))
+            if cfg is None or cfg.organization_id != organization_id:
+                raise ValueError(f"La tarifa {raw} no existe en esta organizacion")
+            if not cfg.is_active:
+                raise ValueError(
+                    f"La tarifa {raw} ({cfg.retention_type}) esta desactivada en "
+                    "Tesoreria → Retenciones; activela o quitela de la plantilla"
+                )
+            if cfg.retention_type == "ica" and not (cfg.municipality or "").strip():
+                raise ValueError(f"La tarifa ICA {raw} no tiene municipio")
+            key = tax_server_key(cfg.retention_type, cfg.municipality)
+            if key in seen:
+                raise ValueError(
+                    "La plantilla trae dos tarifas del mismo tipo y municipio: el "
+                    "servidor solo admite una por documento"
+                )
+            seen.add(key)
+            if cfg.base_kind == "iva":
+                needs_iva = True
+        if needs_iva and not template.iva:
+            raise ValueError(
+                "Hay una tarifa que se calcula sobre el IVA y la plantilla no lleva "
+                "IVA: la fila no tendria base"
+            )
+
+    new_settings = dict(org.settings or {})
+    templates = dict(new_settings.get("willard_tax_templates") or {})
+    if template is None:
+        templates.pop(series, None)
+    else:
+        templates[series] = template.model_dump()
+    new_settings["willard_tax_templates"] = templates
+    org.settings = new_settings  # REASIGNACION, no mutacion in-place
+    db.commit()
+    return templates, []

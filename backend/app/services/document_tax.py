@@ -27,8 +27,7 @@ from app.models.document_tax import (
     owner_kind,
 )
 from app.models.third_party import ThirdParty
-from app.services.retention_entities import normalize_entity_name
-from app.services.tax_entities import resolve_tax_entity, tax_label
+from app.services.tax_entities import resolve_tax_entity, tax_label, tax_server_key
 
 
 def _require_flag(db: Session, organization_id: UUID) -> None:
@@ -99,7 +98,7 @@ def apply_taxes(
     # captura duplicada, y en ICA la entidad es por municipio.
     seen: set[tuple[str, Optional[str]]] = set()
     for t in taxes_data:
-        key = (t.tax_type, normalize_entity_name(t.municipality) if t.municipality else None)
+        key = tax_server_key(t.tax_type, t.municipality)
         if key in seen:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

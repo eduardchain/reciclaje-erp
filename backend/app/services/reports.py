@@ -1116,6 +1116,75 @@ class ReportService:
             )
         )
 
+        # Pronto pago de una Salida a Willard (plan v1.2, punto 4 — decision de
+        # Daniel: el descuento va a la SEDE QUE FACTURA). Su movimiento nace con
+        # `warehouse_id = billing_wh`, pero el bloque principal de arriba aplica
+        # `_not_by_sede` y lo deja en $0 por sede. Bloque propio, calco de D4b,
+        # que suma al MISMO acumulador (`operating_expenses`/rubro financiero):
+        # ni el schema, ni la conciliacion #59 ni el frontend cambian.
+        #
+        # Reglas (cada una evita un defecto distinto):
+        #  1. SOLO con `by_sede`: en el consolidado el bloque principal ya lo
+        #     suma y correr tambien aqui lo contaria dos veces.
+        #  2. Filtra por la bodega: sin eso las dos sedes lo verian.
+        #  3. Discrimina por la FK `willard_deliveries.prompt_payment_movement_id`
+        #     (N1 de QA 2), NUNCA por el nombre de la categoria: la firma
+        #     `source_type='willard_delivery'` la comparten el diferencial del
+        #     crisol y plant_maquila, que ninguno estampa esa FK. Un renombre en
+        #     Config no cambia este numero.
+        # Filtros de fecha y estado copiados literalmente de D4b.
+        if by_sede:
+            pp_filters = [
+                MoneyMovement.organization_id == organization_id,
+                self._active_at_cutoff(MoneyMovement.status, "confirmed"),
+                MoneyMovement.movement_type == "expense_accrual",
+                MoneyMovement.warehouse_id == warehouse_id,
+            ]
+            if has_dates:
+                pp_filters += [
+                    MoneyMovement.date >= dt_from,
+                    MoneyMovement.date < dt_to,
+                ]
+            pp_rows = db.execute(
+                select(
+                    ExpenseCategory.id,
+                    ExpenseCategory.name,
+                    ExpenseCategory.is_direct_expense,
+                    func.coalesce(func.sum(MoneyMovement.amount), 0),
+                )
+                .select_from(MoneyMovement)
+                .join(
+                    WillardDelivery,
+                    WillardDelivery.prompt_payment_movement_id == MoneyMovement.id,
+                )
+                .outerjoin(
+                    ExpenseCategory,
+                    MoneyMovement.expense_category_id == ExpenseCategory.id,
+                )
+                .where(*pp_filters)
+                .group_by(
+                    ExpenseCategory.id,
+                    ExpenseCategory.name,
+                    ExpenseCategory.is_direct_expense,
+                )
+            ).all()
+            for cat_id, cat_name, is_direct, total in pp_rows:
+                total_dec = Decimal(str(total))
+                operating_expenses += total_dec
+                section = section_map.get(str(cat_id), "operativo") if cat_id else "operativo"
+                if section == "financiero":
+                    expenses_financial += total_dec
+                else:
+                    expenses_operating += total_dec
+                expenses_by_cat.append(ExpenseCategoryBreakdown(
+                    category_id=cat_id,
+                    category_name=cat_name or "Sin categoria",
+                    is_direct_expense=bool(is_direct),
+                    total_amount=float(total_dec),
+                    source_type="expense_accrual",
+                    pnl_section=section,
+                ))
+
         # Comisiones causadas (commission_accrual) — split por origen:
         # - Sale.double_entry_id IS NULL → comision de venta regular
         # - Sale.double_entry_id IS NOT NULL → comision de doble partida
