@@ -1192,7 +1192,12 @@ class WillardDeliveryService:
         if delivery.sale_id:
             sale = db.get(Sale, delivery.sale_id)
             if sale is not None and sale.status != "cancelled":
-                sale_service.cancel(db, sale.id, organization_id, user_id=user_id)
+                # Unico llamador que pasa el kwarg: la venta derivada solo se cancela
+                # desde su Salida (patron #134 B); desde Ventas da 400.
+                sale_service.cancel(
+                    db, sale.id, organization_id, user_id=user_id,
+                    from_willard_delivery=True,
+                )
 
         # 2. Ajustes hijos
         adjustments = db.execute(

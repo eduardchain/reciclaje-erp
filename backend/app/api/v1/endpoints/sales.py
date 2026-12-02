@@ -71,6 +71,22 @@ def _tax_rows(db: Session, *, sale_id=None, willard_delivery_id=None, purchase_i
     ]
 
 
+def _willard_delivery_label(db: Session, sale: Sale) -> Optional[str]:
+    """Etiqueta de la Salida de Plomo que derivo la venta («Venta #3»), o None.
+
+    SOLO para el detalle (GET /{id} y GET /by-number): un lookup por id, igual que
+    `_tax_rows` (tambien detail-only). Los listados y las respuestas de
+    update/liquidate/cancel no la llevan: ahi `willard_delivery_label` viaja None y
+    la pantalla decide por `willard_delivery_id`. Una venta normal no consulta nada.
+    """
+    if sale.willard_delivery_id is None:
+        return None
+    from app.models.willard_delivery import WillardDelivery
+
+    delivery = db.get(WillardDelivery, sale.willard_delivery_id)
+    return delivery.label if delivery is not None else None
+
+
 def _enrich_sale_response(sale: Sale, db: Session = None, warnings: list[str] | None = None) -> dict:
     """
     Enrich sale object with joined data for response.
@@ -80,6 +96,9 @@ def _enrich_sale_response(sale: Sale, db: Session = None, warnings: list[str] | 
     """
     data = {
         **sale.__dict__,
+        # Explicito, no solo por `__dict__`: un atributo expirado no esta en el dict
+        # y se veria null («no tiene Salida») aunque la tenga (C4 de QA 1).
+        "willard_delivery_id": sale.willard_delivery_id,
         "customer_name": sale.customer.name if sale.customer else None,
         "warehouse_name": sale.warehouse.name if sale.warehouse else None,
         "payment_account_name": sale.payment_account.name if sale.payment_account else None,
@@ -384,6 +403,8 @@ async def get_sale_by_number(
         crud_sale.get_linked_payment_total(db, sale.id, org_context["organization_id"])
     )
     response_data["taxes"] = _tax_rows(db, sale_id=sale.id)
+    # Detalle y por-numero llevan el MISMO helper (C5 de QA 1): el label es solo del detalle.
+    response_data["willard_delivery_label"] = _willard_delivery_label(db, sale)
     return SaleResponse(**response_data)
 
 
@@ -508,6 +529,8 @@ async def get_sale(
         crud_sale.get_linked_payment_total(db, sale.id, org_context["organization_id"])
     )
     response_data["taxes"] = _tax_rows(db, sale_id=sale.id)
+    # Detalle y por-numero llevan el MISMO helper (C5 de QA 1): el label es solo del detalle.
+    response_data["willard_delivery_label"] = _willard_delivery_label(db, sale)
     return SaleResponse(**response_data)
 
 

@@ -2082,3 +2082,285 @@ class TestResumenPorTipo:
 
         assert self._summary(client, _hdr("planillador", "plan-sum@test.com")).status_code == 403
         assert self._summary(client, _hdr("viewer", "view-sum@test.com")).status_code == 200
+
+
+# --------------------- la venta derivada solo se maneja desde la Salida (#134 B) ---
+#
+# Bug de Daniel (1-dic): entro a Ventas desde el link «Venta #3» de una Salida y
+# cancelo esa venta ahi -> la Salida siguio liquidada con impuestos, pronto pago,
+# par del crisol y kg vivos. `sale.cancel` solo guardaba doble partida.
+# Plan: plan-venta-derivada-salida-plomo.md v1.1 (§11, condiciones C1-C6 de QA 1).
+#
+# Cada request de la app abre su PROPIA sesion (override_db_dependency), asi que
+# el rollback de un 400 es real tambien aqui; aun asi la foto del estado se toma
+# desde una sesion NUEVA (C6): un guard puesto despues de mutar se vería en prod
+# por rollback pero no en un test que comparta sesion.
+
+def _foto(org_id, delivery_id, sale_id):
+    """Estado de todo lo que el bug dejaba a medias, desde una sesion nueva."""
+    from app.models.third_party import ThirdParty
+    from app.models.willard_delivery import WillardDelivery
+    from tests.conftest import TestingSessionLocal
+
+    db = TestingSessionLocal()
+    try:
+        sale = db.get(Sale, sale_id)
+        delivery = db.get(WillardDelivery, delivery_id)
+        return {
+            "venta": sale.status,
+            "salida": delivery.status,
+            "mm_confirmados": db.execute(
+                select(func.count()).select_from(MoneyMovement).where(
+                    MoneyMovement.organization_id == org_id,
+                    MoneyMovement.status == "confirmed",
+                )
+            ).scalar_one(),
+            "kg_confirmados": db.execute(
+                select(func.count()).select_from(KgLedgerMovement).where(
+                    KgLedgerMovement.organization_id == org_id,
+                    KgLedgerMovement.status == "confirmed",
+                )
+            ).scalar_one(),
+            "saldo_cliente": db.get(ThirdParty, sale.customer_id).current_balance,
+        }
+    finally:
+        db.close()
+
+
+def _derivada(client, headers, wh, willard, plomo, price=3000):
+    body = _flow(client, headers, wh, willard, plomo, "venta", price=price)
+    assert body["sale_id"] is not None
+    return body
+
+
+class TestVentaDerivadaSoloDesdeLaSalida:
+
+    def test_t1_cancelar_la_derivada_da_400_y_no_cambia_nada(
+        self, client, org_headers, db_session, test_organization,
+        wh_jm, willard, plomo, tarifas, acc_intersede,
+    ):
+        from app.models.willard_delivery import WillardDelivery
+
+        body = _derivada(client, org_headers, wh_jm, willard, plomo)
+        label = db_session.get(WillardDelivery, body["id"]).label
+        antes = _foto(test_organization.id, body["id"], body["sale_id"])
+        assert antes["venta"] == "liquidated" and antes["salida"] == "liquidated"
+
+        r = client.patch(f"{SALES_URL}/{body['sale_id']}/cancel", headers=org_headers)
+        assert r.status_code == 400, r.text
+        # nombra la Salida con su serie y numero, y dice donde anularla (C5/T8)
+        assert label in r.json()["detail"]
+        assert "Anulela desde Salidas de Plomo" in r.json()["detail"]
+
+        despues = _foto(test_organization.id, body["id"], body["sale_id"])
+        assert despues == antes   # ni venta, ni Salida, ni caja, ni kg, ni saldo
+
+    def test_t1b_el_mensaje_lleva_el_numero_de_la_salida(
+        self, client, org_headers, db_session, test_organization,
+        wh_jm, willard, plomo, tarifas, acc_intersede,
+    ):
+        """Con dos Salidas el mensaje nombra la CORRECTA (T8: serie y numero)."""
+        from app.models.willard_delivery import WillardDelivery
+
+        _derivada(client, org_headers, wh_jm, willard, plomo, price=3000)
+        segunda = _derivada(client, org_headers, wh_jm, willard, plomo, price=3100)
+        label = db_session.get(WillardDelivery, segunda["id"]).label
+        assert label == "Venta #2"
+        r = client.patch(f"{SALES_URL}/{segunda['sale_id']}/cancel", headers=org_headers)
+        assert r.status_code == 400
+        assert "Venta #2" in r.json()["detail"]
+
+    def test_t1c_estado_roto_ya_cancelada_dice_ya_cancelada(
+        self, client, org_headers, db_session, test_organization,
+        wh_jm, willard, plomo, tarifas, acc_intersede,
+    ):
+        """C2: derivada YA cancelada con la Salida liquidada (el estado roto que
+        dejo el bug). El guard va DESPUES del «ya esta cancelada»: no manda a
+        «anule desde Salidas» a quien ya la cancelo."""
+        body = _derivada(client, org_headers, wh_jm, willard, plomo)
+        sale = db_session.get(Sale, body["sale_id"])
+        sale.status = "cancelled"
+        db_session.commit()
+        r = client.patch(f"{SALES_URL}/{body['sale_id']}/cancel", headers=org_headers)
+        assert r.status_code == 400
+        assert r.json()["detail"] == "La venta ya esta cancelada"
+
+    def test_t2_el_par_venta_normal_se_cancela_y_la_derivada_no(
+        self, client, org_headers, db_session, test_organization,
+        wh_jm, willard, plomo, aluminio, tarifas, acc_intersede,
+    ):
+        """LA red: misma org, flag encendido. Sin el par, «el guard funciona» y
+        «apague la cancelacion para todos» se ven identicos (#94/#99)."""
+        # normal registrada
+        r = _venta_normal(client, org_headers, willard, wh_jm, aluminio)
+        assert r.status_code == 201, r.text
+        c = client.patch(f"{SALES_URL}/{r.json()['id']}/cancel", headers=org_headers)
+        assert c.status_code == 200, c.text
+        assert c.json()["status"] == "cancelled"
+        # normal liquidada
+        r2 = _venta_normal(client, org_headers, willard, wh_jm, aluminio)
+        liq = client.patch(f"{SALES_URL}/{r2.json()['id']}/liquidate", headers=org_headers, json={})
+        assert liq.status_code == 200, liq.text
+        c2 = client.patch(f"{SALES_URL}/{r2.json()['id']}/cancel", headers=org_headers)
+        assert c2.status_code == 200, c2.text
+        # derivada, MISMA org y flag
+        body = _derivada(client, org_headers, wh_jm, willard, plomo)
+        d = client.patch(f"{SALES_URL}/{body['sale_id']}/cancel", headers=org_headers)
+        assert d.status_code == 400
+
+    def test_t3_anular_la_salida_cancela_la_derivada(
+        self, client, org_headers, db_session, test_organization,
+        wh_jm, willard, plomo, tarifas, acc_intersede,
+    ):
+        body = _derivada(client, org_headers, wh_jm, willard, plomo)
+        r = client.post(f"{URL}/{body['id']}/annul", headers=org_headers, json={"reason": "error"})
+        assert r.status_code == 200, r.text
+        despues = _foto(test_organization.id, body["id"], body["sale_id"])
+        assert despues["venta"] == "cancelled" and despues["salida"] == "annulled"
+
+    def test_t3b_anular_la_salida_con_la_venta_ya_cancelada_sigue_andando(
+        self, client, org_headers, db_session, test_organization,
+        wh_jm, willard, plomo, tarifas, acc_intersede,
+    ):
+        """El estado roto heredado (venta cancelada a mano) no impide anular la Salida."""
+        body = _derivada(client, org_headers, wh_jm, willard, plomo)
+        sale = db_session.get(Sale, body["sale_id"])
+        sale.status = "cancelled"
+        db_session.commit()
+        r = client.post(f"{URL}/{body['id']}/annul", headers=org_headers, json={"reason": "error"})
+        assert r.status_code == 200, r.text
+        assert _foto(test_organization.id, body["id"], body["sale_id"])["salida"] == "annulled"
+
+    def test_t4_update_y_liquidate_de_la_derivada_los_cierra_el_estado(
+        self, client, org_headers, db_session, test_organization,
+        wh_jm, willard, plomo, tarifas, acc_intersede,
+    ):
+        """C1: payload VALIDO (sin 422 de esquema) y se afirma el TEXTO del 400:
+        la causa es el ESTADO, no un guard de la Salida (y un 400 cualquiera no
+        distingue la causa)."""
+        body = _derivada(client, org_headers, wh_jm, willard, plomo)
+        up = client.patch(
+            f"{SALES_URL}/{body['sale_id']}", headers=org_headers, json={"notes": "edicion"}
+        )
+        assert up.status_code == 400, up.text
+        assert up.json()["detail"] == (
+            "Solo se pueden editar ventas con estado 'registered'. Estado actual: 'liquidated'"
+        )
+        liq = client.patch(f"{SALES_URL}/{body['sale_id']}/liquidate", headers=org_headers, json={})
+        assert liq.status_code == 400, liq.text
+        assert liq.json()["detail"] == (
+            "No se puede liquidar venta con estado 'liquidated'. Debe estar 'registered'"
+        )
+
+    def test_t5_el_kwarg_no_entra_por_http(
+        self, client, org_headers, db_session, test_organization,
+        wh_jm, willard, plomo, tarifas, acc_intersede,
+    ):
+        body = _derivada(client, org_headers, wh_jm, willard, plomo)
+        r = client.patch(
+            f"{SALES_URL}/{body['sale_id']}/cancel?from_willard_delivery=true",
+            headers=org_headers,
+        )
+        assert r.status_code == 400, r.text
+
+    def test_t5b_solo_reverse_liquidation_pasa_el_kwarg_a_cancel(self):
+        """C3: con `ast`, no con grep. `from_willard_delivery` ya existe en
+        `sale.create` (#104) y `=True` ya aparece alli; un grep del nombre
+        tropezaria con `create`. Se recorren los Call de atributo `.cancel`."""
+        import ast
+        from pathlib import Path
+
+        app_dir = Path(__file__).resolve().parent.parent / "app"
+        pasan = []
+        for path in app_dir.rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            parents = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "cancel"
+                    and any(k.arg == "from_willard_delivery" for k in node.keywords)
+                ):
+                    fn = node
+                    while fn in parents and not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        fn = parents[fn]
+                    valor = next(k.value for k in node.keywords if k.arg == "from_willard_delivery")
+                    pasan.append((path.name, getattr(fn, "name", "?"), ast.literal_eval(valor)))
+        assert pasan == [("willard_delivery.py", "_reverse_liquidation", True)]
+
+    def test_t6_org_sin_flag_cancela_normal_y_el_id_viaja_null(
+        self, client, org_headers, db_session, test_organization,
+        wh_jm, willard, aluminio,
+    ):
+        """Costa/Meta: sin flag ni Salidas el guard no se evalua jamas."""
+        test_organization.settings = {}
+        db_session.commit()
+        r = _venta_normal(client, org_headers, willard, wh_jm, aluminio)
+        assert r.status_code == 201, r.text
+        assert r.json()["willard_delivery_id"] is None
+        c = client.patch(f"{SALES_URL}/{r.json()['id']}/cancel", headers=org_headers)
+        assert c.status_code == 200, c.text
+        assert c.json()["willard_delivery_id"] is None
+
+    def test_t7_el_id_viaja_en_todas_las_rutas_que_devuelven_una_venta(
+        self, client, org_headers, db_session, test_organization,
+        wh_jm, willard, plomo, aluminio, tarifas, acc_intersede,
+    ):
+        """C4: lista, por numero, por cliente y detalle como minimo, por HTTP; y
+        la venta normal viaja null en las mismas."""
+        from app.models.willard_delivery import WillardDelivery
+
+        body = _derivada(client, org_headers, wh_jm, willard, plomo)
+        sale = db_session.get(Sale, body["sale_id"])
+        label = db_session.get(WillardDelivery, body["id"]).label
+        normal = _venta_normal(client, org_headers, willard, wh_jm, aluminio).json()
+
+        def _items(resp):
+            data = resp.json()
+            return data["items"] if isinstance(data, dict) and "items" in data else data
+
+        # lista
+        rows = {i["id"]: i for i in _items(client.get(f"{SALES_URL}/", headers=org_headers))}
+        assert rows[body["sale_id"]]["willard_delivery_id"] == body["id"]
+        assert rows[normal["id"]]["willard_delivery_id"] is None
+        # por cliente
+        rows = {
+            i["id"]: i
+            for i in _items(client.get(f"{SALES_URL}/customer/{willard.id}", headers=org_headers))
+        }
+        assert rows[body["sale_id"]]["willard_delivery_id"] == body["id"]
+        # por numero (detalle completo: id Y label, C5)
+        n = client.get(f"{SALES_URL}/by-number/{sale.sale_number}", headers=org_headers).json()
+        assert n["willard_delivery_id"] == body["id"]
+        assert n["willard_delivery_label"] == label
+        # detalle por id
+        d = client.get(f"{SALES_URL}/{body['sale_id']}", headers=org_headers).json()
+        assert d["willard_delivery_id"] == body["id"]
+        assert d["willard_delivery_label"] == label
+        # la normal: null y sin label, en detalle
+        dn = client.get(f"{SALES_URL}/{normal['id']}", headers=org_headers).json()
+        assert dn["willard_delivery_id"] is None and dn["willard_delivery_label"] is None
+        # el listado NO lleva label (detail-only, igual que `taxes`)
+        lista = {i["id"]: i for i in _items(client.get(f"{SALES_URL}/", headers=org_headers))}
+        assert lista[body["sale_id"]]["willard_delivery_label"] is None
+        # pendientes: la derivada nace liquidada, no aparece; la normal registrada si
+        pend = {i["id"]: i for i in _items(client.get(f"{SALES_URL}/pending", headers=org_headers))}
+        assert body["sale_id"] not in pend
+        assert pend[normal["id"]]["willard_delivery_id"] is None
+
+    def test_t7b_el_id_sobrevive_a_un_atributo_expirado(
+        self, client, org_headers, db_session, test_organization,
+        wh_jm, willard, plomo, tarifas, acc_intersede,
+    ):
+        """C4/P11: `{**sale.__dict__}` pierde un atributo EXPIRADO (se veria null,
+        «no tiene Salida», aunque la tenga). Se EXPIRA de verdad y se llama al
+        helper: el id debe seguir saliendo."""
+        from app.api.v1.endpoints.sales import _enrich_sale_response
+
+        body = _derivada(client, org_headers, wh_jm, willard, plomo)
+        sale = db_session.get(Sale, body["sale_id"])
+        db_session.expire(sale)
+        assert "willard_delivery_id" not in sale.__dict__   # expirado de verdad
+        data = _enrich_sale_response(sale, db=db_session)
+        assert str(data["willard_delivery_id"]) == body["id"]

@@ -91,6 +91,10 @@ export interface SaleResponse extends BaseEntity {
   invoice_number: string | null;
   notes: string | null;
   double_entry_id: string | null;
+  /** Salida de Plomo que derivó esta venta (SAC). La pantalla decide por el ID, jamás por el label. */
+  willard_delivery_id?: string | null;
+  /** «Venta #3»: solo en el detalle (GET /{id} y /by-number); en listados y otras respuestas viaja null. */
+  willard_delivery_label?: string | null;
   total_amount: number;
   total_profit: number;
   status: SaleStatus;

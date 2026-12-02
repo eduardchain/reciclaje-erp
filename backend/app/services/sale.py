@@ -537,6 +537,8 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
         organization_id: UUID,
         user_id: UUID = None,
         annul_linked_payments: bool = False,
+        *,
+        from_willard_delivery: bool = False,
     ) -> Sale:
         """
         Cancelar venta y revertir todos los efectos.
@@ -544,6 +546,12 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
         Permite cancelar ventas en estado 'registered' o 'liquidated'.
         - registered: solo revierte stock (saldo cliente nunca se aplico)
         - liquidated: revierte stock + saldo cliente + comisiones pagadas
+
+        `from_willard_delivery`: la venta que DERIVA una Salida de Plomo solo se
+        cancela desde la Salida (su anulacion revierte tambien los impuestos, el
+        pronto pago, el par del crisol y los kg; cancelarla sola deja la Salida
+        liquidada con todo eso vivo). Es keyword-only, NO viaja por HTTP y lo pasa
+        UNICAMENTE `willard_delivery._reverse_liquidation` (patron #134 B).
 
         Args:
             db: Database session
@@ -556,7 +564,8 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
 
         Raises:
             HTTPException: 404 si no existe
-            HTTPException: 400 si ya esta cancelada o pertenece a doble partida
+            HTTPException: 400 si ya esta cancelada, pertenece a doble partida o
+                la derivo una Salida de Plomo
         """
         # Step 1: Get sale with lines and commissions
         sale = db.get(Sale, sale_id)
@@ -578,6 +587,22 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="La venta ya esta cancelada"
+            )
+
+        # Validate: la venta derivada de una Salida de Plomo se maneja desde la Salida.
+        # DESPUES del «ya esta cancelada» (C2 de QA 1): una venta que ya esta
+        # cancelada con la Salida ya anulada no debe mandar a «anule desde Salidas».
+        if sale.willard_delivery_id is not None and not from_willard_delivery:
+            from app.models.willard_delivery import WillardDelivery
+
+            delivery = db.get(WillardDelivery, sale.willard_delivery_id)
+            origin = delivery.label if delivery is not None else "una Salida de Plomo"
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Esta venta la genero la Salida de Plomo {origin}. "
+                    "Anulela desde Salidas de Plomo."
+                ),
             )
 
         was_liquidated = sale.status == "liquidated"

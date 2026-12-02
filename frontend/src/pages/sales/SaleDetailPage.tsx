@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, Link } from "react-router-dom";
 import { useReturnToBack } from "@/hooks/useReturnToBack";
 import { usePdfTitle } from "@/hooks/usePdfTitle";
-import { ArrowLeft, CreditCard, XCircle, Pencil, FileText } from "lucide-react";
+import { ArrowLeft, CreditCard, XCircle, Pencil, FileText, PackageOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -72,22 +72,25 @@ export default function SaleDetailPage() {
   const marginPct = sale.total_amount > 0 ? (sale.total_profit / sale.total_amount) * 100 : 0;
   const netProfit = sale.total_profit - totalCommissions;
   const netMarginPct = sale.total_amount > 0 ? (netProfit / sale.total_amount) * 100 : 0;
+  // La venta que DERIVA una Salida de Plomo se maneja desde la Salida (anular la
+  // Salida la cancela con todo lo que arrastra). Se decide por el ID, jamas por el label.
+  const fromWillard = !!sale.willard_delivery_id;
 
   return (
     <div className="space-y-6">
       <PageHeader title={`Venta #${sale.sale_number}`} description={`Cliente: ${sale.customer_name}`}>
         <div className="flex flex-wrap items-center gap-2">
-          {sale.status === "registered" && !sale.double_entry_id && hasPermission("sales.edit") && (
+          {sale.status === "registered" && !sale.double_entry_id && !fromWillard && hasPermission("sales.edit") && (
               <Button variant="outline" onClick={() => navigate(`/sales/${id}/edit`)}>
                 <Pencil className="h-4 w-4 mr-2" />Editar
               </Button>
           )}
-          {sale.status === "registered" && !sale.double_entry_id && hasPermission("sales.liquidate") && (
+          {sale.status === "registered" && !sale.double_entry_id && !fromWillard && hasPermission("sales.liquidate") && (
               <Button onClick={() => navigate(`/sales/${id}/liquidate`)} className="bg-emerald-600 hover:bg-emerald-700">
                 <CreditCard className="h-4 w-4 mr-2" />Liquidar
               </Button>
           )}
-          {(sale.status === "registered" || sale.status === "liquidated") && !sale.double_entry_id && hasPermission("sales.cancel") && (
+          {(sale.status === "registered" || sale.status === "liquidated") && !sale.double_entry_id && !fromWillard && hasPermission("sales.cancel") && (
             <Button variant="outline" onClick={() => setShowCancel(true)} className="text-red-600 border-red-200 hover:bg-red-50">
               <XCircle className="h-4 w-4 mr-2" />Cancelar
             </Button>
@@ -102,6 +105,24 @@ export default function SaleDetailPage() {
       </PageHeader>
 
       {sale.warnings.length > 0 && <WarningsList warnings={sale.warnings} />}
+
+      {/* Origen: Salida de Plomo (calco del banner de la Entrada en Compras, #134 B).
+          El link va por el ID; el label es solo el texto y cae a «Salida de Plomo». */}
+      {sale.willard_delivery_id && (
+        <div className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-sm text-indigo-800">
+          <PackageOpen className="h-4 w-4 shrink-0" />
+          <span>
+            Origen:{" "}
+            <Link
+              to={`/willard-deliveries/${sale.willard_delivery_id}`}
+              className="font-medium underline hover:text-indigo-900"
+            >
+              {sale.willard_delivery_label ? `Salida de Plomo ${sale.willard_delivery_label}` : "Salida de Plomo"}
+            </Link>{" "}
+            — esta venta la derivó la Salida; se maneja desde ahí (anular la Salida la cancela).
+          </span>
+        </div>
+      )}
 
       {/* Info general */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
