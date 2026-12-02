@@ -78,7 +78,20 @@ export default function ServiceInvoiceDetailPage() {
         title={`Factura de servicio #${d.service_invoice_number}`}
         description={`${d.invoice_number} · ${d.customer_name ?? "—"}`}
       >
-        <Button variant="outline" onClick={() => navigate(ROUTES.SERVICE_INVOICES)} className="w-full sm:w-auto">
+        <Button variant="outline" onClick={() => navigate(statementUrl)}>
+          <BookOpen className="h-4 w-4 mr-2" /> Estado de cuenta del cliente
+        </Button>
+        {issued && hasPermission("sales.edit") && (
+          <Button variant="outline" onClick={openEdit}>
+            <Pencil className="h-4 w-4 mr-2" /> Corregir factura
+          </Button>
+        )}
+        {issued && hasPermission("sales.cancel") && (
+          <Button variant="outline" onClick={() => setAnnulOpen(true)} className="text-red-600 border-red-200 hover:bg-red-50">
+            <Ban className="h-4 w-4 mr-2" /> Anular
+          </Button>
+        )}
+        <Button variant="outline" onClick={() => navigate(ROUTES.SERVICE_INVOICES)}>
           <ArrowLeft className="h-4 w-4 mr-2" /> Volver
         </Button>
       </PageHeader>
@@ -225,22 +238,6 @@ export default function ServiceInvoiceDetailPage() {
           </div>
         </CardContent>
       </Card>
-
-      <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2">
-        <Button variant="outline" onClick={() => navigate(statementUrl)} className="w-full sm:w-auto">
-          <BookOpen className="h-4 w-4 mr-2" /> Estado de cuenta del cliente
-        </Button>
-        {issued && hasPermission("sales.edit") && (
-          <Button variant="outline" onClick={openEdit} className="w-full sm:w-auto">
-            <Pencil className="h-4 w-4 mr-2" /> Corregir factura
-          </Button>
-        )}
-        {issued && hasPermission("sales.cancel") && (
-          <Button variant="outline" onClick={() => setAnnulOpen(true)} className="w-full sm:w-auto">
-            <Ban className="h-4 w-4 mr-2" /> Anular
-          </Button>
-        )}
-      </div>
 
       <ConfirmDialog
         open={editOpen}
