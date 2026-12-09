@@ -3,6 +3,44 @@ import { toast } from "sonner";
 import { fixedAssetService } from "@/services/fixedAssets";
 import { getApiErrorMessage } from "@/utils/formatters";
 import { invalidateAfterFixedAsset } from "@/utils/queryInvalidation";
+import { fetchAllPages } from "@/utils/fetchAllPages";
+import type { FixedAsset } from "@/types/fixed-asset";
+
+/** `GET /fixed-assets` topa en `limit <= 200` (fixed_assets.py, `le=200`): pedir 1000 daria 422. */
+export const FIXED_ASSETS_PAGE_LIMIT = 200;
+
+/**
+ * Trae TODOS los activos (todas las paginas, sin filtro de estado): las tarjetas se calculan
+ * sobre los vigentes y la tabla filtra en el cliente. Si alguna pagina falla, la consulta falla
+ * entera: jamas se entrega una suma parcial. El orden del servidor es `created_at desc` (no unico),
+ * asi que se deduplica por id y se exige que lo juntado == `total`; si no, es un error y no un
+ * dato a medias.
+ */
+export async function fetchAllFixedAssets(): Promise<FixedAsset[]> {
+  let total = 0;
+  const all = await fetchAllPages<FixedAsset>(
+    async (skip, limit) => {
+      const res = await fixedAssetService.getAll({ skip, limit });
+      total = res.total;
+      return res;
+    },
+    FIXED_ASSETS_PAGE_LIMIT,
+    (shown, t) => `Se muestran ${shown} de ${t} activos fijos (tope de seguridad de páginas).`,
+  );
+  const byId = new Map<string, FixedAsset>();
+  for (const a of all) byId.set(a.id, a);
+  if (byId.size !== total) {
+    throw new Error(`Lista de activos incompleta: ${byId.size} de ${total}. Recargue la página.`);
+  }
+  return [...byId.values()];
+}
+
+export function useAllFixedAssets() {
+  return useQuery({
+    queryKey: ["fixed-assets", "list", "all"],
+    queryFn: fetchAllFixedAssets,
+  });
+}
 
 interface FixedAssetFilters {
   skip?: number;
