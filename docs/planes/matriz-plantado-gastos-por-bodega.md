@@ -30,3 +30,19 @@ Regla (QA 2): una fila en vía compartida (`_compute_expense_allocations`, `_to_
 | P22 | el reporte agrupa por bodega pero reparte el monto entre bodegas (no hereda entero) | T7, T7b, T7c | sí |
 
 Controles (el arbol restaurado debe pasar todo): T1–T14 completos, y los tests de oro de #44 y #148 sin tocarse.
+
+## Adenda (pasada 1 de QA 2: C1, C2, C3) — commiteada ANTES de plantar y de corregir el código
+
+Los números P23–P27 continúan los de arriba; P22 es la última de la matriz original. Cada fila se mide por el número y el motivo de la caída.
+
+| P | Defecto plantado | Debe caer (al menos) | Vía compartida |
+|---|---|---|---|
+| P23 | `update_classification` valida la bodega aunque sea la MISMA que ya tiene el gasto (se quita el `!=`) | T5 (bodega desactivada después: el PATCH que reenvía la misma bodega da 200 con la bodega intacta) | sí |
+| P24 | `create_expense_accrual` no llama `_validate_expense_warehouse` | T3 parametrizado (expense_accrual: otra org → 404, inactiva → 400) | no |
+| P25 | `create_provision_expense` no la llama | T3 parametrizado (provision_expense) | no |
+| P26 | `create_expense_credit_note` no la llama | T3 parametrizado (expense_credit_note) | no |
+| P27 | `category_then_warehouse` pierde el nodo «(sin subcategoría)» o los hijos de bodega de las hijas | T7d (padre + 2 hijas + gasto directo al padre) | sí |
+| P28 | el PATCH acepta cambiar a OTRA bodega inactiva (la guarda de C1 se vuelve «nunca valida») | T5 (a otra inactiva = 400) | sí |
+| P29 | el reporte pierde el nombre de una bodega desactivada después (`_warehouse_names` solo activas) | T7d (reporte y detalle con la bodega desactivada) | sí |
+
+Controles: el árbol restaurado debe pasar T1–T14 completos más T3 (4 tipos), T5 (desactivada después) y T7d.
