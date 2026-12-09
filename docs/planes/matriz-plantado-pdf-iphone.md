@@ -27,3 +27,15 @@ Notas de lectura:
 - P1/P4/P5/P8/P12 también las ve el e2e; el e2e no sustituye a los casos de node en P2, P3, P7, P9–P11, P13–P15 (el navegador emulado no reproduce `File` ausente ni un `canShare` que lanza).
 - P4b y P4 miden dos lugares distintos de la misma decisión («es iOS» y «iOS comparte»).
 - Si una fila cae de más por vía compartida, se anota «≥» en el resumen y no se reescribe esta tabla; si una fila predicha no cae, se registra como hueco y se arregla el instrumento con adenda commiteada antes de re-plantar.
+
+## Adenda 1 (antes de plantar): sha256 de la pasada 1 v2
+
+Tras la pasada 1 de QA 1 se editaron SOLO comentarios en dos archivos (observaciones 1 y 2: el docstring de `pdfShare.ts` dice «no rechaza por un fallo de compartir» y el de la guarda anota su agujero conocido). Código ejecutable idéntico: `ast` sin docstrings igual en el `.py`; `esbuild --minify` de `pdfShare.ts` da el mismo hash (4485a4b7…9ef0) en la versión vieja y la nueva. Las filas P1–P15 y sus predicciones no cambian; solo el sha256 del árbol bajo prueba:
+
+| Archivo | sha256 pasada 1 v2 |
+|---|---|
+| `frontend/src/utils/pdfShare.ts` | 0483de0479ecc253e3fc3fc15e7fefebd8a30fd5983f8aed61e842d8bc2f933e |
+| `frontend/src/utils/pdfExport.ts` | 36e1c61a035d7b941acb45fa15d92b9af19e59e3f408c4907d7691ee34c25d1b (sin cambio) |
+| `backend/tests/test_pdf_share_guard.py` | 9ca3405a71eebc2d9a190d355cafe2963863041f5d62ed7afd210d6ef08ac458 |
+
+Patch v2: `delta_pasada1_v2.patch` sha256 d200807a5076e0812899342eb1308a1b3e2c8115c035bd402580d5afe9297a4e.
