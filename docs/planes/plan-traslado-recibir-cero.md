@@ -1,6 +1,6 @@
 # Plan — Traslados: una línea aportante con 0 kg de plomo se resuelve sin error (500) y sin quedar retenida para siempre
 
-**Versión:** v1.0 (para el GO de QA 2).
+**Versión:** v1.1 (v1.0 enviada a QA 2 con sha256 `ffd17893…290c`; v1.1 corrige el dato del snapshot de MR04, §2 y D4, con la lectura del Coordinador del 10-dic; el resto igual).
 **Nivel:** lógica (cambia la regla de efectos de recepción y resolución de traslados).
 **Pedido:** bug aprobado por el Coordinador el 9-dic; **P1** porque la medición en producción encontró dos traslados reales atrapados (§2).
 **Base:** develop `05c6bc3` (= producción, deploy 13). Rama `coder-2/traslado-recibir-cero`.
@@ -35,7 +35,7 @@ Las seis filas tienen la misma causa: `_emit_line_effects` no tiene salida para 
 - Factor de plomo más chico de las fórmulas vigentes: 0,26 (drosses). Con cantidades ≥ 0,001 el kg cuantizado a 0 no ocurre con las fórmulas de hoy; solo con una fórmula nueva muy diluida o cantidades minúsculas.
 - Journal del backend desde el 3-dic: 0 apariciones del CHECK. No hay evidencia de que se haya intentado resolver (antes no se puede saber).
 - 0 líneas emitidas con kg 0 (el CHECK lo impide).
-- ⚠️ El **snapshot de fórmula del despacho** no sale por la API de listado (`conversion_formula_snapshot` no se serializa en lectura). La vigente es 0,53, creada el 11-nov, **después** de los dos despachos (3 y 4-nov): el factor con el que se emitiría hoy cada resolución es el del snapshot, que puede ser otro. Las cifras de §4.2 van en función de ese factor `f`; el Coordinador las puede cerrar con una lectura de `transfer_lines.conversion_formula_snapshot` antes del deploy.
+- **Snapshot de MR04 (lectura GET del Coordinador, `traslado-recibir-cero/formula_mr04.log`):** el snapshot de la línea se toma al **registrar** el despacho, no en la fecha de negocio. #11 se registró el 27-nov a las 12:08:35 y #13 a las 12:45:04 (COL), aunque su `dispatch_date` sea 3 y 4-nov. MR04 tiene **una sola** versión de fórmula, `drosses_to_lead` 0,53, creada el 11-nov 10:02, anterior al registro: el snapshot de las dos líneas es **0,53**, el mismo vigente. El snapshot mismo no se leyó (no se serializa y en prod no se corre SQL): es inferencia por fechas de creación con una sola versión, y queda escrito así. Además: `unit_cost` de las dos líneas 0,00; el costo promedio vigente de MR04 es 0,0 con stock total 0,0, así que una merma de MR04 hoy vale $0.
 
 **Requisito que sale de aquí:** el arreglo tiene que dejar resolver esos dos traslados **tal como están hoy**, sin tocar datos, sin migración, sin pasos previos: la línea retenida, sin `resolved_quantity`, con su tarea abierta.
 
@@ -78,7 +78,7 @@ Recibir 0 de 100 despachados: hoy, y también después del arreglo:
 
 ### D4 — qué queda en cada camino (casos reales #13 y #11, MR04)
 
-Vale para los dos traslados; con cantidad despachada `D` (986 en #13, 500 en #11), factor del snapshot `f`, tarifa de maquila `T` (vigente al resolver; $1.500/kg en SAC hoy) y costo de la línea 0,00 (MR04 entró a 0):
+Vale para los dos traslados; con cantidad despachada `D` (986 en #13, 500 en #11), factor del snapshot `f` (0,53 por inferencia, §2), tarifa de maquila `T` (vigente al resolver; $1.500/kg en SAC hoy) y costo de la línea 0,00 (MR04 entró a 0):
 
 | Camino | Inventario de MR04 | kg intersede (cuenta «intersede», etapa horno) | Maquila (par interno o causada a planta) | Línea / tarea / traslado |
 |---|---|---|---|---|
@@ -87,7 +87,7 @@ Vale para los dos traslados; con cantidad despachada `D` (986 en #13, 500 en #11
 | **correct con X, 0 < X ≤ D** | tránsito −X → destino +X (al costo de la línea, 0,00); **merma D − X** | **+X·f kg** (`intersede_send`) | **X·f·T pesos**, fechada en la recepción original (4-nov o 3-nov) como todo lo de la resolución | procesada; `kg_lead_equivalent = X·f`; tarea `corrected`; `received` |
 | **correct con X > D** | tránsito −D → destino +D; **excedente X − D entra a destino** como `increase` al promedio | **+X·f kg** | **X·f·T** | igual |
 
-Ejemplo de #13 si el snapshot fuera 0,53 y se corrigiera a 986: 522,58 kg intersede y $783.870 de maquila; para #11 con 500: 265 kg y $397.500. Esos números **no son una promesa**: dependen del snapshot (§2). Con 0 no hay ni kg ni maquila en ningún caso.
+Ejemplo de #13 con f = 0,53 corregido a 986: 522,58 kg intersede y $783.870 de maquila; para #11 con 500: 265 kg y $397.500 (a $1.500/kg). Son cifras de una inferencia, no de una lectura del snapshot (§2). La merma de MR04 vale $0 hoy (promedio 0,0), así que sin efecto en el P&L. Con 0 no hay ni kg ni maquila en ningún caso.
 
 **Cuál de los caminos es el correcto para #11 y #13 es una decisión de Johana, no del arreglo** (O1): si el camión de verdad no llevó MR04, «0» da de baja la mercancía como merma (valor 0 porque el costo es 0, pero **la cantidad sale del inventario**); si en realidad sí llegó y no se pesó, «corregir» con la cantidad que llegó. El arreglo solo hace que cualquiera de las dos funcione.
 
@@ -158,7 +158,7 @@ Se mide el **número y el motivo** de cada caída; las de vía compartida (P1, P
 
 ## 9. Producción (solo después de GO, construcción, QA 2 y deploy)
 
-El deploy trae solo código. **Nadie de nuestro lado resuelve #11 ni #13**: lo hace Johana desde la pantalla de resolución; el Coordinador verifica por GET después de cada resolución (línea procesada, kg y maquila según D4, tarea cerrada, estado `received`). Antes del deploy, el Coordinador puede leer `conversion_formula_snapshot` de esas dos líneas para cerrar las cifras de D4.
+El deploy trae solo código. **Nadie de nuestro lado resuelve #11 ni #13**: lo hace Johana desde la pantalla de resolución; el Coordinador verifica por GET después de cada resolución (línea procesada, kg y maquila según D4, tarea cerrada, estado `received`). Las cifras de D4 para #11 y #13 se verifican después de resolver, contra lo que el servidor haya guardado.
 
 ## 10. Preguntas abiertas
 
