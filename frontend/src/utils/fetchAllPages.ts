@@ -16,19 +16,22 @@ const MAX_PAGES = 20;
  */
 export async function fetchAllPages<T>(
   fetchPage: (skip: number, limit: number) => Promise<{ items: T[]; total: number }>,
+  /** Tamano de pagina. Por defecto 1000 (el tope de compras, ventas y DP); un endpoint con otro `le` lo declara (activos fijos: 200). */
+  pageLimit: number = PAGE_LIMIT,
+  /** Texto del aviso del tope de seguridad. Por defecto el del Excel de siempre. */
+  capMessage: (shown: number, total: number) => string = (shown, total) =>
+    `Excel limitado a ${shown} filas (tope de seguridad). Hay ${total} en total — refina filtros para descargar el resto.`,
 ): Promise<T[]> {
   const all: T[] = [];
   let page = 0;
   for (;;) {
-    const res = await fetchPage(page * PAGE_LIMIT, PAGE_LIMIT);
+    const res = await fetchPage(page * pageLimit, pageLimit);
     all.push(...res.items);
     page++;
     if (all.length >= res.total) break; // set completo
     if (res.items.length === 0) break; // pagina vacia antes de `total` — corta sin ciclar
     if (page >= MAX_PAGES) {
-      toast.warning(
-        `Excel limitado a ${all.length} filas (tope de seguridad). Hay ${res.total} en total — refina filtros para descargar el resto.`,
-      );
+      toast.warning(capMessage(all.length, res.total));
       break;
     }
   }

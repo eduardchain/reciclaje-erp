@@ -7,8 +7,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Plus, Trash2, Copy } from "lucide-react";
-import { useExpenseCategoriesFlat, useMoneyAccounts } from "@/hooks/useMasterData";
+import { useExpenseCategoriesFlat, useMoneyAccounts, useWarehouses } from "@/hooks/useMasterData";
 import { useBusinessUnits } from "@/hooks/useCrudData";
+import { usePermissions } from "@/hooks/usePermissions";
+import { expenseWarehouseOptions, GENERAL_WAREHOUSE_LABEL } from "@/components/shared/ExpenseWarehouseSelect";
 import { useCreateBatchExpenses } from "@/hooks/useMoneyMovements";
 import { toLocalDateInput, formatCurrency } from "@/utils/formatters";
 import { AxiosError } from "axios";
@@ -19,6 +21,7 @@ interface ExpenseRow {
   date: string;
   expense_category_id: string;
   business_unit_id: string;
+  warehouse_id: string;
   account_id: string;
   description: string;
   reference_number: string;
@@ -37,6 +40,7 @@ function makeEmptyRow(defaults: {
   account_id: string;
   expense_category_id: string;
   business_unit_id: string;
+  warehouse_id: string;
 }): ExpenseRow {
   return {
     _key: nextKey(),
@@ -44,6 +48,7 @@ function makeEmptyRow(defaults: {
     date: defaults.date,
     expense_category_id: defaults.expense_category_id,
     business_unit_id: defaults.business_unit_id,
+    warehouse_id: defaults.warehouse_id,
     account_id: defaults.account_id,
     description: "",
     reference_number: "",
@@ -58,10 +63,11 @@ export default function BatchExpensesPage() {
   const [defaultCategoryId, setDefaultCategoryId] = useState("");
   const [defaultDate, setDefaultDate] = useState(today);
   const [defaultBusinessUnitId, setDefaultBusinessUnitId] = useState("");
+  const [defaultWarehouseId, setDefaultWarehouseId] = useState("");
   const [rowsToAdd, setRowsToAdd] = useState("1");
 
-  const defaults = useRef({ date: today, account_id: "", expense_category_id: "", business_unit_id: "" });
-  defaults.current = { date: defaultDate, account_id: defaultAccountId, expense_category_id: defaultCategoryId, business_unit_id: defaultBusinessUnitId };
+  const defaults = useRef({ date: today, account_id: "", expense_category_id: "", business_unit_id: "", warehouse_id: "" });
+  defaults.current = { date: defaultDate, account_id: defaultAccountId, expense_category_id: defaultCategoryId, business_unit_id: defaultBusinessUnitId, warehouse_id: defaultWarehouseId };
 
   const [rows, setRows] = useState<ExpenseRow[]>(() =>
     Array.from({ length: 5 }, () => makeEmptyRow(defaults.current))
@@ -71,6 +77,10 @@ export default function BatchExpensesPage() {
   const { data: categoriesData, isLoading: catsLoading } = useExpenseCategoriesFlat();
   const { data: accountsData, isLoading: accsLoading } = useMoneyAccounts();
   const { data: busData, isLoading: busLoading } = useBusinessUnits();
+  // Bodega por fila (opcional): gate `warehouses.view` — sin el permiso no hay lista ni columna.
+  const { hasPermission } = usePermissions();
+  const canWarehouses = hasPermission("warehouses.view");
+  const { data: whData, isLoading: whLoading } = useWarehouses(canWarehouses);
   const batchMutation = useCreateBatchExpenses();
 
   const categories = categoriesData?.items ?? [];
@@ -89,6 +99,7 @@ export default function BatchExpensesPage() {
     id: b.id,
     label: b.name,
   }));
+  const whOptions = expenseWarehouseOptions(whData?.items);
 
   // Update a single row field
   const updateRow = useCallback((key: number, field: keyof ExpenseRow, value: unknown) => {
@@ -183,6 +194,8 @@ export default function BatchExpensesPage() {
       description: r.description.trim(),
       ...(r.reference_number.trim() ? { reference_number: r.reference_number.trim() } : {}),
       ...(r.business_unit_id ? { business_unit_id: r.business_unit_id } : {}),
+      // Sin bodega elegida la clave no viaja = General (sin bodega).
+      ...(canWarehouses && r.warehouse_id ? { warehouse_id: r.warehouse_id } : {}),
     }));
 
     batchMutation.mutate(items, {
@@ -359,6 +372,34 @@ export default function BatchExpensesPage() {
             </div>
           </div>
 
+          {/* Bodega (opcional) */}
+          {canWarehouses && (
+            <div className="min-w-0">
+              <label className="text-xs text-slate-500 mb-1 block">Bodega (opcional)</label>
+              <div className="flex gap-1">
+                <div className="flex-1 min-w-0">
+                  <EntitySelect
+                    value={defaultWarehouseId}
+                    onChange={setDefaultWarehouseId}
+                    options={whOptions}
+                    placeholder={GENERAL_WAREHOUSE_LABEL}
+                    loading={whLoading}
+                  />
+                </div>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="shrink-0 h-9 w-9"
+                  title="Aplicar a todas"
+                  onClick={() => applyToAll("warehouse_id", defaultWarehouseId)}
+                  disabled={!defaultWarehouseId}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </div>
+          )}
+
           {/* Account */}
           <div className="min-w-0">
             <label className="text-xs text-slate-500 mb-1 block">Cuenta</label>
@@ -424,6 +465,7 @@ export default function BatchExpensesPage() {
               <th className="px-2 py-2 text-left w-32">Fecha</th>
               <th className="px-2 py-2 text-left min-w-[180px]">Categoria</th>
               <th className="px-2 py-2 text-left min-w-[120px]">UN</th>
+              {canWarehouses && <th className="px-2 py-2 text-left min-w-[140px]">Bodega</th>}
               <th className="px-2 py-2 text-left min-w-[140px]">Cuenta</th>
               <th className="px-2 py-2 text-left" style={{ minWidth: 280 }}>Descripcion</th>
               <th className="px-2 py-2 text-left w-32">Monto</th>
@@ -468,6 +510,20 @@ export default function BatchExpensesPage() {
                     loading={busLoading}
                   />
                 </td>
+                {canWarehouses && (
+                  <td className="px-2 py-1.5">
+                    <div className={row.error?.warehouse_id ? "ring-1 ring-red-500 rounded-md" : ""}>
+                      <EntitySelect
+                        value={row.warehouse_id}
+                        onChange={(v) => updateRow(row._key, "warehouse_id", v)}
+                        options={whOptions}
+                        placeholder={GENERAL_WAREHOUSE_LABEL}
+                        loading={whLoading}
+                      />
+                    </div>
+                    {errorMsg(row, "warehouse_id")}
+                  </td>
+                )}
                 <td className="px-2 py-1.5">
                   <div className={row.error?.account_id ? "ring-1 ring-red-500 rounded-md" : ""}>
                     <EntitySelect
@@ -514,7 +570,7 @@ export default function BatchExpensesPage() {
           </tbody>
           <tfoot>
             <tr className="border-t bg-slate-50">
-              <td colSpan={6} className="px-2 py-2 text-right font-semibold text-slate-700">
+              <td colSpan={canWarehouses ? 7 : 6} className="px-2 py-2 text-right font-semibold text-slate-700">
                 Total:
               </td>
               <td className="px-2 py-2 font-semibold text-slate-700">

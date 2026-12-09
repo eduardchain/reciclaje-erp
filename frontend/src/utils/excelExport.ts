@@ -17,7 +17,8 @@ import type {
   ExpenseGroupNode,
   ExpenseDetailResponse,
 } from "@/types/reports";
-import type { StockItem } from "@/types/inventory";
+import { stockExportMatrix } from "@/utils/stockView";
+import type { StockRowView } from "@/utils/stockView";
 import type { PurchaseResponse } from "@/types/purchase";
 import type { SaleResponse } from "@/types/sale";
 import type { DoubleEntryResponse } from "@/types/double-entry";
@@ -360,7 +361,7 @@ export function exportExpensesFlatExcel(
   data: ExpenseDetailResponse,
   periodFrom: string,
   periodTo: string,
-  context?: { buLabel?: string; catLabel?: string },
+  context?: { buLabel?: string; catLabel?: string; whLabel?: string },
 ) {
   const ALLOC_LABEL: Record<string, string> = {
     direct: "Directo",
@@ -373,11 +374,12 @@ export function exportExpensesFlatExcel(
   rows.push([`Periodo: ${periodFrom} - ${periodTo}`]);
   if (context?.buLabel) rows.push([`UN: ${context.buLabel}`]);
   if (context?.catLabel) rows.push([`Categoria: ${context.catLabel}`]);
+  if (context?.whLabel) rows.push([`Bodega: ${context.whLabel}`]);
   rows.push([]);
   rows.push(["Total movimientos", data.total_count]);
   rows.push(["Total asignado", data.total_allocated]);
   rows.push([]);
-  rows.push(["Fecha", "#", "Tipo", "Tercero", "UN", "Categoria", "Descripcion", "Monto Original", "Asignado", "Asignacion"]);
+  rows.push(["Fecha", "#", "Tipo", "Tercero", "UN", "Bodega", "Categoria", "Descripcion", "Monto Original", "Asignado", "Asignacion"]);
 
   for (const item of data.items) {
     rows.push([
@@ -386,6 +388,7 @@ export function exportExpensesFlatExcel(
       item.movement_type,
       item.third_party_name ?? "—",
       item.business_unit_name ?? "Sin Asignar",
+      item.warehouse_name ?? "Sin bodega",
       item.expense_category_name ?? "Sin Categoria",
       item.description ?? "",
       item.amount,
@@ -401,6 +404,7 @@ export function exportExpensesFlatExcel(
     { wch: 22 }, // Tipo
     { wch: 28 }, // Tercero
     { wch: 18 }, // UN
+    { wch: 20 }, // Bodega
     { wch: 24 }, // Categoria
     { wch: 40 }, // Descripcion
     { wch: 16 }, // Monto Original
@@ -409,7 +413,7 @@ export function exportExpensesFlatExcel(
   ];
 
   // Columnas Monto Original + Asignado
-  applyCurrencyFormat(ws, [7, 8]);
+  applyCurrencyFormat(ws, [8, 9]);
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Gastos detalle");
@@ -794,73 +798,28 @@ export function exportMarginAnalysisExcel(data: MarginAnalysisResponse) {
 
 
 export function exportStockExcel(
-  items: StockItem[],
+  stockRows: StockRowView[],
   canViewValues: boolean,
-  // SAC: kg de plomo que representa el stock (formula vigente) — paridad con
-  // la columna en pantalla. Solo materiales con formula; undefined = sin columna
-  kgLeadByMaterial?: Map<string, number>,
+  // SAC: columna Kg Plomo (formula vigente) — paridad con la pantalla.
+  showKgLead: boolean,
 ) {
-  const hasKgLead = kgLeadByMaterial !== undefined;
+  // Decision #152: las filas llegan YA filtradas y ordenadas como las ve el
+  // usuario, y las columnas salen de la misma lista que la tabla.
+  const { headers, body, totals, currencyCols } = stockExportMatrix(stockRows, canViewValues, showKgLead);
   const rows: (string | number)[][] = [];
   rows.push(["Inventario - Stock Consolidado"]);
   rows.push([`Generado: ${new Date().toLocaleDateString("es-CO")}`]);
+  rows.push(["Valor Total = En bodega + Ventas en tránsito. Compras en tránsito: estimado al costo promedio, no suma (aún sin liquidar)."]);
   rows.push([]);
-
-  const headers: string[] = ["Codigo", "Material", "Categoria", "Unidad", "Stock Liq.", "Stock Trans.", "Total"];
-  if (hasKgLead) headers.push("Kg Plomo");
-  if (canViewValues) headers.push("Costo Prom.", "Valor Total");
   rows.push(headers);
-
-  for (const item of items) {
-    const row: (string | number)[] = [
-      item.material_code,
-      item.material_name,
-      item.category_name ?? "",
-      item.default_unit,
-      item.current_stock_liquidated,
-      item.current_stock_transit,
-      item.current_stock_total,
-    ];
-    if (hasKgLead) {
-      const kg = kgLeadByMaterial!.get(item.material_id);
-      row.push(kg != null ? kg : "");
-    }
-    if (canViewValues) {
-      row.push(item.current_average_cost, item.total_value);
-    }
-    rows.push(row);
-  }
-
+  for (const r of body) rows.push(r);
   rows.push([]);
-  const totalsRow: (string | number)[] = [
-    "", "", "", "TOTAL",
-    items.reduce((s, i) => s + i.current_stock_liquidated, 0),
-    items.reduce((s, i) => s + i.current_stock_transit, 0),
-    items.reduce((s, i) => s + i.current_stock_total, 0),
-  ];
-  if (hasKgLead) {
-    let kgTotal = 0;
-    kgLeadByMaterial!.forEach((v) => { kgTotal += v; });
-    totalsRow.push(kgTotal);
-  }
-  if (canViewValues) {
-    totalsRow.push("", items.reduce((s, i) => s + i.total_value, 0));
-  }
-  rows.push(totalsRow);
+  rows.push(totals);
 
   const ws = XLSX.utils.aoa_to_sheet(rows);
-  ws["!cols"] = [
-    { wch: 12 }, { wch: 30 }, { wch: 20 }, { wch: 8 },
-    { wch: 14 }, { wch: 14 }, { wch: 14 },
-    ...(hasKgLead ? [{ wch: 12 }] : []),
-    { wch: 14 }, { wch: 16 },
-  ];
+  ws["!cols"] = headers.map((h) => ({ wch: h === "Material" ? 30 : h === "Categoría" ? 20 : h.length > 14 ? 18 : 14 }));
 
-  // Currency cols (only when canViewValues) — shift si hay columna Kg Plomo
-  if (canViewValues) {
-    const base = hasKgLead ? 8 : 7;
-    applyCurrencyFormat(ws, [base, base + 1]);
-  }
+  if (currencyCols.length > 0) applyCurrencyFormat(ws, currencyCols);
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Stock");

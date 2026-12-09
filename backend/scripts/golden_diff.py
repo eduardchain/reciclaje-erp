@@ -37,7 +37,17 @@ ALLOWED_ADDED = {
     "money_movements": {
         "warehouse_id": None, "tariff_id": None,
         "source_type": None, "source_id": None,
+        # Gastos por bodega: el response gana el nombre. En Costa y Meta ningun gasto
+        # tiene bodega (medido en prod 9-dic), asi que llega None; con una poblada
+        # en una org cliente saldria como CLAVE NUEVA con valor = diff real.
+        "warehouse_name": None,
     },
+    # Gastos por bodega: los nodos del reporte agrupado y los items del detalle
+    # ganan `warehouse_id` (y el detalle, `warehouse_name`). En las capturas de las
+    # orgs cliente (default bu_then_category) llegan None: solo los nodos de las
+    # agrupaciones por bodega, que el golden NO pide, llevan valor.
+    "expenses": {"warehouse_id": None},
+    "expenses_detail": {"warehouse_id": None, "warehouse_name": None},
     # CC-014: la deuda en plomo con Willard valorada a precio de mercado. En
     # las organizaciones cliente llega SIEMPRE None, porque el helper corta por
     # `kg_ledger_enabled` antes de consultar nada. Cualquier otro valor tiene
@@ -67,7 +77,8 @@ ALLOWED_ADDED = {
 def classify(capture_name: str) -> dict:
     if capture_name.startswith("pnl_"):
         return ALLOWED_ADDED["pnl"]
-    if capture_name in ("warehouses", "money_accounts", "money_movements"):
+    if capture_name in ("warehouses", "money_accounts", "money_movements",
+                        "expenses", "expenses_detail"):
         return ALLOWED_ADDED[capture_name]
     # CC-014: SOLO el Balance General, vivo y a fecha de corte. El Detallado
     # queda FUERA a proposito — su item viaja dentro de una seccion que ya

@@ -205,6 +205,10 @@ export interface StockItem {
   current_stock_total: number;
   current_average_cost: number;
   total_value: number;
+  // Decision #152: sumas de las lineas pendientes (registradas, sin doble
+  // partida). `purchases - sales == current_stock_transit` por material.
+  stock_sales_in_transit: number;
+  stock_purchases_in_transit: number;
   is_active: boolean;
   warehouse_ids: string[];
 }

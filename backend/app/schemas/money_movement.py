@@ -70,6 +70,7 @@ class ExpenseCreate(BaseModel):
     # Asignacion a Unidad de Negocio
     business_unit_id: Optional[UUID] = Field(None, description="Directo: 100% a esta UN")
     applicable_business_unit_ids: Optional[list[UUID]] = Field(None, description="Compartido: prorrateo entre estas UNs")
+    warehouse_id: Optional[UUID] = Field(None, description="Bodega del gasto (opcional; sin bodega = General)")
 
     @model_validator(mode="after")
     def validate_business_unit_allocation(self):
@@ -159,6 +160,7 @@ class ProvisionExpenseCreate(BaseModel):
     notes: Optional[str] = None
     business_unit_id: Optional[UUID] = Field(None, description="Directo: 100% a esta UN")
     applicable_business_unit_ids: Optional[list[UUID]] = Field(None, description="Compartido: prorrateo entre estas UNs")
+    warehouse_id: Optional[UUID] = Field(None, description="Bodega del gasto (opcional; sin bodega = General)")
 
     @model_validator(mode="after")
     def validate_business_unit_allocation(self):
@@ -216,6 +218,7 @@ class ExpenseAccrualCreate(BaseModel):
     notes: Optional[str] = None
     business_unit_id: Optional[UUID] = Field(None, description="Directo: 100% a esta UN")
     applicable_business_unit_ids: Optional[list[UUID]] = Field(None, description="Compartido: prorrateo entre estas UNs")
+    warehouse_id: Optional[UUID] = Field(None, description="Bodega del gasto (opcional; sin bodega = General)")
 
     @model_validator(mode="after")
     def validate_business_unit_allocation(self):
@@ -244,6 +247,7 @@ class ExpenseCreditNoteCreate(BaseModel):
     notes: Optional[str] = Field(None, description="Anotacion libre (p. ej. corresponde a otro mes)")
     business_unit_id: Optional[UUID] = Field(None, description="Directo: 100% a esta UN")
     applicable_business_unit_ids: Optional[list[UUID]] = Field(None, description="Compartido: prorrateo entre estas UNs")
+    warehouse_id: Optional[UUID] = Field(None, description="Bodega del gasto (opcional; sin bodega = General)")
 
     @model_validator(mode="after")
     def validate_business_unit_allocation(self):
@@ -367,6 +371,7 @@ class BatchExpenseItem(BaseModel):
     notes: Optional[str] = None
     business_unit_id: Optional[UUID] = None
     applicable_business_unit_ids: Optional[list[UUID]] = None
+    warehouse_id: Optional[UUID] = Field(None, description="Bodega del gasto (opcional; sin bodega = General)")
 
     @model_validator(mode="after")
     def validate_bu_allocation(self):
@@ -391,6 +396,10 @@ class UpdateClassificationRequest(BaseModel):
     expense_category_id: UUID = Field(..., description="Categoria de gasto (obligatoria)")
     business_unit_id: Optional[UUID] = Field(None, description="Directo: 100% a esta UN")
     applicable_business_unit_ids: Optional[list[UUID]] = Field(None, description="Compartido: prorrateo entre estas UNs")
+    # Gastos por bodega: TRES estados por `model_fields_set` — ausente = no tocar,
+    # null = quitar la bodega, UUID = poner. Un usuario sin `warehouses.view` no ve el
+    # selector y su PATCH no debe borrar la bodega que otro puso.
+    warehouse_id: Optional[UUID] = Field(None, description="Bodega: ausente = no tocar, null = quitar")
 
     @model_validator(mode="after")
     def validate_business_unit_allocation(self):
@@ -439,6 +448,10 @@ class MoneyMovementResponse(BaseModel):
     business_unit_name: Optional[str] = None
     applicable_business_unit_ids: Optional[list[UUID]] = None
     applicable_business_unit_names: Optional[list[str]] = None
+
+    # Bodega (gastos por bodega; SAC tambien la llena en movimientos automaticos)
+    warehouse_id: Optional[UUID] = None
+    warehouse_name: Optional[str] = None
 
     # Ajuste de terceros
     adjustment_class: Optional[str] = None

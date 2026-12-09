@@ -5,11 +5,16 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { EntitySelect } from "@/components/shared/EntitySelect";
 import { BusinessUnitAllocationSelector } from "@/components/shared/BusinessUnitAllocationSelector";
+import { ExpenseWarehouseSelect } from "@/components/shared/ExpenseWarehouseSelect";
+import { usePermissions } from "@/hooks/usePermissions";
 import { useExpenseCategoriesFlat } from "@/hooks/useMasterData";
 import { formatCurrency, formatDate } from "@/utils/formatters";
 import type { MoneyMovementResponse, UpdateClassificationRequest } from "@/types/money-movement";
 
 type AllocationType = "direct" | "shared" | "general";
+
+/** Tipos que aceptan bodega (depreciacion y gastos diferidos son editables en categoria/UN, no en bodega). */
+const WAREHOUSE_TYPES = ["expense", "expense_accrual", "provision_expense", "expense_credit_note"];
 
 interface Props {
   open: boolean;
@@ -33,6 +38,11 @@ export function EditClassificationModal({ open, onOpenChange, movement, onSave, 
   const [businessUnitId, setBusinessUnitId] = useState(movement.business_unit_id ?? "");
   const [applicableIds, setApplicableIds] = useState<string[]>(movement.applicable_business_unit_ids ?? []);
   const [allocationType, setAllocationType] = useState<AllocationType>(deriveAllocationType(movement));
+  const [warehouseId, setWarehouseId] = useState(movement.warehouse_id ?? "");
+  const { hasPermission } = usePermissions();
+  // Sin `warehouses.view` el selector no se pinta (no hay lista) y el payload NO lleva la
+  // clave: el servidor entiende «ausente = no tocar» y conserva la bodega que ya tenia.
+  const warehouseEditable = WAREHOUSE_TYPES.includes(movement.movement_type) && hasPermission("warehouses.view");
 
   // Reinicializar al abrir con otro movimiento
   useEffect(() => {
@@ -41,6 +51,7 @@ export function EditClassificationModal({ open, onOpenChange, movement, onSave, 
       setBusinessUnitId(movement.business_unit_id ?? "");
       setApplicableIds(movement.applicable_business_unit_ids ?? []);
       setAllocationType(deriveAllocationType(movement));
+      setWarehouseId(movement.warehouse_id ?? "");
     }
   }, [open, movement]);
 
@@ -50,6 +61,12 @@ export function EditClassificationModal({ open, onOpenChange, movement, onSave, 
       business_unit_id: allocationType === "direct" ? businessUnitId || null : null,
       applicable_business_unit_ids: allocationType === "shared" && applicableIds.length > 0 ? applicableIds : null,
     };
+    // Bodega: la clave viaja SOLO si se pudo editar y cambio (ausente = no tocar). Asi
+    // editar la categoria de un gasto cuya bodega se desactivo despues no la reenvia.
+    // "" = General (sin bodega) = `null` explicito = quitarla.
+    if (warehouseEditable && (warehouseId || null) !== (movement.warehouse_id ?? null)) {
+      payload.warehouse_id = warehouseId || null;
+    }
     onSave(payload);
   };
 
@@ -93,6 +110,14 @@ export function EditClassificationModal({ open, onOpenChange, movement, onSave, 
             allocationType={allocationType}
             setAllocationType={setAllocationType}
           />
+
+          {warehouseEditable && (
+            <ExpenseWarehouseSelect
+              value={warehouseId}
+              onChange={setWarehouseId}
+              current={movement.warehouse_id ? { id: movement.warehouse_id, label: movement.warehouse_name ?? "Bodega" } : null}
+            />
+          )}
         </div>
 
         <DialogFooter className="gap-2 pt-2">
