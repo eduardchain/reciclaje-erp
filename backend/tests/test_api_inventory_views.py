@@ -11,7 +11,7 @@ Tests all 5 read-only endpoints:
 import pytest
 from datetime import datetime, timedelta, timezone
 
-from app.utils.dates import business_today_noon
+from app.utils.dates import business_today, business_today_noon
 from decimal import Decimal
 from uuid import uuid4
 
@@ -632,6 +632,380 @@ class TestMovements:
         assert final[("purchase", 140.0)]["avg_cost_after"] == 1700.0
         assert final[("purchase", 100.0)]["avg_cost_after"] == 1000.0
         assert final[("sale", -40.0)]["avg_cost_after"] == 1000.0
+
+
+class TestStockTransitSplit:
+    """Decision #152 (pedido de Costa, 9-dic): `current_stock_transit` netea
+    compras registradas (+) y ventas registradas (-). Los dos campos nuevos de
+    `GET /inventory/stock` son las sumas de las LINEAS pendientes, para
+    separarlas. Todo se lee por HTTP; el stock sale de operaciones reales.
+
+    Invariante de datos: stock_purchases_in_transit - stock_sales_in_transit
+    == current_stock_transit, por material."""
+
+    @pytest.fixture
+    def env(self, db_session, test_organization, test_warehouse):
+        from tests.conftest import create_third_party_with_category
+
+        mat = Material(
+            id=uuid4(), code="TS-001", name="Tránsito Test", default_unit="kg",
+            current_stock=Decimal("0"), current_stock_liquidated=Decimal("0"),
+            current_stock_transit=Decimal("0"), current_average_cost=Decimal("0"),
+            organization_id=test_organization.id, is_active=True,
+        )
+        db_session.add(mat)
+        supplier = create_third_party_with_category(
+            db_session, test_organization.id, "Prov Tránsito", "material_supplier")
+        customer = create_third_party_with_category(
+            db_session, test_organization.id, "Cliente Tránsito", "customer")
+        db_session.commit()
+        return {"mat": mat, "supplier": supplier, "customer": customer,
+                "wh": test_warehouse, "org": test_organization}
+
+    # -- helpers ---------------------------------------------------------
+    def _purchase(self, client, headers, env, qty, price=10, liquidate=False, mat=None):
+        mat = mat or env["mat"]
+        r = client.post("/api/v1/purchases", json={
+            "supplier_id": str(env["supplier"].id),
+            "date": business_today_noon().isoformat(),
+            "lines": [{"material_id": str(mat.id), "quantity": qty,
+                       "unit_price": price, "warehouse_id": str(env["wh"].id)}],
+            "auto_liquidate": False,
+        }, headers=headers)
+        assert r.status_code == 201, r.text
+        pid = r.json()["id"]
+        if liquidate:
+            lq = client.patch(f"/api/v1/purchases/{pid}/liquidate", json={}, headers=headers)
+            assert lq.status_code == 200, lq.text
+        return pid
+
+    def _sale(self, client, headers, env, qty, price=20, mat=None, extra_lines=()):
+        mat = mat or env["mat"]
+        lines = [{"material_id": str(mat.id), "quantity": qty, "unit_price": price}]
+        lines += list(extra_lines)
+        r = client.post("/api/v1/sales", json={
+            "customer_id": str(env["customer"].id),
+            "warehouse_id": str(env["wh"].id),
+            "date": business_today_noon().isoformat(),
+            "lines": lines, "commissions": [], "auto_liquidate": False,
+        }, headers=headers)
+        assert r.status_code == 201, r.text
+        return r.json()["id"]
+
+    def _item(self, client, headers, code="TS-001"):
+        r = client.get("/api/v1/inventory/stock", headers=headers)
+        assert r.status_code == 200, r.text
+        return {i["material_code"]: i for i in r.json()["items"]}[code], r.json()
+
+    def _invariante(self, it):
+        assert (it["stock_purchases_in_transit"] - it["stock_sales_in_transit"]
+                == pytest.approx(it["current_stock_transit"])), it
+
+    def _stocked(self, client, headers, env, qty=100, price=10):
+        """Material con `qty` liquidadas a `price` (avg = price)."""
+        self._purchase(client, headers, env, qty, price, liquidate=True)
+
+    # -- T1 / T2 ---------------------------------------------------------
+    def test_t1_compra_registrada_solo_cuenta_en_compras(self, client, org_headers, env):
+        self._purchase(client, org_headers, env, 50)
+        it, _ = self._item(client, org_headers)
+        assert it["stock_purchases_in_transit"] == 50.0
+        assert it["stock_sales_in_transit"] == 0.0
+        assert it["current_stock_transit"] == 50.0
+        self._invariante(it)
+
+    def test_t2_venta_registrada_solo_cuenta_en_ventas_y_liquidado_la_incluye(
+        self, client, org_headers, env,
+    ):
+        self._stocked(client, org_headers, env)
+        self._sale(client, org_headers, env, 30)
+        it, _ = self._item(client, org_headers)
+        assert it["stock_sales_in_transit"] == 30.0
+        assert it["stock_purchases_in_transit"] == 0.0
+        # El liquidado todavia incluye lo vendido sin liquidar: por eso
+        # «En bodega» = liquidado - ventas en transito.
+        assert it["current_stock_liquidated"] == 100.0
+        assert it["current_stock_transit"] == -30.0
+        self._invariante(it)
+
+    # -- T3 / T7 ---------------------------------------------------------
+    def test_t3_t7_mezcla_en_el_mismo_material_y_el_valor_no_cambia(
+        self, client, org_headers, env,
+    ):
+        self._stocked(client, org_headers, env)  # 100 @ 10
+        antes, data0 = self._item(client, org_headers)
+        self._sale(client, org_headers, env, 30)
+        self._purchase(client, org_headers, env, 50)
+        it, data = self._item(client, org_headers)
+        assert it["stock_sales_in_transit"] == 30.0
+        assert it["stock_purchases_in_transit"] == 50.0
+        assert it["current_stock_transit"] == 20.0
+        self._invariante(it)
+        # T7: el valor (liquidado x promedio) no se mueve por lo pendiente
+        assert it["total_value"] == antes["total_value"] == 1000.0
+        assert data["total_valuation"] == data0["total_valuation"] == 1000.0
+
+    # -- T4 --------------------------------------------------------------
+    def test_t4_liquidar_la_venta_mueve_la_cantidad(self, client, org_headers, env):
+        self._stocked(client, org_headers, env)
+        sid = self._sale(client, org_headers, env, 30)
+        lq = client.patch(f"/api/v1/sales/{sid}/liquidate", json={}, headers=org_headers)
+        assert lq.status_code == 200, lq.text
+        it, _ = self._item(client, org_headers)
+        assert it["stock_sales_in_transit"] == 0.0
+        assert it["current_stock_liquidated"] == 70.0
+        assert it["current_stock_transit"] == 0.0
+        self._invariante(it)
+
+    # -- T5 --------------------------------------------------------------
+    def test_t5_canceladas_y_liquidadas_no_cuentan_como_pendientes(
+        self, client, org_headers, env,
+    ):
+        self._stocked(client, org_headers, env)          # compra liquidada: no es pendiente
+        sid = self._sale(client, org_headers, env, 30)
+        pid = self._purchase(client, org_headers, env, 40)
+        liq_sale = self._sale(client, org_headers, env, 10)
+        assert client.patch(f"/api/v1/sales/{liq_sale}/liquidate", json={},
+                            headers=org_headers).status_code == 200
+        it, _ = self._item(client, org_headers)
+        assert (it["stock_sales_in_transit"], it["stock_purchases_in_transit"]) == (30.0, 40.0)
+        assert client.patch(f"/api/v1/sales/{sid}/cancel", headers=org_headers).status_code == 200
+        assert client.patch(f"/api/v1/purchases/{pid}/cancel", headers=org_headers).status_code == 200
+        it, _ = self._item(client, org_headers)
+        assert (it["stock_sales_in_transit"], it["stock_purchases_in_transit"]) == (0.0, 0.0)
+        self._invariante(it)
+
+    # -- T6 --------------------------------------------------------------
+    def test_t6_doble_partida_no_cuenta(self, client, org_headers, env):
+        """Una doble partida registrada crea una Purchase y una Sale
+        `registered` con lineas del mismo material y NO toca inventario: no son
+        transito. Se excluyen por `double_entry_id IS NULL`, no por casualidad."""
+        r = client.post("/api/v1/double-entries", json={
+            "lines": [{"material_id": str(env["mat"].id), "quantity": 70.0,
+                       "purchase_unit_price": 8.0, "sale_unit_price": 10.0}],
+            "supplier_id": str(env["supplier"].id),
+            "customer_id": str(env["customer"].id),
+            "date": business_today().isoformat(),
+            "commissions": [],
+        }, headers=org_headers)
+        assert r.status_code == 201, r.text
+        it, _ = self._item(client, org_headers)
+        assert it["stock_sales_in_transit"] == 0.0
+        assert it["stock_purchases_in_transit"] == 0.0
+        assert it["current_stock_transit"] == 0.0
+        # y una venta normal pendiente SI cuenta, al lado de la DP
+        self._stocked(client, org_headers, env)
+        self._sale(client, org_headers, env, 5)
+        it, _ = self._item(client, org_headers)
+        assert it["stock_sales_in_transit"] == 5.0
+        self._invariante(it)
+
+    # -- T8 --------------------------------------------------------------
+    def test_t8_otra_organizacion_no_cuenta(
+        self, client, org_headers, org_headers2, env, db_session, test_organization2,
+    ):
+        from sqlalchemy import text
+        self._stocked(client, org_headers, env)
+        sid = self._sale(client, org_headers, env, 30)
+        pid = self._purchase(client, org_headers, env, 40)
+        # Dato corrupto a proposito: la venta y la compra pasan a la otra
+        # organizacion y sus lineas siguen apuntando al material de la primera.
+        # El filtro por la CABECERA (en cada una de las DOS consultas) es lo que
+        # las deja fuera; sin el, `material_id IN (...)` las contaria.
+        db_session.execute(text("UPDATE sales SET organization_id = :o WHERE id = :i"),
+                           {"o": str(test_organization2.id), "i": sid})
+        db_session.execute(text("UPDATE purchases SET organization_id = :o WHERE id = :i"),
+                           {"o": str(test_organization2.id), "i": pid})
+        db_session.commit()
+        it, _ = self._item(client, org_headers)
+        assert it["stock_sales_in_transit"] == 0.0
+        assert it["stock_purchases_in_transit"] == 0.0
+        # y la otra organizacion no ve materiales ajenos
+        r2 = client.get("/api/v1/inventory/stock", headers=org_headers2)
+        assert r2.status_code == 200
+        assert "TS-001" not in {i["material_code"] for i in r2.json()["items"]}
+
+    # -- T9 --------------------------------------------------------------
+    def test_t9_varias_lineas_no_duplican_filas_ni_sumas(self, client, org_headers, env, db_session):
+        mat2 = Material(
+            id=uuid4(), code="TS-002", name="Segundo", default_unit="kg",
+            current_stock=Decimal("100"), current_stock_liquidated=Decimal("100"),
+            current_stock_transit=Decimal("0"), current_average_cost=Decimal("5"),
+            organization_id=env["org"].id, is_active=True,
+        )
+        db_session.add(mat2)
+        db_session.commit()
+        self._stocked(client, org_headers, env)
+        two_lines = [{"material_id": str(env["mat"].id), "quantity": 7, "unit_price": 20}]
+        self._sale(client, org_headers, env, 10, extra_lines=two_lines)   # 2 lineas del mismo material
+        self._sale(client, org_headers, env, 3)                           # y otra venta
+        self._sale(client, org_headers, env, 4, mat=mat2)
+        r = client.get("/api/v1/inventory/stock", headers=org_headers)
+        items = r.json()["items"]
+        assert len(items) == 2
+        by = {i["material_code"]: i for i in items}
+        assert by["TS-001"]["stock_sales_in_transit"] == 20.0     # 10 + 7 + 3
+        assert by["TS-002"]["stock_sales_in_transit"] == 4.0
+        for it in items:
+            self._invariante(it)
+
+    # -- T9b -------------------------------------------------------------
+    def test_t9b_varias_lineas_de_compras_no_duplican_filas_ni_sumas(
+        self, client, org_headers, env, db_session,
+    ):
+        """Espejo de T9 para el join de COMPRAS: una compra con DOS lineas del
+        mismo material y otra compra del mismo material."""
+        mat2 = Material(
+            id=uuid4(), code="TS-002", name="Segundo", default_unit="kg",
+            current_stock=Decimal("0"), current_stock_liquidated=Decimal("0"),
+            current_stock_transit=Decimal("0"), current_average_cost=Decimal("5"),
+            organization_id=env["org"].id, is_active=True,
+        )
+        db_session.add(mat2)
+        db_session.commit()
+        r = client.post("/api/v1/purchases", json={
+            "supplier_id": str(env["supplier"].id),
+            "date": business_today_noon().isoformat(),
+            "lines": [
+                {"material_id": str(env["mat"].id), "quantity": 7, "unit_price": 10,
+                 "warehouse_id": str(env["wh"].id)},
+                {"material_id": str(env["mat"].id), "quantity": 9, "unit_price": 10,
+                 "warehouse_id": str(env["wh"].id)},
+            ],
+            "auto_liquidate": False,
+        }, headers=org_headers)
+        assert r.status_code == 201, r.text
+        self._purchase(client, org_headers, env, 4)                    # otra compra, mismo material
+        self._purchase(client, org_headers, env, 6, mat=mat2)
+        r = client.get("/api/v1/inventory/stock", headers=org_headers)
+        items = r.json()["items"]
+        assert len(items) == 2
+        by = {i["material_code"]: i for i in items}
+        assert by["TS-001"]["stock_purchases_in_transit"] == 20.0     # 7 + 9 + 4
+        assert by["TS-002"]["stock_purchases_in_transit"] == 6.0
+        for it in items:
+            self._invariante(it)
+
+    # -- T10 -------------------------------------------------------------
+    def test_t10_permiso_con_control_positivo(self, client, db_session, env):
+        from sqlalchemy import select
+        from app.core.security import create_access_token, get_password_hash
+        from app.models.permission import Permission
+        from app.models.role import Role, RolePermission
+        from app.models.user import OrganizationMember, User
+
+        org = env["org"]
+
+        def member(tag, codes):
+            role = Role(organization_id=org.id, name=f"r-{tag}", display_name=tag,
+                        is_system_role=False)
+            db_session.add(role)
+            db_session.flush()
+            perms = db_session.execute(
+                select(Permission).where(Permission.code.in_(codes))).scalars().all()
+            assert len(perms) == len(set(codes)), codes
+            for p in perms:
+                db_session.add(RolePermission(role_id=role.id, permission_id=p.id))
+            user = User(email=f"{tag}@example.com", hashed_password=get_password_hash("pass1234"),
+                        full_name=tag, is_active=True, is_superuser=False)
+            db_session.add(user)
+            db_session.flush()
+            db_session.add(OrganizationMember(user_id=user.id, organization_id=org.id,
+                                              role_id=role.id))
+            db_session.commit()
+            return {"Authorization": f"Bearer {create_access_token(data={'sub': str(user.id)})}",
+                    "X-Organization-ID": str(org.id)}
+
+        sin = member("sin-inv", ["materials.view"])
+        con = member("con-inv", ["inventory.view"])
+        # control positivo: el usuario SIN inventory.view es miembro valido y
+        # llega a otra ruta; solo le falta este permiso
+        assert client.get("/api/v1/materials", headers=sin).status_code == 200
+        assert client.get("/api/v1/inventory/stock", headers=sin).status_code == 403
+        assert client.get("/api/v1/inventory/stock", headers=con).status_code == 200
+
+    # -- T11 -------------------------------------------------------------
+    def test_t11_editar_registradas_sigue_el_cambio(self, client, org_headers, env):
+        self._stocked(client, org_headers, env)
+        sid = self._sale(client, org_headers, env, 30)
+        pid = self._purchase(client, org_headers, env, 50)
+        e1 = client.patch(f"/api/v1/sales/{sid}", json={"lines": [
+            {"material_id": str(env["mat"].id), "quantity": 45.0, "unit_price": 20}]},
+            headers=org_headers)
+        assert e1.status_code == 200, e1.text
+        e2 = client.patch(f"/api/v1/purchases/{pid}", json={"lines": [
+            {"material_id": str(env["mat"].id), "quantity": 80.0, "unit_price": 10,
+             "warehouse_id": str(env["wh"].id)}]}, headers=org_headers)
+        assert e2.status_code == 200, e2.text
+        it, _ = self._item(client, org_headers)
+        assert it["stock_sales_in_transit"] == 45.0
+        assert it["stock_purchases_in_transit"] == 80.0
+        assert it["current_stock_transit"] == 35.0
+        self._invariante(it)
+
+    # -- T12 -------------------------------------------------------------
+    def test_t12_desliquidar_una_compra_vuelve_a_contar(
+        self, client, org_headers, env, db_session,
+    ):
+        from app.services.purchase import purchase as purchase_service
+        pid = self._purchase(client, org_headers, env, 60, price=10, liquidate=True)
+        it, _ = self._item(client, org_headers)
+        assert it["stock_purchases_in_transit"] == 0.0
+        from uuid import UUID
+        purchase_service.unliquidate(db_session, UUID(pid), env["org"].id)
+        it, _ = self._item(client, org_headers)
+        assert it["stock_purchases_in_transit"] == 60.0
+        self._invariante(it)
+
+    # -- T13 -------------------------------------------------------------
+    def test_t13_received_quantity_no_cambia_la_suma(
+        self, client, org_headers, env, db_session,
+    ):
+        """La suma usa `quantity` (lo que salio de bodega), igual que el
+        contador; la cantidad recibida es diferencia de bascula, solo financiera."""
+        from sqlalchemy import text
+        self._stocked(client, org_headers, env)
+        sid = self._sale(client, org_headers, env, 30)
+        db_session.execute(text("UPDATE sale_lines SET received_quantity = 25 WHERE sale_id = :i"),
+                           {"i": sid})
+        db_session.commit()
+        it, _ = self._item(client, org_headers)
+        assert it["stock_sales_in_transit"] == 30.0
+        self._invariante(it)
+
+    # -- T14 -------------------------------------------------------------
+    def test_t14_suma_de_valores_igual_a_la_linea_de_inventario_del_balance(
+        self, client, org_headers, env,
+    ):
+        self._stocked(client, org_headers, env)
+        self._sale(client, org_headers, env, 30)
+        self._purchase(client, org_headers, env, 50)
+        _, data = self._item(client, org_headers)
+        bs = client.get("/api/v1/reports/balance-sheet", headers=org_headers)
+        assert bs.status_code == 200, bs.text
+        assert sum(i["total_value"] for i in data["items"]) == pytest.approx(
+            bs.json()["assets"]["inventory"], abs=0.01)
+        assert data["total_valuation"] == pytest.approx(bs.json()["assets"]["inventory"], abs=0.01)
+
+    # -- T15 -------------------------------------------------------------
+    def test_t15_liquidado_negativo_por_oversell_con_venta_registrada(
+        self, client, org_headers, env, db_session,
+    ):
+        """Dato real: Meta, valor total -327 M por stock negativo."""
+        mat = env["mat"]
+        mat.current_stock = Decimal("-20")
+        mat.current_stock_liquidated = Decimal("-20")
+        mat.current_average_cost = Decimal("10")
+        db_session.commit()
+        self._sale(client, org_headers, env, 10)   # se permite: el inventario negativo es valido
+        it, data = self._item(client, org_headers)
+        assert it["stock_sales_in_transit"] == 10.0
+        assert it["current_stock_liquidated"] == -20.0
+        assert it["total_value"] == -200.0
+        self._invariante(it)
+        bs = client.get("/api/v1/reports/balance-sheet", headers=org_headers)
+        assert bs.status_code == 200, bs.text
+        assert data["total_valuation"] == pytest.approx(bs.json()["assets"]["inventory"], abs=0.01)
 
 
 class TestValuation:
