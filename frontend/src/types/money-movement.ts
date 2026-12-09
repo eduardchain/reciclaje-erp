@@ -74,6 +74,9 @@ export interface MoneyMovementResponse extends BaseEntity {
   business_unit_name: string | null;
   applicable_business_unit_ids: string[] | null;
   applicable_business_unit_names: string[] | null;
+  /** Bodega del gasto (opcional). SAC tambien la llena en movimientos automaticos. */
+  warehouse_id?: string | null;
+  warehouse_name?: string | null;
   reference_number: string | null;
   notes: string | null;
   evidence_url: string | null;
@@ -339,6 +342,8 @@ export interface UpdateClassificationRequest {
   expense_category_id: string;
   business_unit_id?: string | null;
   applicable_business_unit_ids?: string[] | null;
+  /** ausente = no tocar la bodega; null = quitarla; id = ponerla */
+  warehouse_id?: string | null;
 }
 
 export interface MoneyMovementWithBalance extends MoneyMovementResponse {

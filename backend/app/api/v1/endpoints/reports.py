@@ -372,7 +372,11 @@ def get_profitability_by_bu(
 def get_expenses_report(
     date_from: date = Query(..., description="Fecha inicio del periodo"),
     date_to: date = Query(..., description="Fecha fin del periodo"),
-    group_by: Literal["bu", "category", "bu_then_category", "category_then_bu", "none"] = Query(
+    group_by: Literal[
+        "bu", "category", "bu_then_category", "category_then_bu",
+        "warehouse", "warehouse_then_category", "category_then_warehouse",
+        "none",
+    ] = Query(
         "bu_then_category",
         description="Modo de agrupacion del arbol de gastos. 'none' devuelve solo el resumen sin grupos.",
     ),
@@ -380,6 +384,11 @@ def get_expenses_report(
     expense_category_id: Optional[list[UUID]] = Query(
         None,
         description="Filtrar por categoria(s) (padre expande a hijas)",
+    ),
+    warehouse_id: Optional[list[UUID]] = Query(None, description="Filtrar por una o mas bodegas"),
+    warehouse_unassigned: bool = Query(
+        False,
+        description="Incluir el bucket 'Sin bodega' (se UNE con warehouse_id)",
     ),
     org_context: dict = Depends(require_any_permission(
         "reports.view", "reports.view_expenses", "reports.view_pnl",
@@ -401,6 +410,8 @@ def get_expenses_report(
         group_by=group_by,
         business_unit_ids=business_unit_id,
         category_ids=expense_category_id,
+        warehouse_ids=warehouse_id,
+        warehouse_unassigned=warehouse_unassigned,
     )
 
 
@@ -430,6 +441,12 @@ def get_expenses_detail(
         False,
         description="Filtrar al bucket 'Sin Categoría'",
     ),
+    warehouse_id: Optional[UUID] = Query(None, description="Filtrar por bodega (un valor)"),
+    warehouse_ids: Optional[list[UUID]] = Query(None, description="Filtrar por una o mas bodegas"),
+    warehouse_unassigned: bool = Query(
+        False,
+        description="Filtrar al bucket 'Sin bodega' (se UNE con las bodegas pedidas)",
+    ),
     org_context: dict = Depends(require_any_permission(
         "reports.view", "reports.view_expenses", "reports.view_pnl",
     )),
@@ -453,6 +470,9 @@ def get_expenses_detail(
         include_child_categories=include_child_categories,
         business_unit_unassigned=business_unit_unassigned,
         category_uncategorized=category_uncategorized,
+        warehouse_id=warehouse_id,
+        warehouse_ids=warehouse_ids,
+        warehouse_unassigned=warehouse_unassigned,
     )
 
 

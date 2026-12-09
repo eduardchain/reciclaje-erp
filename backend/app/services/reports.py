@@ -34,6 +34,7 @@ from app.models.business_unit import BusinessUnit
 
 from app.models.sale import SaleCommission
 from app.models.willard_delivery import WillardDelivery
+from app.models.warehouse import Warehouse
 from app.schemas.reports import (
     AccountAuditItem,
     AccountSummary,
@@ -5554,6 +5555,7 @@ class ReportService:
                 MoneyMovement.applicable_business_unit_ids,
                 MoneyMovement.expense_category_id,
                 ExpenseCategory.is_direct_expense,
+                MoneyMovement.warehouse_id,
             )
             .outerjoin(ExpenseCategory, MoneyMovement.expense_category_id == ExpenseCategory.id)
             .where(*expense_filters)
@@ -5569,11 +5571,16 @@ class ReportService:
             parent_cat_id = cat_meta["parent_id"]
             cat_name = cat_meta["name"]
 
+            # Gastos por bodega: la bodega ETIQUETA el movimiento entero y no parte el
+            # monto. Se asigna aqui, en `base`, ANTES de bifurcar directo/compartido/
+            # general: asi la heredan el prorrateo y la tajada Pasa Mano (#59) y
+            # sum(por bodega) + "Sin bodega" == total por construccion.
             base = {
                 "movement_id": row.id,
                 "cat_id": cat_id_str,
                 "parent_cat_id": parent_cat_id,
                 "cat_name": cat_name,
+                "warehouse_id": str(row.warehouse_id) if row.warehouse_id else None,
             }
 
             if bu_id_str:
@@ -5630,6 +5637,28 @@ class ReportService:
 
         return allocations, bu_names, cat_info
 
+    def _warehouse_names(self, db: Session, organization_id: UUID) -> dict[str, str]:
+        """{warehouse_id_str: nombre} de TODAS las bodegas de la org, activas o no:
+        un gasto etiquetado con una bodega que se desactivo despues sigue mostrando
+        su nombre."""
+        rows = db.execute(
+            select(Warehouse.id, Warehouse.name).where(
+                Warehouse.organization_id == organization_id
+            )
+        ).all()
+        return {str(r.id): r.name for r in rows}
+
+    @staticmethod
+    def _warehouse_filter_set(
+        warehouse_ids: Optional[list[UUID]], warehouse_unassigned: bool
+    ) -> Optional[set[str]]:
+        """Filtro de bodega del reporte de gastos. Los ids y "sin bodega" se UNEN
+        (la clave "none" es "Sin bodega"); ausentes los dos = sin filtro (None)."""
+        keys: set[str] = {str(w) for w in (warehouse_ids or [])}
+        if warehouse_unassigned:
+            keys.add("none")
+        return keys or None
+
     def get_expenses_report(
         self,
         db: Session,
@@ -5639,10 +5668,13 @@ class ReportService:
         group_by: str = "bu_then_category",
         business_unit_ids: Optional[list[UUID]] = None,
         category_ids: Optional[list[UUID]] = None,
+        warehouse_ids: Optional[list[UUID]] = None,
+        warehouse_unassigned: bool = False,
     ) -> ExpensesReportResponse:
-        """Reporte de gastos con agrupacion flexible por UN/Categoria.
+        """Reporte de gastos con agrupacion flexible por UN/Categoria/Bodega.
 
         group_by: "bu" | "category" | "bu_then_category" | "category_then_bu"
+                  | "warehouse" | "warehouse_then_category" | "category_then_warehouse"
         """
         dt_from, dt_to = self._date_range(date_from, date_to)
 
@@ -5662,11 +5694,14 @@ class ReportService:
             )
             cat_filter_set = {str(c) for c in expanded}
 
-        if bu_filter_set or cat_filter_set:
+        wh_filter_set = self._warehouse_filter_set(warehouse_ids, warehouse_unassigned)
+
+        if bu_filter_set or cat_filter_set or wh_filter_set:
             allocations = [
                 a for a in allocations
                 if (bu_filter_set is None or a["bu_id"] in bu_filter_set)
                 and (cat_filter_set is None or a["cat_id"] in cat_filter_set)
+                and (wh_filter_set is None or (a["warehouse_id"] or "none") in wh_filter_set)
             ]
 
         # Stats agregadas (sobre el set ya filtrado)
@@ -5687,7 +5722,12 @@ class ReportService:
         movement_count = len({a["movement_id"] for a in allocations})
 
         # Construir arbol segun group_by
-        groups = self._build_expense_tree(allocations, group_by, bu_names, cat_info)
+        wh_names = (
+            self._warehouse_names(db, organization_id)
+            if group_by.startswith("warehouse") or group_by.endswith("_warehouse")
+            else {}
+        )
+        groups = self._build_expense_tree(allocations, group_by, bu_names, cat_info, wh_names)
 
         return ExpensesReportResponse(
             period_from=date_from,
@@ -5707,8 +5747,10 @@ class ReportService:
         group_by: str,
         bu_names: dict[str, str],
         cat_info: dict[str, dict],
+        wh_names: Optional[dict[str, str]] = None,
     ) -> list[ExpenseGroupNode]:
         """Construir arbol jerarquico segun el modo de agrupacion."""
+        wh_names = wh_names or {}
 
         if group_by == "none":
             return []
@@ -5904,6 +5946,114 @@ class ReportService:
 
             return cat_nodes
 
+        # ---- Gastos por bodega -------------------------------------------------
+        # La bodega etiqueta el movimiento entero (no parte el monto): "Sin bodega"
+        # (clave "none") es un nodo mas, y la suma de todos los nodos == total.
+        def wh_label(wh_key: str) -> str:
+            return "Sin bodega" if wh_key == "none" else wh_names.get(wh_key, "Bodega")
+
+        def wh_uuid(wh_key: str) -> Optional[UUID]:
+            return None if wh_key == "none" else UUID(wh_key)
+
+        def by_warehouse(items_in: list[dict]) -> dict[str, list[dict]]:
+            out: dict[str, list[dict]] = {}
+            for a in items_in:
+                out.setdefault(a["warehouse_id"] or "none", []).append(a)
+            return out
+
+        def prefix_keys(nodes_in: list[ExpenseGroupNode], prefix: str) -> list[ExpenseGroupNode]:
+            """Antepone la bodega a la clave de cada nodo hijo: `cat:<id>` se repite bajo
+            cada bodega, y el estado expandir/colapsar de la pantalla se lleva por clave."""
+            for n in nodes_in:
+                n.key = f"{prefix}|{n.key}"
+                prefix_keys(n.children, prefix)
+            return nodes_in
+
+        if group_by in ("warehouse", "warehouse_then_category"):
+            nodes_wh: list[ExpenseGroupNode] = []
+            for wh_key, items in by_warehouse(allocations).items():
+                total = sum((a["allocated_amount"] for a in items), Decimal("0"))
+                has_shared = any(a["allocation_type"] != "direct" for a in items)
+                nodes_wh.append(ExpenseGroupNode(
+                    key=f"wh:{wh_key}",
+                    label=wh_label(wh_key),
+                    level=0,
+                    warehouse_id=wh_uuid(wh_key),
+                    total=float(total),
+                    has_shared_allocations=has_shared,
+                    children=(
+                        prefix_keys(cat_node_builder(items, level=1), f"wh:{wh_key}")
+                        if group_by == "warehouse_then_category" else []
+                    ),
+                ))
+            nodes_wh.sort(key=lambda n: -n.total)
+            return nodes_wh
+
+        if group_by == "category_then_warehouse":
+            cat_nodes_wh = cat_node_builder(allocations, level=0)
+
+            def add_wh_children(
+                node: ExpenseGroupNode, items_for_node: list[dict], level: int
+            ) -> list[ExpenseGroupNode]:
+                kids: list[ExpenseGroupNode] = []
+                for wh_key, items in by_warehouse(items_for_node).items():
+                    t = sum((a["allocated_amount"] for a in items), Decimal("0"))
+                    hs = any(a["allocation_type"] != "direct" for a in items)
+                    kids.append(ExpenseGroupNode(
+                        key=f"{node.key}|wh:{wh_key}",
+                        label=wh_label(wh_key),
+                        level=level + 1,
+                        warehouse_id=wh_uuid(wh_key),
+                        category_id=node.category_id,
+                        parent_category_id=node.parent_category_id,
+                        total=float(t),
+                        has_shared_allocations=hs,
+                    ))
+                kids.sort(key=lambda n: -n.total)
+                return kids
+
+            top_and_child: dict[str, dict[str, list[dict]]] = {}
+            for a in allocations:
+                meta = cat_info.get(a["cat_id"], cat_info["none"])
+                if meta["parent_id"] and meta["parent_id"] in cat_info:
+                    top_id, child_id = meta["parent_id"], a["cat_id"]
+                else:
+                    top_id, child_id = a["cat_id"], "_self_"
+                top_and_child.setdefault(top_id, {}).setdefault(child_id, []).append(a)
+
+            for top_node in cat_nodes_wh:
+                top_id = str(top_node.category_id) if top_node.category_id else "none"
+                if top_node.children:
+                    new_children: list[ExpenseGroupNode] = []
+                    for child_node in top_node.children:
+                        child_id = str(child_node.category_id) if child_node.category_id else "none"
+                        items = top_and_child.get(top_id, {}).get(child_id, [])
+                        child_node.children = add_wh_children(child_node, items, level=1)
+                        new_children.append(child_node)
+                    self_items = top_and_child.get(top_id, {}).get("_self_", [])
+                    if self_items:
+                        self_total = sum(
+                            (a["allocated_amount"] for a in self_items), Decimal("0")
+                        )
+                        self_node = ExpenseGroupNode(
+                            key=f"cat:{top_id}|self",
+                            label=f"{top_node.label} (sin subcategoría)",
+                            level=1,
+                            category_id=top_node.category_id,
+                            total=float(self_total),
+                            has_shared_allocations=any(
+                                a["allocation_type"] != "direct" for a in self_items
+                            ),
+                        )
+                        self_node.children = add_wh_children(self_node, self_items, level=1)
+                        new_children.append(self_node)
+                    new_children.sort(key=lambda n: -n.total)
+                    top_node.children = new_children
+                else:
+                    items = [a for a in allocations if a["cat_id"] == top_id]
+                    top_node.children = add_wh_children(top_node, items, level=0)
+            return cat_nodes_wh
+
         raise ValueError(f"group_by invalido: {group_by}")
 
     def get_expenses_detail(
@@ -5919,6 +6069,9 @@ class ReportService:
         include_child_categories: bool = True,
         business_unit_unassigned: bool = False,
         category_uncategorized: bool = False,
+        warehouse_id: Optional[UUID] = None,
+        warehouse_ids: Optional[list[UUID]] = None,
+        warehouse_unassigned: bool = False,
     ) -> ExpenseDetailResponse:
         """Detalle de movimientos de gasto que componen un grupo del reporte.
 
@@ -5959,12 +6112,20 @@ class ReportService:
         elif business_unit_id:
             bu_filter_set = {str(business_unit_id)}
 
+        # Bodega: un valor + varios + "sin bodega", todos se UNEN.
+        all_wh_ids = list(warehouse_ids or [])
+        if warehouse_id:
+            all_wh_ids.append(warehouse_id)
+        wh_filter_set = self._warehouse_filter_set(all_wh_ids, warehouse_unassigned)
+
         # Filtrar alocaciones
         filtered = []
         for a in allocations:
             if bu_filter_set is not None and a["bu_id"] not in bu_filter_set:
                 continue
             if cat_filter is not None and a["cat_id"] not in cat_filter:
+                continue
+            if wh_filter_set is not None and (a["warehouse_id"] or "none") not in wh_filter_set:
                 continue
             filtered.append(a)
 
@@ -5983,6 +6144,7 @@ class ReportService:
             )
         ).unique().scalars().all()
         mov_by_id = {m.id: m for m in movs}
+        wh_names = self._warehouse_names(db, organization_id)
 
         # Sumar allocated por movimiento (un mov puede tener varias alocaciones —
         # ej. shared con 2 UNs y filtro de UN matchea solo 1)
@@ -6016,6 +6178,8 @@ class ReportService:
                 expense_category_id=mov.expense_category_id,
                 expense_category_name=mov.expense_category.name if mov.expense_category else None,
                 movement_type=mov.movement_type,
+                warehouse_id=mov.warehouse_id,
+                warehouse_name=wh_names.get(str(mov.warehouse_id)) if mov.warehouse_id else None,
             ))
             total_alloc += alloc
 

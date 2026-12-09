@@ -15,7 +15,8 @@ import { ResponsiveFilterBar } from "@/components/shared/ResponsiveFilterBar";
 import ReportsLayout from "./ReportsLayout";
 import { useExpensesReport, useExpensesDetail } from "@/hooks/useReports";
 import { useBusinessUnits } from "@/hooks/useCrudData";
-import { useExpenseCategoriesFlat } from "@/hooks/useMasterData";
+import { useExpenseCategoriesFlat, useWarehouses } from "@/hooks/useMasterData";
+import { usePermissions } from "@/hooks/usePermissions";
 import { exportExpensesReportExcel, exportExpensesFlatExcel } from "@/utils/excelExport";
 import { formatCurrency, formatDate } from "@/utils/formatters";
 import type {
@@ -28,8 +29,11 @@ import type {
 const GROUP_BY_OPTIONS: { value: ExpensesGroupBy; label: string }[] = [
   { value: "bu_then_category", label: "UN → Categoria" },
   { value: "category_then_bu", label: "Categoria → UN" },
+  { value: "warehouse_then_category", label: "Bodega → Categoria" },
+  { value: "category_then_warehouse", label: "Categoria → Bodega" },
   { value: "bu", label: "Solo UN" },
   { value: "category", label: "Solo Categoria" },
+  { value: "warehouse", label: "Solo Bodega" },
   { value: "none", label: "Sin agrupar (detalle)" },
 ];
 
@@ -50,6 +54,21 @@ interface DetailContext {
   bu_label: string;
   cat_id: string | null;
   cat_label: string;
+  /** bodega del nodo (o de su ancestro): id, "none" = Sin bodega, null = sin filtro de bodega */
+  wh_id: string | null;
+  wh_label: string;
+}
+
+/** Clave del filtro de bodega para «Sin bodega» (la misma que usa el backend). */
+const NO_WAREHOUSE = "none";
+
+/** Bodega de un nodo del arbol, leida de su clave: `wh:<id|none>` o `...|wh:<id|none>`. */
+function warehouseKeyOf(node: ExpenseGroupNode, ancestors: ExpenseGroupNode[]): string | null {
+  for (const n of [node, ...[...ancestors].reverse()]) {
+    const m = /(?:^|\|)wh:([^|]+)/.exec(n.key);
+    if (m) return m[1];
+  }
+  return null;
 }
 
 function SummaryHeader({ data }: { data: ExpensesReportResponse }) {
@@ -130,12 +149,14 @@ function NodeRow({
   expanded,
   onToggle,
   onClickRow,
+  ancestors = [],
 }: {
   node: ExpenseGroupNode;
   depth: number;
   expanded: Set<string>;
   onToggle: (key: string) => void;
-  onClickRow: (node: ExpenseGroupNode) => void;
+  onClickRow: (node: ExpenseGroupNode, ancestors: ExpenseGroupNode[]) => void;
+  ancestors?: ExpenseGroupNode[];
 }) {
   const hasChildren = node.children && node.children.length > 0;
   const isOpen = expanded.has(node.key);
@@ -144,7 +165,7 @@ function NodeRow({
     <>
       <tr
         className="text-sm border-b cursor-pointer transition-colors hover:bg-emerald-50/40 group"
-        onClick={() => onClickRow(node)}
+        onClick={() => onClickRow(node, ancestors)}
       >
         <td className="py-2 px-3" style={{ paddingLeft: `${12 + depth * 20}px` }}>
           <div className="flex items-center gap-2">
@@ -180,6 +201,7 @@ function NodeRow({
             expanded={expanded}
             onToggle={onToggle}
             onClickRow={onClickRow}
+            ancestors={[...ancestors, node]}
           />
         ))}
     </>
@@ -236,6 +258,8 @@ function ExpenseDetailSheet({
   dateFrom,
   dateTo,
   returnTo,
+  whIds,
+  whUnassigned,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -243,6 +267,9 @@ function ExpenseDetailSheet({
   dateFrom: string;
   dateTo: string;
   returnTo: string;
+  /** filtro de bodega activo en el reporte: el drill-down de un nodo SIN bodega propia lo hereda */
+  whIds: string[];
+  whUnassigned: boolean;
 }) {
   const navigate = useNavigate();
 
@@ -255,9 +282,15 @@ function ExpenseDetailSheet({
       business_unit_unassigned: context.bu_id === null && context.bu_label === "Sin Asignar" ? true : undefined,
       category_id: context.cat_id ?? undefined,
       category_uncategorized: context.cat_id === null && context.cat_label === "Sin Categoría" ? true : undefined,
+      // La bodega del propio nodo manda; si el nodo no es de bodega (UN o categoria), el
+      // detalle hereda el filtro de bodega del reporte para sumar lo que dice el nodo.
+      warehouse_id: context.wh_id && context.wh_id !== NO_WAREHOUSE ? context.wh_id : undefined,
+      warehouse_ids: context.wh_id === null && whIds.length > 0 ? whIds : undefined,
+      warehouse_unassigned:
+        context.wh_id === NO_WAREHOUSE || (context.wh_id === null && whUnassigned) ? true : undefined,
       include_child_categories: true,
     };
-  }, [context, dateFrom, dateTo]);
+  }, [context, dateFrom, dateTo, whIds, whUnassigned]);
 
   const { data, isLoading } = useExpensesDetail(params ?? { date_from: "", date_to: "" }, !!params && open);
 
@@ -278,6 +311,7 @@ function ExpenseDetailSheet({
             <SheetDescription className="space-y-0.5">
               <div><span className="font-medium">UN:</span> {context.bu_label || "Todas"}</div>
               <div><span className="font-medium">Categoría:</span> {context.cat_label || "Todas"}</div>
+              {context.wh_id && <div><span className="font-medium">Bodega:</span> {context.wh_label}</div>}
             </SheetDescription>
           )}
         </SheetHeader>
@@ -298,6 +332,7 @@ function ExpenseDetailSheet({
                 onClick={() => exportExpensesFlatExcel(data, dateFrom, dateTo, {
                   buLabel: context?.bu_label || "Todas",
                   catLabel: context?.cat_label || "Todas",
+                  whLabel: context?.wh_id ? context.wh_label : undefined,
                 })}
                 disabled={data.total_count === 0}
                 className="shrink-0"
@@ -306,13 +341,14 @@ function ExpenseDetailSheet({
               </Button>
             </div>
             <div className="border rounded overflow-x-auto">
-              <table className="w-full text-sm min-w-[640px]">
+              <table className="w-full text-sm min-w-[720px]">
                 <thead className="bg-slate-50 text-xs text-slate-500 uppercase sticky top-0">
                   <tr>
                     <th className="py-2 px-2 text-left whitespace-nowrap">Fecha</th>
                     <th className="py-2 px-2 text-left whitespace-nowrap">#</th>
                     <th className="py-2 px-2 text-left whitespace-nowrap">Tipo</th>
                     <th className="py-2 px-2 text-left whitespace-nowrap">Tercero</th>
+                    <th className="py-2 px-2 text-left whitespace-nowrap">Bodega</th>
                     <th className="py-2 px-2 text-left whitespace-nowrap">Categoría</th>
                     <th className="py-2 px-2 text-left whitespace-nowrap">Descripción</th>
                     <th className="py-2 px-2 text-right whitespace-nowrap">Monto Original</th>
@@ -328,6 +364,7 @@ function ExpenseDetailSheet({
                       <td className="py-2 px-2">{item.movement_number}</td>
                       <td className="py-2 px-2 text-xs text-slate-500">{item.movement_type}</td>
                       <td className="py-2 px-2">{item.third_party_name ?? "—"}</td>
+                      <td className="py-2 px-2">{item.warehouse_name ?? "Sin bodega"}</td>
                       <td className="py-2 px-2">{item.expense_category_name ?? "Sin Categoría"}</td>
                       <td className="py-2 px-2 max-w-[240px] truncate" title={item.description ?? ""}>
                         {item.description ?? ""}
@@ -376,6 +413,13 @@ export default function ExpensesReportPage() {
     () => new Set((searchParams.get("cat") ?? "").split(",").filter(Boolean)),
     [searchParams],
   );
+  // Filtro de bodega: ids + "none" (= Sin bodega); el backend los UNE.
+  const whFilter = useMemo(
+    () => new Set((searchParams.get("wh") ?? "").split(",").filter(Boolean)),
+    [searchParams],
+  );
+  const whIds = useMemo(() => Array.from(whFilter).filter((w) => w !== NO_WAREHOUSE), [whFilter]);
+  const whUnassigned = whFilter.has(NO_WAREHOUSE);
 
   const setParam = (updates: Record<string, string | null>) => {
     setSearchParams((prev) => {
@@ -395,6 +439,11 @@ export default function ExpensesReportPage() {
 
   const { data: bus } = useBusinessUnits();
   const { data: cats } = useExpenseCategoriesFlat();
+  // El filtro de bodega necesita la lista completa: gate `warehouses.view` (el reporte
+  // en si agrupa por bodega y trae los nombres con `reports.view_expenses`, sin la lista).
+  const { hasPermission } = usePermissions();
+  const canListWarehouses = hasPermission("warehouses.view");
+  const { data: whs } = useWarehouses(canListWarehouses);
 
   const { data, isLoading } = useExpensesReport({
     date_from: dateFrom,
@@ -402,6 +451,8 @@ export default function ExpensesReportPage() {
     group_by: groupBy,
     business_unit_id: buFilter.size > 0 ? Array.from(buFilter) : undefined,
     expense_category_id: catFilter.size > 0 ? Array.from(catFilter) : undefined,
+    warehouse_id: whIds.length > 0 ? whIds : undefined,
+    warehouse_unassigned: whUnassigned ? true : undefined,
   });
 
   // Flat detail (modo "Sin agrupar"): respeta los mismos filtros del reporte
@@ -412,6 +463,8 @@ export default function ExpensesReportPage() {
       date_to: dateTo,
       business_unit_ids: buFilter.size > 0 ? Array.from(buFilter) : undefined,
       category_ids: catFilter.size > 0 ? Array.from(catFilter) : undefined,
+      warehouse_ids: whIds.length > 0 ? whIds : undefined,
+      warehouse_unassigned: whUnassigned ? true : undefined,
     },
     flatEnabled,
   );
@@ -459,7 +512,7 @@ export default function ExpensesReportPage() {
   const [detailContext, setDetailContext] = useState<DetailContext | null>(null);
   const detailOpen = !!detailContext;
 
-  const handleClickNode = (node: ExpenseGroupNode) => {
+  const handleClickNode = (node: ExpenseGroupNode, ancestors: ExpenseGroupNode[] = []) => {
     const buLabel = node.business_unit_id === null && node.label === "Sin Asignar"
       ? "Sin Asignar"
       : (node.business_unit_id ? (bus?.items.find((b) => b.id === node.business_unit_id)?.name ?? node.label) : "");
@@ -467,11 +520,22 @@ export default function ExpensesReportPage() {
       ? "Sin Categoría"
       : (node.category_id ? (cats?.items.find((c) => c.id === node.category_id)?.display_name ?? node.label) : "");
 
+    const whKey = warehouseKeyOf(node, ancestors);
+    const whLabel = whKey === null
+      ? ""
+      : whKey === NO_WAREHOUSE
+        ? "Sin bodega"
+        : (whs?.items.find((w) => w.id === whKey)?.name
+          ?? [...ancestors, node].reverse().find((n) => n.warehouse_id === whKey)?.label
+          ?? "Bodega");
+
     setDetailContext({
       bu_id: node.business_unit_id,
       bu_label: buLabel,
       cat_id: node.category_id,
       cat_label: catLabel,
+      wh_id: whKey,
+      wh_label: whLabel,
     });
   };
 
@@ -483,6 +547,23 @@ export default function ExpensesReportPage() {
     () => (cats?.items ?? []).map((c) => ({ id: c.id, label: c.display_name })),
     [cats],
   );
+
+  const whOptions = useMemo(
+    () => [
+      { id: NO_WAREHOUSE, label: "Sin bodega" },
+      // Sin las de transito (ningun gasto las lleva); las inactivas SI, marcadas: sirven para auditar.
+      ...(whs?.items ?? [])
+        .filter((w) => !w.is_transit)
+        .map((w) => ({ id: w.id, label: w.is_active ? w.name : `${w.name} (inactiva)` })),
+    ],
+    [whs],
+  );
+  const toggleWh = (id: string) => {
+    const next = new Set(whFilter);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSelectionParam("wh", next);
+  };
 
   const toggleBu = (id: string) => {
     const next = new Set(buFilter);
@@ -541,6 +622,20 @@ export default function ExpensesReportPage() {
                     onClear={() => setSelectionParam("cat", new Set())}
                   />
                 </div>
+
+                {canListWarehouses && (
+                  <div className="flex flex-col gap-1">
+                    <Label className="text-xs text-slate-500">Bodegas</Label>
+                    <MultiSelectDropdown
+                      label="Bodega"
+                      placeholder="Todas las bodegas"
+                      options={whOptions}
+                      selected={whFilter}
+                      onToggle={toggleWh}
+                      onClear={() => setSelectionParam("wh", new Set())}
+                    />
+                  </div>
+                )}
               </div>
 
               <ResponsiveFilterBar>
@@ -569,7 +664,11 @@ export default function ExpensesReportPage() {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => exportExpensesFlatExcel(flatData, dateFrom, dateTo)}
+                    onClick={() => exportExpensesFlatExcel(flatData, dateFrom, dateTo, {
+                      whLabel: whFilter.size > 0
+                        ? whOptions.filter((o) => whFilter.has(o.id)).map((o) => o.label).join(", ") || "Filtradas"
+                        : undefined,
+                    })}
                     className="w-full sm:w-auto"
                   >
                     <FileSpreadsheet className="w-4 h-4 mr-1" /> Excel
@@ -633,7 +732,7 @@ export default function ExpensesReportPage() {
                 <span>Total: <span className="font-semibold tabular-nums text-slate-700">{formatCurrency(flatData.total_allocated)}</span></span>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-sm min-w-[720px]">
+                <table className="w-full text-sm min-w-[800px]">
                   <thead className="bg-slate-50 text-xs text-slate-500 uppercase tracking-wider">
                     <tr className="border-b">
                       <th className="py-2 px-2 text-left whitespace-nowrap">Fecha</th>
@@ -641,6 +740,7 @@ export default function ExpensesReportPage() {
                       <th className="py-2 px-2 text-left whitespace-nowrap">Tipo</th>
                       <th className="py-2 px-2 text-left whitespace-nowrap">Tercero</th>
                       <th className="py-2 px-2 text-left whitespace-nowrap">UN</th>
+                      <th className="py-2 px-2 text-left whitespace-nowrap">Bodega</th>
                       <th className="py-2 px-2 text-left whitespace-nowrap">Categoría</th>
                       <th className="py-2 px-2 text-left whitespace-nowrap">Descripción</th>
                       <th className="py-2 px-2 text-right whitespace-nowrap">Monto</th>
@@ -660,6 +760,7 @@ export default function ExpensesReportPage() {
                         <td className="py-2 px-2 text-xs text-slate-500">{item.movement_type}</td>
                         <td className="py-2 px-2">{item.third_party_name ?? "—"}</td>
                         <td className="py-2 px-2">{item.business_unit_name ?? "Sin Asignar"}</td>
+                        <td className="py-2 px-2">{item.warehouse_name ?? "Sin bodega"}</td>
                         <td className="py-2 px-2">{item.expense_category_name ?? "Sin Categoría"}</td>
                         <td className="py-2 px-2 max-w-[260px] truncate" title={item.description ?? ""}>
                           {item.description ?? ""}
@@ -689,6 +790,8 @@ export default function ExpensesReportPage() {
           dateFrom={dateFrom}
           dateTo={dateTo}
           returnTo={location.pathname + location.search}
+          whIds={whIds}
+          whUnassigned={whUnassigned}
         />
     </ReportsLayout>
   );

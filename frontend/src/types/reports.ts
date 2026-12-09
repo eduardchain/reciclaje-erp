@@ -602,7 +602,10 @@ export interface RealCostByMaterialResponse {
 
 // --- Reporte de Gastos (agrupacion flexible UN/Categoria) ---
 
-export type ExpensesGroupBy = "bu" | "category" | "bu_then_category" | "category_then_bu" | "none";
+export type ExpensesGroupBy =
+  | "bu" | "category" | "bu_then_category" | "category_then_bu"
+  | "warehouse" | "warehouse_then_category" | "category_then_warehouse"
+  | "none";
 
 export type ExpenseAllocationType = "direct" | "shared" | "general";
 
@@ -613,6 +616,8 @@ export interface ExpenseGroupNode {
   business_unit_id: string | null;
   category_id: string | null;
   parent_category_id: string | null;
+  /** Solo los nodos de bodega la llevan con valor; «Sin bodega» = null. */
+  warehouse_id?: string | null;
   total: number;
   has_shared_allocations: boolean;
   children: ExpenseGroupNode[];
@@ -645,6 +650,8 @@ export interface ExpenseDetailItem {
   expense_category_id: string | null;
   expense_category_name: string | null;
   movement_type: string;
+  warehouse_id?: string | null;
+  warehouse_name?: string | null;
 }
 
 export interface ExpenseDetailResponse {

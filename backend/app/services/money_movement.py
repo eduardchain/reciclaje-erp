@@ -57,6 +57,17 @@ EDITABLE_EXPENSE_TYPES = {
 }
 
 
+# Gastos por bodega: los unicos tipos que aceptan `warehouse_id` por la API.
+# (depreciation_expense y deferred_expense son editables en categoria/UN pero NO en bodega.)
+WAREHOUSE_EXPENSE_TYPES = {
+    "expense", "expense_accrual", "provision_expense", "expense_credit_note",
+}
+
+# Centinela del PATCH de clasificacion: `None` ya significa "quitar la bodega",
+# asi que "ausente" necesita su propio valor.
+_UNSET: Any = object()
+
+
 class CRUDMoneyMovement:
     """
     Operaciones para movimientos de dinero en tesoreria.
@@ -200,6 +211,7 @@ class CRUDMoneyMovement:
         """
         account = self._validate_account(db, data.account_id, organization_id, require_funds=data.amount)
         self._validate_expense_category(db, data.expense_category_id, organization_id)
+        self._validate_expense_warehouse(db, data.warehouse_id, organization_id)
 
         if data.third_party_id:
             self._validate_third_party(db, data.third_party_id, organization_id)
@@ -220,6 +232,7 @@ class CRUDMoneyMovement:
             user_id=user_id,
             business_unit_id=data.business_unit_id,
             applicable_business_unit_ids=[str(uid) for uid in data.applicable_business_unit_ids] if data.applicable_business_unit_ids else None,
+            warehouse_id=data.warehouse_id,
         )
 
         # Aplicar efecto
@@ -244,6 +257,7 @@ class CRUDMoneyMovement:
         # Cache de validaciones para evitar queries repetidas
         validated_accounts: dict[UUID, "MoneyAccount"] = {}
         validated_categories: set[UUID] = set()
+        validated_warehouses: set[UUID] = set()
 
         for idx, item in enumerate(data.items):
             # Validar cuenta
@@ -261,6 +275,14 @@ class CRUDMoneyMovement:
                     validated_categories.add(item.expense_category_id)
             except HTTPException as e:
                 errors.append({"row": idx, "field": "expense_category_id", "message": str(e.detail)})
+
+            # Validar bodega opcional (cache por bodega)
+            if item.warehouse_id and item.warehouse_id not in validated_warehouses:
+                try:
+                    self._validate_expense_warehouse(db, item.warehouse_id, organization_id)
+                    validated_warehouses.add(item.warehouse_id)
+                except HTTPException as e:
+                    errors.append({"row": idx, "field": "warehouse_id", "message": str(e.detail)})
 
             # Validar tercero opcional
             if item.third_party_id:
@@ -293,6 +315,7 @@ class CRUDMoneyMovement:
                 user_id=user_id,
                 business_unit_id=item.business_unit_id,
                 applicable_business_unit_ids=[str(uid) for uid in item.applicable_business_unit_ids] if item.applicable_business_unit_ids else None,
+                warehouse_id=item.warehouse_id,
             )
             # Aplicar efecto
             account = validated_accounts[item.account_id]
@@ -584,6 +607,7 @@ class CRUDMoneyMovement:
         """
         provision = self._validate_third_party(db, data.provision_id, organization_id, require_behavior=["provision"])
         self._validate_expense_category(db, data.expense_category_id, organization_id)
+        self._validate_expense_warehouse(db, data.warehouse_id, organization_id)
 
         # Validar fondos de provision
         if provision.current_balance > 0:
@@ -613,6 +637,7 @@ class CRUDMoneyMovement:
             user_id=user_id,
             business_unit_id=data.business_unit_id,
             applicable_business_unit_ids=[str(uid) for uid in data.applicable_business_unit_ids] if data.applicable_business_unit_ids else None,
+            warehouse_id=data.warehouse_id,
         )
 
         provision.current_balance += data.amount
@@ -836,6 +861,7 @@ class CRUDMoneyMovement:
         third_party = self._validate_third_party(db, data.third_party_id, organization_id)
         self._validate_accrual_counterpart(db, third_party, organization_id, "expense_accrual")
         self._validate_expense_category(db, data.expense_category_id, organization_id)
+        self._validate_expense_warehouse(db, data.warehouse_id, organization_id)
 
         movement = self._create_movement(
             db=db,
@@ -852,6 +878,7 @@ class CRUDMoneyMovement:
             user_id=user_id,
             business_unit_id=data.business_unit_id,
             applicable_business_unit_ids=[str(uid) for uid in data.applicable_business_unit_ids] if data.applicable_business_unit_ids else None,
+            warehouse_id=data.warehouse_id,
         )
 
         # Efecto: tercero nos debe mas (balance negativo = le debemos)
@@ -911,6 +938,7 @@ class CRUDMoneyMovement:
         third_party = self._validate_third_party(db, data.third_party_id, organization_id)
         self._validate_accrual_counterpart(db, third_party, organization_id, "expense_credit_note")
         self._validate_expense_category(db, data.expense_category_id, organization_id)
+        self._validate_expense_warehouse(db, data.warehouse_id, organization_id)
 
         # ANTES de insertar: "notas credito anteriores" son las que ya existen.
         causado, notas = self._credit_note_available(
@@ -942,6 +970,7 @@ class CRUDMoneyMovement:
             user_id=user_id,
             business_unit_id=data.business_unit_id,
             applicable_business_unit_ids=[str(uid) for uid in data.applicable_business_unit_ids] if data.applicable_business_unit_ids else None,
+            warehouse_id=data.warehouse_id,
         )
 
         # Efecto: le debemos menos (balance sube)
@@ -1464,12 +1493,16 @@ class CRUDMoneyMovement:
         expense_category_id: UUID,
         business_unit_id: Optional[UUID] = None,
         applicable_business_unit_ids: Optional[list[str]] = None,
+        warehouse_id: Any = _UNSET,
     ) -> MoneyMovement:
         """
-        Editar clasificacion (categoria de gasto y unidad de negocio) en movimientos tipo gasto.
+        Editar clasificacion (categoria de gasto, unidad de negocio y bodega) en movimientos tipo gasto.
 
-        Solo movimientos confirmed de 5 tipos de gasto.
+        Solo movimientos confirmed de 6 tipos de gasto.
         No modifica montos, cuentas ni terceros — solo campos de clasificacion.
+
+        `warehouse_id` tiene TRES estados: `_UNSET` (ausente) = no tocar, `None` =
+        quitar la bodega, UUID = poner. Solo aplica a WAREHOUSE_EXPENSE_TYPES.
         """
         movement = self._get_or_404(db, movement_id, organization_id)
 
@@ -1488,6 +1521,19 @@ class CRUDMoneyMovement:
         # Validar que la categoria existe y pertenece a la org
         self._validate_expense_category(db, expense_category_id, organization_id)
 
+        # Bodega: solo los 4 tipos de gasto que la aceptan (depreciacion y diferidos no).
+        if warehouse_id is not _UNSET:
+            if movement.movement_type not in WAREHOUSE_EXPENSE_TYPES:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="La bodega solo aplica a gastos (gasto, gasto causado, gasto de provision y nota credito)",
+                )
+            # Reenviar la MISMA bodega no se re-valida: si se desactivo (o paso a
+            # transito) despues de etiquetar el gasto, editar su categoria o su UN no
+            # puede dar 400. Cambiar a OTRA bodega si se valida entera.
+            if warehouse_id != movement.warehouse_id:
+                self._validate_expense_warehouse(db, warehouse_id, organization_id)
+
         # Guard: la UN de sistema (Pasa Mano) no acepta asignacion compartida.
         # Sin esto, reclasificar burlaria el guard de creacion (gap QA).
         # La asignacion DIRECTA (business_unit_id) a la UN sistema SI se permite.
@@ -1501,6 +1547,8 @@ class CRUDMoneyMovement:
         movement.expense_category_id = expense_category_id
         movement.business_unit_id = business_unit_id
         movement.applicable_business_unit_ids = applicable_business_unit_ids
+        if warehouse_id is not _UNSET:
+            movement.warehouse_id = warehouse_id
 
         db.commit()
         db.refresh(movement)
@@ -1920,6 +1968,37 @@ class CRUDMoneyMovement:
         db.flush()
 
         return movement
+
+    def _validate_expense_warehouse(
+        self,
+        db: Session,
+        warehouse_id: Optional[UUID],
+        organization_id: UUID,
+    ) -> None:
+        """Gastos por bodega: la bodega (opcional) existe, es de la org, esta activa
+        y no es de transito.
+
+        `None` = General (sin bodega): no valida nada. El guard de transito es el
+        compartido con ajustes, compras y ventas (cortocircuita sin el flag de SAC).
+        Import local: `services.transfer` importa servicios de tesoreria.
+        """
+        if warehouse_id is None:
+            return
+        from app.models.warehouse import Warehouse
+        from app.services.transfer import validate_not_transit_warehouse
+
+        warehouse = db.get(Warehouse, warehouse_id)
+        if not warehouse or warehouse.organization_id != organization_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Bodega no encontrada",
+            )
+        if not warehouse.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="La bodega esta inactiva",
+            )
+        validate_not_transit_warehouse(db, organization_id, warehouse)
 
     def _validate_account(
         self,

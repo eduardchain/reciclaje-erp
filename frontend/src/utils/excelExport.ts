@@ -361,7 +361,7 @@ export function exportExpensesFlatExcel(
   data: ExpenseDetailResponse,
   periodFrom: string,
   periodTo: string,
-  context?: { buLabel?: string; catLabel?: string },
+  context?: { buLabel?: string; catLabel?: string; whLabel?: string },
 ) {
   const ALLOC_LABEL: Record<string, string> = {
     direct: "Directo",
@@ -374,11 +374,12 @@ export function exportExpensesFlatExcel(
   rows.push([`Periodo: ${periodFrom} - ${periodTo}`]);
   if (context?.buLabel) rows.push([`UN: ${context.buLabel}`]);
   if (context?.catLabel) rows.push([`Categoria: ${context.catLabel}`]);
+  if (context?.whLabel) rows.push([`Bodega: ${context.whLabel}`]);
   rows.push([]);
   rows.push(["Total movimientos", data.total_count]);
   rows.push(["Total asignado", data.total_allocated]);
   rows.push([]);
-  rows.push(["Fecha", "#", "Tipo", "Tercero", "UN", "Categoria", "Descripcion", "Monto Original", "Asignado", "Asignacion"]);
+  rows.push(["Fecha", "#", "Tipo", "Tercero", "UN", "Bodega", "Categoria", "Descripcion", "Monto Original", "Asignado", "Asignacion"]);
 
   for (const item of data.items) {
     rows.push([
@@ -387,6 +388,7 @@ export function exportExpensesFlatExcel(
       item.movement_type,
       item.third_party_name ?? "—",
       item.business_unit_name ?? "Sin Asignar",
+      item.warehouse_name ?? "Sin bodega",
       item.expense_category_name ?? "Sin Categoria",
       item.description ?? "",
       item.amount,
@@ -402,6 +404,7 @@ export function exportExpensesFlatExcel(
     { wch: 22 }, // Tipo
     { wch: 28 }, // Tercero
     { wch: 18 }, // UN
+    { wch: 20 }, // Bodega
     { wch: 24 }, // Categoria
     { wch: 40 }, // Descripcion
     { wch: 16 }, // Monto Original
@@ -410,7 +413,7 @@ export function exportExpensesFlatExcel(
   ];
 
   // Columnas Monto Original + Asignado
-  applyCurrencyFormat(ws, [7, 8]);
+  applyCurrencyFormat(ws, [8, 9]);
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Gastos detalle");

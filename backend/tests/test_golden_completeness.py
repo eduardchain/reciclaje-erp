@@ -184,6 +184,31 @@ class TestClaveAditivaCC014:
             assert perdonadas == {"tax_advances": seccion_vacia}, captura
 
 
+class TestClaveAditivaGastosPorBodega:
+    """Espejo de las de CC-014/CC-013: el permiso que introduce un ciclo necesita su
+    propio test. En Costa y Meta ningun gasto tiene bodega, asi que las claves
+    nuevas llegan None; un valor distinto es un diff REAL (control positivo)."""
+
+    def test_classify_declara_las_capturas_del_reporte_de_gastos(self):
+        mod = _load()
+        assert mod.classify("expenses") == {"warehouse_id": None}
+        assert mod.classify("expenses_detail") == {"warehouse_id": None, "warehouse_name": None}
+        assert mod.classify("money_movements")["warehouse_name"] is None
+
+    def test_none_se_perdona_y_un_valor_es_diff_real(self):
+        mod = _load()
+        real, expected = [], []
+        mod.diff({"items": [{"movement_id": "m1"}]},
+                 {"items": [{"movement_id": "m1", "warehouse_id": None, "warehouse_name": None}]},
+                 "", mod.classify("expenses_detail"), real, expected)
+        assert real == [] and sorted(expected) == ["items[0].warehouse_id", "items[0].warehouse_name"]
+        real, expected = [], []
+        mod.diff({"items": [{"movement_id": "m1"}]},
+                 {"items": [{"movement_id": "m1", "warehouse_id": "w1", "warehouse_name": "Bodega X"}]},
+                 "", mod.classify("expenses_detail"), real, expected)
+        assert len(real) == 2 and all("CLAVE NUEVA" in r for r in real), real
+
+
 class TestClaveAditivaCC013:
     """Espejo de la de CC-014: el permiso que introduce un ciclo necesita su
     propio test, o es un permiso que nadie vigila.
