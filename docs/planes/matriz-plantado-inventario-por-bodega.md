@@ -1,0 +1,74 @@
+# Matriz de plantado — Inventario por bodega (plan `plan-inventario-por-bodega.md` v1.2, decisión #156)
+
+Se commitea ANTES de plantar nada. Las predicciones salen de leer el código y los casos, no de correrlos. Regla de la tabla: **«=» cae exactamente este conjunto; «≥» caen por lo menos estos** (un defecto en una vía compartida puede tumbar más; lo que no se acepta es que un caso predicho NO caiga: ese es el hueco peligroso).
+
+Decisiones de Daniel registradas (todas la opción recomendada): **O1** separador de miles en toda la pantalla de Inventario; **O2** línea gris «Valores al costo promedio de la organización (no existe costo por bodega).» solo con filtro; **O3** con filtro se listan los materiales con físico ≠ 0 o tránsito en esa bodega; **O4** varias bodegas = su suma; **O5** «Kg Plomo» y «Plomo en Stock» siguen el filtro (los kg de esa bodega).
+
+Método: se planta UN defecto por vez en una COPIA del árbol (`/tmp/plant_wt_invbod`, verificada por sha256 contra el worktree antes y después; el worktree no se toca), se miden las capas (backend `TestStockPorBodega` T1–T11, casos node `Q*`/`K*`, e2e a 1440/390 de `e2e_inv_bodega.mjs`) y se compara con esta tabla. Control «base» (copia sin defecto) debe dar 0/0/0 y se corre antes y después. Cada defecto se planta con respaldo por RUTA (no por nombre de archivo) y cierre por hash del árbol.
+
+Los nombres: backend `~/…/backend/tests/test_api_inventory_views.py::TestStockPorBodega::test_tN_*`; node y e2e en `~/sac-evidencia/2026-12-09/coder-1-inventario-bodega/` (`node/casos.ts`, `e2e_inv_bodega.mjs`). Los e2e se nombran por su texto.
+
+## Cuadrante regla × qué la mide
+
+| Regla | T1 | T2 | T3 | T3b | T4 | T5 | T6 | T7 | T8 | T9 | T10 | T11 | node | e2e |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Sin parámetro = contadores del material (como antes) | ✔ | | ✔ | | | | | | | | | | | «sin filtro: tarjeta == total_valuation» |
+| Físico_b = Σ movimientos en b | | ✔ | ✔ | | ✔ | | ✔ | | | | | ✔ | | X En bodega 85 / 40 / 125 |
+| Compras en tránsito_b por `purchase_lines.warehouse_id` | | ✔ | ✔ | | ✔ | | | ✔ | | ✔ | | | | X Compras 7 en F |
+| Ventas en tránsito_b por `sales.warehouse_id` | | ✔ | ✔ | | ✔ | | | ✔ | | | | | | X Ventas 15 en P |
+| Estado `registered` (canceladas fuera) | | | | | | | | ✔ | | | | | | |
+| Pasa mano fuera / línea sin bodega | | | | | | | | | | ✔ | | | | |
+| liquidado_b = físico_b − (compras_b − ventas_b) | | ✔ | ✔ | | ✔ | | | | | | | | | tarjeta En bodega == Σ(liq − ventas) |
+| Valor = liquidado_b × costo promedio de la ORG | | ✔ | ✔ | | | | | | ✔ | | | | | tarjeta Valor == endpoint (exacto) |
+| Σ de todas las bodegas = global | | | ✔ | ✔ | | | | | | | | | | «Σ 4 bodegas == global» (tolerancia declarada) |
+| Varias bodegas = suma | | | | | ✔ | | | | | | | | | P+F |
+| Listado: físico ≠ 0 **o** tránsito ≠ 0 (O3) | | | | | | | ✔ | | | | | | | «Y no aparece en P» |
+| Bodega de otra org / inexistente → 404 | | | | | | ✔ | | | | | | | | |
+| Bodega inactiva y de tránsito se aceptan | | | | | | | | | | | ✔ | | | |
+| Formato `formatQty2` (miles, 2 decimales, signo) | | | | | | | | | | | | | Q1–Q14 | celdas «85,00» |
+| Clave de caché normalizada | | | | | | | | | | | | | K1–K7 | cambio de filtro sin números viejos |
+| Nota solo con filtro, texto exacto (O2) | | | | | | | | | | | | | | nota ausente/presente/texto (1440 y 390) |
+| Kg Plomo / Plomo en Stock siguen el filtro (O5) | | | | | | | | | | | | | | SAC: KPI == Σ columna por bodega; Σ bodegas == global |
+| Un ajuste invalida el caché filtrado | | | | | | | | | | | | | | «ajuste +5 en Ferry … número NUEVO» |
+
+## Backend (se planta en `backend/app/api/v1/endpoints/inventory_views.py`)
+
+| # | Defecto | Predicción |
+|---|---|---|
+| B1 | ventas en tránsito: `Sale.status != "registered"` (filtro de estado invertido) | ≥ T2, T7 |
+| B2 | compras filtradas por `Purchase.warehouse_id` (cabecera, NULL en Costa) en vez de `PurchaseLine.warehouse_id` | ≥ T2, T3, T4 |
+| B3 | compras en tránsito sin filtrar por bodega (se ve toda la org en cada bodega) | ≥ T2, T3, T4 |
+| B4 | ventas en tránsito sin filtrar por bodega | ≥ T2, T3, T4 |
+| B5 | se quita `Purchase.double_entry_id.is_(None)` de la consulta de compras (entra el pasa mano) | ≥ T9 |
+| B6 | el físico no filtra por `InventoryMovement.organization_id` | = T11 (puede caer T1/T3 solo si el fixture mezcla orgs: no) |
+| B7 | `liquidated_b = physical + (purchases_b − sales_b)` (sumar en vez de restar el tránsito) | ≥ T2, T3, T4 |
+| B8 | con varias bodegas solo se usa la primera (`selected_wh[:1]` en las tres consultas) | ≥ T4 |
+| B9 | regla de listado con «o» en vez de «y»: `if physical == 0 or sales_b == 0 or purchases_b == 0: continue` | ≥ T6 (T2 si algún material del fixture tiene un cero) |
+| B10 | la validación de bodega no filtra por organización (`Warehouse.organization_id` fuera) | = T5 |
+| B11 | `value_dec = physical * m.current_average_cost` (valor del físico, no del liquidado) | ≥ T2, T3, T8 |
+| B12 | `stock_total` de la rama sin filtro cambia a `stock_liq` | ≥ T1, T3 |
+| B13 | una bodega desconocida no da 404 (`if found != requested: pass`) | = T5 |
+| B14 | **T3b**: fixture a propósito con UNA sola bodega dueña de todo | T3 pasa y el aserto de «≥ 2 bodegas con material» de T3b falla (control del fixture) |
+
+## Frontend (copia del árbol; capas node y e2e)
+
+| # | Defecto | Predicción |
+|---|---|---|
+| F1 | el filtro de bodega vuelve al cliente: `useStock()` sin parámetro y `warehouse_ids.some(...)` en `filteredItems` | = e2e (filtro P: X En bodega = 85,00; Σ; Valor Inventario == endpoint filtrado); el node no lo ve |
+| F2 | `formatQty2` sin agrupación de miles (`useGrouping: false`) | ≥ Q1, Q2, Q10, Q14 y las celdas del e2e |
+| F3 | `formatQty2` con 0 decimales | ≥ Q1, Q2, Q12, Q13, Q14 |
+| F4 | `formatQty2` sin `normZero` | ≥ Q4 (Q5 si además no hay redondeo previo) |
+| F5 | `formatQty2` sin `toFixed(2)` previo (−0,004 → «-0,00») | = Q5 |
+| F6 | `normalizeStockParams` sin ordenar los ids | = K3 |
+| F7 | `normalizeStockParams` sin quitar repetidos | = K4 |
+| F8 | la nota se muestra siempre (se quita la condición `warehouseFilters.size > 0`) | = e2e «sin filtro: no hay nota» |
+| F9 | la nota con otro texto | = e2e «nota con el texto exacto» (1440) y «nota visible con el texto exacto» (390) |
+| F10 | `useStock` usa la misma clave sin el filtro (`["inventory","stock"]`) | = e2e (filtro F muestra los números de P y las tarjetas viejas) |
+| F11 | la clave de `useStock` fuera de la raíz `["inventory", …]` (p. ej. `["stock-view", …]`) | = e2e «ajuste +5 en Ferry … número NUEVO» (no invalida) |
+| F12 | el `toggle` de bodega agrega ids pero no los manda (`warehouse_id: []`) | = e2e (los mismos del F1), sin caídas node |
+| F13 | la tarjeta «En bodega» suma `current_stock_liquidated` en vez de `liquidado − ventas` | = e2e «tarjeta En bodega == Σ(liquidado − ventas)» |
+| F14 | los kg del KPI «Plomo en Stock» salen del consolidado SIN filtro (`useStock()` aparte) | = e2e SAC «filtrado difiere del global» y «KPI == Σ columna» |
+
+## Lo que se espera de las filas «no deben caer»
+
+Ninguna fila anterior queda sin una capa que la tumbe; si alguna no cae, se agrega una adenda con su prueba (antes de volver a plantar, como en los ciclos anteriores).
