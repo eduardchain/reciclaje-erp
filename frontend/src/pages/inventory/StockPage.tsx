@@ -3,7 +3,6 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { Package, DollarSign, Layers, Weight, ChevronRight, ArrowRightLeft, Loader2, ChevronsUpDown, FileSpreadsheet, Scale } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -13,13 +12,17 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PageHeader } from "@/components/shared/PageHeader";
+import { SortableHead, SortSelect } from "@/components/shared/SortControls";
 import { KpiCard } from "@/components/shared/KpiCard";
 import { useStock, useStockDetail, useCreateTransfer } from "@/hooks/useInventory";
 import { useWarehouses } from "@/hooks/useMasterData";
 import { formatCurrency, toLocalDateInput } from "@/utils/formatters";
 import { exportStockExcel } from "@/utils/excelExport";
 import { cn } from "@/utils";
-import type { StockItem } from "@/types/inventory";
+import { useTableSort } from "@/hooks/useTableSort";
+import { normZero, sortRows } from "@/utils/tableSort";
+import { STOCK_COLUMNS, deriveStockRow, stockTotals, visibleColumnCount, visibleStockColumns } from "@/utils/stockView";
+import type { StockRowView, StockSortKey } from "@/utils/stockView";
 import type { MetricCard } from "@/types/reports";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useOrgSettings } from "@/hooks/useOrgSettings";
@@ -319,7 +322,10 @@ function WarehouseBreakdownContent({
   );
 }
 
-function WarehouseBreakdownRow(props: {
+function WarehouseBreakdownRow({ colSpan, ...props }: {
+  // Decision #152: sale del numero REAL de columnas visibles (con y sin
+  // `view_values`, con y sin Kg Plomo); antes era un 9 fijo.
+  colSpan: number;
   materialId: string;
   materialName: string;
   defaultUnit: string;
@@ -327,12 +333,44 @@ function WarehouseBreakdownRow(props: {
 }) {
   return (
     <TableRow className="bg-slate-50/50 hover:bg-slate-50/50">
-      <TableCell colSpan={9} className="p-0">
+      <TableCell colSpan={colSpan} className="p-0">
         <WarehouseBreakdownContent {...props} />
       </TableCell>
     </TableRow>
   );
 }
+
+// Formato de cantidades y pesos (decision #152). `-0` nunca se pinta con signo
+// ni en rojo; un negativo real si: es dato (stock negativo, Meta -327 M).
+const fmtQty = (n: number): string => normZero(Number(n.toFixed(2))).toFixed(2);
+const isNeg = (n: number): boolean => normZero(Number(n.toFixed(2))) < 0;
+const fmtMoney = (n: number): string => formatCurrency(normZero(n));
+const negCls = (n: number): string => (n < 0 ? "text-red-600" : "");
+
+function QtyCell({ value, tone }: { value: number; tone?: "amber" | "slate" }) {
+  if (normZero(Number(value.toFixed(2))) === 0) return <span className="text-slate-400">0</span>;
+  return (
+    <span
+      className={cn(
+        "tabular-nums",
+        isNeg(value) ? "text-red-600" : tone === "amber" ? "text-amber-700" : tone === "slate" ? "text-slate-600" : "",
+      )}
+    >
+      {fmtQty(value)}
+    </span>
+  );
+}
+
+const SORT_KINDS = Object.fromEntries(STOCK_COLUMNS.map((c) => [c.key, c.kind])) as Record<StockSortKey, "text" | "number">;
+const SORT_GETTERS = Object.fromEntries(STOCK_COLUMNS.map((c) => [c.key, c.get])) as Record<StockSortKey, (r: StockRowView) => string | number | null>;
+
+// Columnas de la tabla que llevan posicion fija a la izquierda (chevron,
+// Codigo, Material): `sticky` SIEMPRE con fondo blanco (CLAUDE.md), tambien al
+// pasar el mouse, para que al desplazar no se vea lo de atras.
+const STICKY_CHEVRON = "sticky left-0 z-10 w-10 min-w-10 bg-white group-hover:bg-slate-50";
+const STICKY_CODE = "sticky left-10 z-10 w-28 min-w-28 bg-white group-hover:bg-slate-50";
+const STICKY_NAME = "sticky left-[9.5rem] z-10 min-w-[12rem] bg-white group-hover:bg-slate-50 border-r border-slate-100";
+const HEAD_STICKY = (cls: string) => cn(cls, "z-20 bg-white group-hover:bg-white");
 
 export default function StockPage() {
   const navigate = useNavigate();
@@ -394,7 +432,8 @@ export default function StockPage() {
     });
   }, [data, materialFilters, categoryFilters, warehouseFilters]);
 
-  // Kg plomo por material (stock total x formula vigente) — respeta filtros
+  // Kg plomo por material (stock total x formula vigente) — respeta filtros.
+  // Decision #152 (O2): SAC no cambia, sigue con `current_stock_total`.
   const kgLeadByMaterial = useMemo(() => {
     const m = new Map<string, number>();
     if (!showKgLead) return m;
@@ -405,21 +444,26 @@ export default function StockPage() {
     return m;
   }, [showKgLead, formulas, filteredItems]);
 
-  const kpis = useMemo(() => {
-    const count = filteredItems.length;
-    const totalValue = filteredItems.reduce((s, i) => s + i.total_value, 0);
-    const transitStock = filteredItems.reduce((s, i) => s + i.current_stock_transit, 0);
-    const totalStock = filteredItems.reduce((s, i) => s + i.current_stock_total, 0);
-    let kgLead = 0;
-    kgLeadByMaterial.forEach((v) => { kgLead += v; });
-    return {
-      count: { current_value: count, previous_value: 0, change_percentage: null } as MetricCard,
-      value: { current_value: totalValue, previous_value: 0, change_percentage: null } as MetricCard,
-      transit: { current_value: transitStock, previous_value: 0, change_percentage: null } as MetricCard,
-      totalStock: { current_value: totalStock, previous_value: 0, change_percentage: null } as MetricCard,
-      kgLead: { current_value: kgLead, previous_value: 0, change_percentage: null } as MetricCard,
-    };
-  }, [data, filteredItems, kgLeadByMaterial]);
+  // Filas derivadas (En bodega, valores en pesos enteros) y su orden
+  const { sort, toggle, selectKey, setDir } = useTableSort<StockSortKey>(SORT_KINDS);
+  const rows = useMemo(
+    () => filteredItems.map((i) => deriveStockRow(i, showKgLead ? kgLeadByMaterial.get(i.material_id) ?? null : null)),
+    [filteredItems, showKgLead, kgLeadByMaterial],
+  );
+  const sortedRows = useMemo(
+    () => sortRows(rows, sort, SORT_GETTERS, (r) => r.item.material_code),
+    [rows, sort],
+  );
+  const columns = useMemo(() => visibleStockColumns(canViewValues, showKgLead), [canViewValues, showKgLead]);
+  const colSpan = visibleColumnCount(canViewValues, showKgLead);
+
+  const totals = useMemo(() => stockTotals(rows), [rows]);
+  const unitSuffix = totals.unit ? ` ${totals.unit}` : "";
+  const kgLeadTotal = useMemo(() => {
+    let kg = 0;
+    kgLeadByMaterial.forEach((v) => { kg += v; });
+    return kg;
+  }, [kgLeadByMaterial]);
 
   const toggleExpand = (materialId: string) => {
     setExpandedMaterial(expandedMaterial === materialId ? null : materialId);
@@ -441,13 +485,34 @@ export default function StockPage() {
     });
   };
 
-  const colSpan = (canViewValues ? 9 : 7) + (showKgLead ? 1 : 0);
+  const metric = (v: number): MetricCard => ({ current_value: v, previous_value: 0, change_percentage: null });
+  const qtyFmt = (n: number) => fmtQty(n) + unitSuffix;
+
+  const headFor = (c: (typeof columns)[number]) => {
+    const align = c.kind === "number" ? "right" : "left";
+    const cls =
+      c.key === "code" ? HEAD_STICKY("sticky left-10 w-28 min-w-28")
+      : c.key === "name" ? HEAD_STICKY("sticky left-[9.5rem] min-w-[12rem] border-r border-slate-100")
+      : undefined;
+    return (
+      <SortableHead
+        key={c.key}
+        label={c.label}
+        align={align}
+        className={cls}
+        note={c.key === "purchasesValue" ? "no suma: aún sin liquidar" : undefined}
+        active={sort?.key === c.key}
+        dir={sort?.dir ?? "asc"}
+        onSort={() => toggle(c.key)}
+      />
+    );
+  };
 
   return (
     <div className="space-y-4">
       <PageHeader title="Inventario" description="Vista consolidada de stock">
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={() => exportStockExcel(filteredItems, canViewValues, showKgLead ? kgLeadByMaterial : undefined)} className="flex-1 sm:flex-none">
+          <Button variant="outline" size="sm" onClick={() => exportStockExcel(sortedRows, canViewValues, showKgLead)} className="flex-1 sm:flex-none">
             <FileSpreadsheet className="h-4 w-4 mr-2" />Excel
           </Button>
           <Button variant="outline" size="sm" onClick={() => navigate("/inventory/movements")} className="flex-1 sm:flex-none">Movimientos</Button>
@@ -457,20 +522,59 @@ export default function StockPage() {
       </PageHeader>
 
       {isLoading ? (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
           {Array.from({ length: 4 }).map((_, i) => (
             <Skeleton key={i} className="h-28 rounded-lg" />
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <KpiCard label="Materiales" metric={kpis.count} icon={<Package className="h-4 w-4" />} accentColor="violet" formatValue={(n) => String(n)} />
-          <KpiCard label="Stock Total" metric={kpis.totalStock} icon={<Weight className="h-4 w-4" />} accentColor="sky" formatValue={(n) => n.toFixed(2) + " kg"} />
-          {showKgLead && <KpiCard label="Plomo en Stock" metric={kpis.kgLead} icon={<Scale className="h-4 w-4" />} accentColor="indigo" formatValue={(n) => n.toFixed(2) + " kg"} />}
-          {canViewValues && <KpiCard label="Valor Inventario" metric={kpis.value} icon={<DollarSign className="h-4 w-4" />} accentColor="emerald" />}
-          <KpiCard label="Stock en Transito" metric={kpis.transit} icon={<Layers className="h-4 w-4" />} accentColor="amber" formatValue={(n) => n.toFixed(2) + " kg"} />
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4" data-testid="stock-kpis">
+          <KpiCard label="Materiales" metric={metric(rows.length)} icon={<Package className="h-4 w-4" />} accentColor="violet" formatValue={(n) => String(n)} />
+          {showKgLead && <KpiCard label="Plomo en Stock" metric={metric(kgLeadTotal)} icon={<Scale className="h-4 w-4" />} accentColor="indigo" formatValue={(n) => n.toFixed(2) + " kg"} />}
+          {canViewValues && (
+            <KpiCard
+              label="Valor Inventario"
+              metric={metric(totals.totalValue)}
+              icon={<DollarSign className="h-4 w-4" />}
+              accentColor="emerald"
+              formatValue={fmtMoney}
+              secondaryLabel="En bodega + Ventas en tránsito"
+              secondaryValue={`${fmtMoney(totals.inWarehouseValue)} + ${fmtMoney(totals.salesValue)}`}
+            />
+          )}
+          <KpiCard
+            label="En bodega"
+            metric={metric(totals.inWarehouseQty)}
+            icon={<Weight className="h-4 w-4" />}
+            accentColor="sky"
+            formatValue={qtyFmt}
+            secondaryLabel="Liquidado − ventas sin liquidar"
+            secondaryValue={canViewValues ? fmtMoney(totals.inWarehouseValue) : "—"}
+          />
+          <KpiCard
+            label="Ventas en tránsito"
+            metric={metric(totals.salesQty)}
+            icon={<Layers className="h-4 w-4" />}
+            accentColor="amber"
+            formatValue={qtyFmt}
+            secondaryLabel="Vendido, sin liquidar"
+            secondaryValue={canViewValues ? fmtMoney(totals.salesValue) : "—"}
+          />
+          <KpiCard
+            label="Compras en tránsito"
+            metric={metric(totals.purchasesQty)}
+            icon={<Layers className="h-4 w-4" />}
+            accentColor="teal"
+            formatValue={qtyFmt}
+            secondaryLabel="no suma: aún sin liquidar"
+            secondaryValue={canViewValues ? `≈ ${fmtMoney(totals.purchasesValue)}` : "—"}
+          />
         </div>
       )}
+      <p className="text-xs text-slate-500" data-testid="stock-legend">
+        En bodega = liquidado − ventas sin liquidar. Valor Total = En bodega + Ventas en tránsito.
+        Compras en tránsito se muestra aparte y no suma: aún sin liquidar.
+      </p>
 
       <div className="flex items-center gap-3 flex-wrap">
         <MultiSelectFilter
@@ -502,18 +606,33 @@ export default function StockPage() {
           </Button>
         )}
       </div>
+      {warehouseFilters.size > 0 && (
+        <p className="text-xs text-slate-500" data-testid="warehouse-filter-note">
+          Las cantidades son de toda la organización; el filtro de bodega solo elige materiales.
+        </p>
+      )}
 
-      {/* Mobile: cards */}
+      {/* Mobile: orden + cards */}
+      <div className="md:hidden">
+        <SortSelect
+          options={columns.map((c) => ({ key: c.key, label: c.label }))}
+          value={sort?.key ?? null}
+          dir={sort?.dir ?? "asc"}
+          onChange={(k) => selectKey(k as StockSortKey | null)}
+          onDirChange={setDir}
+        />
+      </div>
       <div className="md:hidden space-y-2">
         {isLoading ? (
           <div className="text-center text-slate-500 py-6 text-sm">Cargando...</div>
-        ) : filteredItems.length === 0 ? (
+        ) : sortedRows.length === 0 ? (
           <div className="text-center text-slate-500 py-6 text-sm">Sin materiales con stock.</div>
         ) : (
-          filteredItems.map((item: StockItem) => {
+          sortedRows.map((r) => {
+            const item = r.item;
             const isExpanded = expandedMaterial === item.material_id;
             return (
-              <div key={`m-${item.material_id}`} className="rounded-md border bg-white shadow-sm overflow-hidden">
+              <div key={`m-${item.material_id}`} className="rounded-md border bg-white shadow-sm overflow-hidden" data-testid="stock-card">
                 <div
                   className="p-3 cursor-pointer active:bg-slate-50"
                   onClick={() => toggleExpand(item.material_id)}
@@ -533,22 +652,51 @@ export default function StockPage() {
                       </div>
                     </div>
                     <div className="text-right shrink-0">
-                      <div className="font-semibold tabular-nums text-sm">{item.current_stock_total.toFixed(2)} {item.default_unit}</div>
-                      {canViewValues && <div className="text-xs text-slate-500 tabular-nums">{formatCurrency(item.total_value)}</div>}
+                      {canViewValues ? (
+                        <>
+                          <div className={cn("font-semibold tabular-nums text-sm", negCls(r.totalValue))}>{fmtMoney(r.totalValue)}</div>
+                          <div className="text-[10px] text-slate-400">Valor Total</div>
+                        </>
+                      ) : (
+                        <div className={cn("font-semibold tabular-nums text-sm", negCls(r.inWarehouseQty))}>{fmtQty(r.inWarehouseQty)} {item.default_unit}</div>
+                      )}
                     </div>
                   </div>
-                  <div className="ml-5 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                    <span><span className="text-slate-400">Liq:</span> <span className="tabular-nums">{item.current_stock_liquidated.toFixed(2)}</span></span>
-                    {item.current_stock_transit !== 0 && (
-                      <Badge variant="outline" className={`text-[10px] py-0 ${item.current_stock_transit > 0 ? "bg-yellow-50 text-yellow-700" : "bg-red-50 text-red-700"}`}>
-                        Trans: {item.current_stock_transit.toFixed(2)}
-                      </Badge>
+                  <dl className="ml-5 mt-2 grid grid-cols-1 gap-y-1 text-xs">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-400">En bodega</dt>
+                      <dd className="tabular-nums">
+                        <span className={negCls(r.inWarehouseQty)}>{fmtQty(r.inWarehouseQty)} {item.default_unit}</span>
+                        {canViewValues && <span className={cn("ml-2 text-slate-500", negCls(r.inWarehouseValue))}>{fmtMoney(r.inWarehouseValue)}</span>}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-400">Ventas en tránsito</dt>
+                      <dd className="tabular-nums">
+                        <span className={r.salesQty !== 0 ? "text-amber-700" : "text-slate-400"}>{fmtQty(r.salesQty)} {item.default_unit}</span>
+                        {canViewValues && <span className="ml-2 text-slate-500">{fmtMoney(r.salesValue)}</span>}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-400">Compras en tránsito <span className="text-[10px]">(no suma)</span></dt>
+                      <dd className="tabular-nums text-slate-500">
+                        <span>{fmtQty(r.purchasesQty)} {item.default_unit}</span>
+                        {canViewValues && <span className="ml-2">≈ {fmtMoney(r.purchasesValue)}</span>}
+                      </dd>
+                    </div>
+                    {showKgLead && r.kgLead != null && (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-400">Plomo</dt>
+                        <dd className="tabular-nums text-indigo-700">{r.kgLead.toFixed(2)} kg</dd>
+                      </div>
                     )}
-                    {showKgLead && kgLeadByMaterial.has(item.material_id) && (
-                      <span><span className="text-slate-400">Plomo:</span> <span className="tabular-nums text-indigo-700">{kgLeadByMaterial.get(item.material_id)!.toFixed(2)} kg</span></span>
+                    {canViewValues && (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-400">Costo prom.</dt>
+                        <dd className="tabular-nums">{formatCurrency(r.avgCost)}</dd>
+                      </div>
                     )}
-                    {canViewValues && <span><span className="text-slate-400">Costo:</span> <span className="tabular-nums">{formatCurrency(item.current_average_cost)}</span></span>}
-                  </div>
+                  </dl>
                 </div>
                 {isExpanded && (
                   <div className="border-t border-slate-100 bg-slate-50/50">
@@ -566,21 +714,13 @@ export default function StockPage() {
         )}
       </div>
 
-      {/* Desktop: tabla */}
-      <div className="hidden md:block rounded-md border">
-        <Table className="min-w-[720px]">
+      {/* Desktop: tabla (ancha: la tabla ya desplaza dentro de su contenedor; Codigo y Material fijos) */}
+      <div className="hidden md:block rounded-md border" data-testid="stock-table-wrap">
+        <Table className="min-w-[1100px]">
           <TableHeader>
-            <TableRow>
-              <TableHead className="w-8" />
-              <TableHead>Codigo</TableHead>
-              <TableHead>Material</TableHead>
-              <TableHead>Unidad</TableHead>
-              <TableHead className="text-right">Stock Liq.</TableHead>
-              <TableHead className="text-right">Stock Trans.</TableHead>
-              <TableHead className="text-right">Total</TableHead>
-              {showKgLead && <TableHead className="text-right">Kg Plomo</TableHead>}
-              {canViewValues && <TableHead className="text-right">Costo Prom.</TableHead>}
-              {canViewValues && <TableHead className="text-right">Valor Total</TableHead>}
+            <TableRow className="group">
+              <TableHead className={HEAD_STICKY("sticky left-0 w-10 min-w-10")} />
+              {columns.map(headFor)}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -590,63 +730,81 @@ export default function StockPage() {
                   Cargando...
                 </TableCell>
               </TableRow>
-            ) : filteredItems.length === 0 ? (
+            ) : sortedRows.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={colSpan} className="h-24 text-center text-slate-500">
                   Sin materiales con stock.
                 </TableCell>
               </TableRow>
             ) : (
-              filteredItems.map((item: StockItem) => (
-                <Fragment key={item.material_id}>
-                  <TableRow
-                    onClick={() => toggleExpand(item.material_id)}
-                    className="cursor-pointer hover:bg-slate-50"
-                  >
-                    <TableCell className="w-8 px-2">
-                      <ChevronRight className={cn(
-                        "h-4 w-4 transition-transform text-slate-400",
-                        expandedMaterial === item.material_id && "rotate-90"
-                      )} />
-                    </TableCell>
-                    <TableCell className="font-medium">{item.material_code}</TableCell>
-                    <TableCell>
-                      <div>{item.material_name}</div>
-                      {item.category_name && (
-                        <div className="text-xs text-slate-400">{item.category_name}</div>
-                      )}
-                    </TableCell>
-                    <TableCell>{item.default_unit}</TableCell>
-                    <TableCell className="text-right tabular-nums">{item.current_stock_liquidated.toFixed(2)}</TableCell>
-                    <TableCell className="text-right">
-                      {item.current_stock_transit !== 0 ? (
-                        <Badge variant="outline" className={item.current_stock_transit > 0 ? "bg-yellow-50 text-yellow-700" : "bg-red-50 text-red-700"}>{item.current_stock_transit.toFixed(2)}</Badge>
-                      ) : (
-                        <span className="text-slate-400">0</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right font-medium tabular-nums">{item.current_stock_total.toFixed(2)}</TableCell>
-                    {showKgLead && (
-                      <TableCell className="text-right tabular-nums text-indigo-700">
-                        {kgLeadByMaterial.has(item.material_id)
-                          ? kgLeadByMaterial.get(item.material_id)!.toFixed(2)
-                          : <span className="text-slate-300">—</span>}
+              sortedRows.map((r) => {
+                const item = r.item;
+                return (
+                  <Fragment key={item.material_id}>
+                    <TableRow
+                      onClick={() => toggleExpand(item.material_id)}
+                      className="group cursor-pointer hover:bg-slate-50"
+                      data-testid="stock-row"
+                    >
+                      <TableCell className={cn("px-2", STICKY_CHEVRON)}>
+                        <ChevronRight className={cn(
+                          "h-4 w-4 transition-transform text-slate-400",
+                          expandedMaterial === item.material_id && "rotate-90"
+                        )} />
                       </TableCell>
-                    )}
-                    {canViewValues && <TableCell className="text-right">{formatCurrency(item.current_average_cost)}</TableCell>}
-                    {canViewValues && <TableCell className="text-right font-medium">{formatCurrency(item.total_value)}</TableCell>}
-                  </TableRow>
+                      {columns.map((c) => {
+                        switch (c.key) {
+                          case "code":
+                            return <TableCell key={c.key} className={cn("font-medium", STICKY_CODE)}>{item.material_code}</TableCell>;
+                          case "name":
+                            return (
+                              <TableCell key={c.key} className={STICKY_NAME}>
+                                <div>{item.material_name}</div>
+                                {item.category_name && <div className="text-xs text-slate-400">{item.category_name}</div>}
+                              </TableCell>
+                            );
+                          case "unit":
+                            return <TableCell key={c.key}>{item.default_unit}</TableCell>;
+                          case "inWarehouse":
+                            return <TableCell key={c.key} className="text-right"><QtyCell value={r.inWarehouseQty} /></TableCell>;
+                          case "sales":
+                            return <TableCell key={c.key} className="text-right"><QtyCell value={r.salesQty} tone="amber" /></TableCell>;
+                          case "purchases":
+                            return <TableCell key={c.key} className="text-right"><QtyCell value={r.purchasesQty} tone="slate" /></TableCell>;
+                          case "inWarehouseValue":
+                            return <TableCell key={c.key} className={cn("text-right tabular-nums whitespace-nowrap", negCls(r.inWarehouseValue))}>{fmtMoney(r.inWarehouseValue)}</TableCell>;
+                          case "salesValue":
+                            return <TableCell key={c.key} className={cn("text-right tabular-nums whitespace-nowrap", r.salesValue < 0 ? "text-red-600" : "text-amber-700")}>{fmtMoney(r.salesValue)}</TableCell>;
+                          case "purchasesValue":
+                            return <TableCell key={c.key} className={cn("text-right tabular-nums whitespace-nowrap text-slate-500", negCls(r.purchasesValue))}>≈ {fmtMoney(r.purchasesValue)}</TableCell>;
+                          case "kgLead":
+                            return (
+                              <TableCell key={c.key} className="text-right tabular-nums text-indigo-700">
+                                {r.kgLead != null ? r.kgLead.toFixed(2) : <span className="text-slate-300">—</span>}
+                              </TableCell>
+                            );
+                          case "avgCost":
+                            return <TableCell key={c.key} className="text-right whitespace-nowrap">{formatCurrency(r.avgCost)}</TableCell>;
+                          case "totalValue":
+                            return <TableCell key={c.key} className={cn("text-right font-medium tabular-nums whitespace-nowrap", negCls(r.totalValue))}>{fmtMoney(r.totalValue)}</TableCell>;
+                          default:
+                            return null;
+                        }
+                      })}
+                    </TableRow>
 
-                  {expandedMaterial === item.material_id && (
-                    <WarehouseBreakdownRow
-                      materialId={item.material_id}
-                      materialName={item.material_name}
-                      defaultUnit={item.default_unit}
-                      onTransfer={handleOpenTransfer}
-                    />
-                  )}
-                </Fragment>
-              ))
+                    {expandedMaterial === item.material_id && (
+                      <WarehouseBreakdownRow
+                        colSpan={colSpan}
+                        materialId={item.material_id}
+                        materialName={item.material_name}
+                        defaultUnit={item.default_unit}
+                        onTransfer={handleOpenTransfer}
+                      />
+                    )}
+                  </Fragment>
+                );
+              })
             )}
           </TableBody>
         </Table>

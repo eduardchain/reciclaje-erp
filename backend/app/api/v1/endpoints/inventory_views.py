@@ -21,6 +21,8 @@ from sqlalchemy.orm import Session, selectinload
 from app.api.deps import require_permission, require_any_permission, get_db
 from app.models.inventory_movement import InventoryMovement
 from app.models.material import Material
+from app.models.purchase import Purchase, PurchaseLine
+from app.models.sale import Sale, SaleLine
 from app.models.warehouse import Warehouse
 
 router = APIRouter()
@@ -42,6 +44,13 @@ class StockItem(BaseModel):
     current_stock_total: float
     current_average_cost: float
     total_value: float  # stock_liquidated * avg_cost
+    # Pedido de Costa 9-dic (decision #152): `current_stock_transit` NETEA
+    # compras registradas (+) y ventas registradas (-), asi que con un solo
+    # numero no se pueden separar. Estas dos son las sumas de las lineas
+    # pendientes (registradas, sin doble partida); `purchases - sales ==
+    # current_stock_transit` por material. `float` como el resto de StockItem.
+    stock_sales_in_transit: float = 0.0
+    stock_purchases_in_transit: float = 0.0
     is_active: bool
     warehouse_ids: list[str] = []
 
@@ -236,6 +245,38 @@ def get_stock_consolidated(
         for mid, wid in wh_rows:
             warehouse_ids_by_material.setdefault(mid, []).append(str(wid))
 
+    # Lineas pendientes por material: DOS consultas para toda la lista (no una
+    # por material). Cada una filtra la organizacion por la CABECERA y excluye
+    # la doble partida por construccion (`double_entry_id IS NULL`): las DP no
+    # tocan inventario (sale.py / purchase.py), asi que no son tránsito.
+    sales_transit: dict[UUID, Decimal] = {}
+    purchases_transit: dict[UUID, Decimal] = {}
+    if material_ids:
+        for mid, qty in db.execute(
+            select(SaleLine.material_id, func.sum(SaleLine.quantity))
+            .join(Sale, Sale.id == SaleLine.sale_id)
+            .where(
+                Sale.organization_id == organization_id,
+                Sale.status == "registered",
+                Sale.double_entry_id.is_(None),
+                SaleLine.material_id.in_(material_ids),
+            )
+            .group_by(SaleLine.material_id)
+        ).all():
+            sales_transit[mid] = qty
+        for mid, qty in db.execute(
+            select(PurchaseLine.material_id, func.sum(PurchaseLine.quantity))
+            .join(Purchase, Purchase.id == PurchaseLine.purchase_id)
+            .where(
+                Purchase.organization_id == organization_id,
+                Purchase.status == "registered",
+                Purchase.double_entry_id.is_(None),
+                PurchaseLine.material_id.in_(material_ids),
+            )
+            .group_by(PurchaseLine.material_id)
+        ).all():
+            purchases_transit[mid] = qty
+
     for m in materials:
         stock_liq = float(m.current_stock_liquidated)
         stock_transit = float(m.current_stock_transit)
@@ -254,6 +295,8 @@ def get_stock_consolidated(
             current_stock_total=stock_liq + stock_transit,
             current_average_cost=avg_cost,
             total_value=value,
+            stock_sales_in_transit=float(sales_transit.get(m.id, 0)),
+            stock_purchases_in_transit=float(purchases_transit.get(m.id, 0)),
             is_active=m.is_active,
             warehouse_ids=warehouse_ids_by_material.get(m.id, []),
         ))
