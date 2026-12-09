@@ -39,3 +39,13 @@ Tras la pasada 1 de QA 1 se editaron SOLO comentarios en dos archivos (observaci
 | `backend/tests/test_pdf_share_guard.py` | 9ca3405a71eebc2d9a190d355cafe2963863041f5d62ed7afd210d6ef08ac458 |
 
 Patch v2: `delta_pasada1_v2.patch` sha256 d200807a5076e0812899342eb1308a1b3e2c8115c035bd402580d5afe9297a4e.
+
+## Adenda 2 (resultado de la ronda 1 del plantado; antes de re-plantar)
+
+Resultado: de las 16 filas (P1–P15 más P4b), 13 cayeron exactamente donde la matriz predecía (P3, P4, P4b, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14; P4, P4b, P5, P8 y P12 también en el e2e). Hay tres diferencias, una sola en la dirección peligrosa:
+
+- **P1 — hueco real del instrumento (peligro).** Predicción: S1 y S11. Observado: solo S1 (y el e2e). S11 dice en su nombre «se comparte un PDF y no se descarga» pero solo afirma el contenido del File (`%PDF`, tamaño); no cuenta las llamadas a `doc.save`. Con P1 (se comparte Y se descarga) pasa en verde. Es un test que promete más cobertura de la que tiene. Arreglo del instrumento (no del código): S11 cuenta `save` sobre el jsPDF real y exige 0. Se re-planta P1 y se corre la base. Predicción para la re-plantada: S1 y S11 (exactos).
+- **P2 — cae de más («≥»).** Predicción: S2 y S3. Observado: S2, S3, S4, S7, S8, S9, S10. Con `!== "AbortError"` retorna cualquier error que no sea el del usuario y no se descarga: todos los casos de fallback caen. Vía compartida del manejo de error; la predicción era incompleta, no hay peligro.
+- **P15 — cae de más («≥»).** Predicción: S5. Observado: S5 y S8: sin la pregunta a `canShare`, tampoco se ejerce su excepción. Sin peligro.
+
+Las otras 13 filas cayeron exactas; P12 además en 17 casos del e2e.
