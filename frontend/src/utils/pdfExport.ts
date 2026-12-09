@@ -6,6 +6,7 @@ import type { BalanceSheetResponse, BalanceDetailedResponse } from "@/types/repo
 import { formatCurrency, formatDate, formatWeight, formatPercentage } from "@/utils/formatters";
 import { CHARGE_TYPE_LABELS } from "@/utils/constants";
 import { TAX_TYPE_LABELS, numTax } from "@/types/document-tax";
+import { savePdf } from "@/utils/pdfShare";
 
 export interface AccountStatementExportData {
   thirdPartyName: string;
@@ -261,7 +262,7 @@ export function exportPurchasePDF(purchase: PurchaseResponse, title?: string) {
   }
 
   // Descargar
-  doc.save(docTitle.file);
+  void savePdf(doc, docTitle.file);
 }
 
 const SALE_STATUS_LABELS: Record<string, string> = {
@@ -436,7 +437,7 @@ export function exportSalePDF(sale: SaleResponse, title?: string, options?: { sh
     doc.text(`Utilidad: ${formatCurrency(sale.total_profit)}`, pageWidth - 14, y + 2, { align: "right" });
   }
 
-  doc.save(`venta_${sale.sale_number}.pdf`);
+  void savePdf(doc, `venta_${sale.sale_number}.pdf`);
 }
 
 const DE_STATUS_LABELS: Record<string, string> = {
@@ -622,7 +623,7 @@ export function exportDoubleEntryPDF(de: DoubleEntryResponse, title?: string, op
   doc.text(`Generado: ${new Date().toLocaleString("es-CO")}`, 14, y);
   doc.setTextColor(0);
 
-  doc.save(`doble_partida_${de.double_entry_number}.pdf`);
+  void savePdf(doc, `doble_partida_${de.double_entry_number}.pdf`);
 }
 
 export type AccountStatementPdfFormat = "mobile" | "desktop";
@@ -856,7 +857,7 @@ export function exportAccountStatementPDF(
     doc.setTextColor(0);
 
     const safeName = data.thirdPartyName.replace(/[^a-zA-Z0-9]/g, "_").substring(0, 30);
-    doc.save(`estado_cuenta_${safeName}.pdf`);
+    void savePdf(doc, `estado_cuenta_${safeName}.pdf`);
     return;
   }
 
@@ -986,7 +987,7 @@ export function exportAccountStatementPDF(
   doc.setTextColor(0);
 
   const safeName = data.thirdPartyName.replace(/[^a-zA-Z0-9]/g, "_").substring(0, 30);
-  doc.save(`estado_cuenta_${safeName}.pdf`);
+  void savePdf(doc, `estado_cuenta_${safeName}.pdf`);
 }
 
 export function exportBalanceSheetPDF(data: BalanceSheetResponse, title?: string) {
@@ -1127,7 +1128,7 @@ export function exportBalanceSheetPDF(data: BalanceSheetResponse, title?: string
   doc.text(`Generado: ${new Date().toLocaleString("es-CO")}`, 14, y);
   doc.setTextColor(0);
 
-  doc.save("balance_general.pdf");
+  void savePdf(doc, "balance_general.pdf");
 }
 
 export function exportBalanceDetailedPDF(data: BalanceDetailedResponse, title?: string, filtersLabel?: string) {
@@ -1336,5 +1337,5 @@ export function exportBalanceDetailedPDF(data: BalanceDetailedResponse, title?: 
   doc.text(`Generado: ${new Date().toLocaleString("es-CO")}`, 14, y);
   doc.setTextColor(0);
 
-  doc.save("balance_detallado.pdf");
+  void savePdf(doc, "balance_detallado.pdf");
 }
