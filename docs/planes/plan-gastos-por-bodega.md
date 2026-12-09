@@ -82,11 +82,11 @@ Archivo nuevo `backend/tests/test_gastos_por_bodega.py`. Cada prueba de permiso 
 
 | # | Qué fija |
 |---|---|
-| T1 | Crear cada uno de los 4 tipos con bodega: persiste y la respuesta trae `warehouse_id`/`warehouse_name` (leído por HTTP, no solo por la BD). |
+| T1 | Crear cada uno de los 4 tipos con bodega: persiste y la respuesta trae `warehouse_id`/`warehouse_name` (leído por HTTP, no solo por la BD); `_to_response` llamada sin `db` deja `warehouse_name` en None sin reventar (O2). |
 | T2 | Sin bodega queda NULL; un `warehouse_id` mandado a `payment_to_supplier` se ignora (no aparece en la fila). |
 | T3 | Validación: otra org e inexistente → 404; inactiva → 400; de tránsito con `two_step_transfers_enabled` → 400, sin el flag pasa (el PAR con y sin flag es la red). |
 | T4 | Lote: bodega por fila; una fila con bodega inválida revienta todo el lote (all-or-nothing) y no se escribe nada. |
-| T5 | PATCH: poner, cambiar, quitar con `null` explícito, y **ausente no toca** (control de D5); `deferred_expense`/`depreciation_expense` con `warehouse_id` → 400; anulado → 400. |
+| T5 | PATCH: poner, cambiar, quitar con `null` explícito, y **ausente no toca** (control de D5), también sobre un `expense_accrual` automático de SAC con bodega (comisión del recolector, O3); `deferred_expense`/`depreciation_expense` con `warehouse_id` → 400; anulado → 400. |
 | T6 | RBAC del PATCH: rol con `treasury.view_movements` sin `edit_classification` → 403, y el control positivo con el permiso → 200. Un PATCH sin `warehouse_id` de un usuario sin `warehouses.view` conserva la bodega. |
 | T7 | Reporte por `warehouse`, `warehouse_then_category` y `category_then_warehouse`: `Σ nodos + «Sin bodega» == total` en los tres y contra `group_by=bu` (mismo total). La NC resta dentro de su bodega. Un gasto compartido entre 2 UN con bodega sale en UN solo nodo de bodega, por el monto entero. |
 | T7b | **Caso de la nómina:** gasto GENERAL con bodega, prorrateado entre 2 o más UN: un solo nodo de bodega por el monto entero (cada UN conserva su parte en `group_by=bu`). |
@@ -96,8 +96,8 @@ Archivo nuevo `backend/tests/test_gastos_por_bodega.py`. Cada prueba de permiso 
 | T10 | No regresión: con gastos con y sin bodega, `group_by` anteriores devuelven los mismos totales y la misma forma de antes (más la clave nueva en None). |
 | T11 | P&L por sede de SAC (con flag): un `expense` manual con bodega y un `expense_accrual` manual con **la misma bodega que factura** y sin FK de pronto pago no entran al P&L de ninguna sede, y el consolidado no cambia (O1: el segundo es el tipo del bloque de `reports.py:1143`). |
 | T12 | Un movimiento automático de SAC (comisión del recolector) aparece en su bodega en el reporte (el caso de las 175 filas de prod). |
-| T14 | Permisos (C3): un usuario con `reports.view_expenses` y sin `warehouses.view` agrupa por bodega y recibe los nombres (200, con control positivo del permiso), y su PATCH sin `warehouse_id` conserva la bodega. |
 | T13 | Acceso: el usuario con alcance de recolector sigue en 403 en el reporte, el PATCH y el lote (deny-by-default #129). |
+| T14 | Permisos (C3): un usuario con `reports.view_expenses` y sin `warehouses.view` agrupa por bodega y recibe los nombres (200, con control positivo del permiso), y su PATCH sin `warehouse_id` conserva la bodega. |
 
 **Plantado** (matriz commiteada ANTES de plantar, con la diagonal predicha; los defectos en vía compartida se predicen «al menos estos»): no escribir la bodega en cada uno de los 4 tipos y en el lote (5); omitir la validación de org / de activa / de tránsito (3); PATCH con ausente = borra; PATCH sin guarda de tipo; NC que suma en lugar de restar por bodega; perder el nodo «Sin bodega»; el filtro con unión → intersección; la alocación compartida que solo hereda la bodega en su primera parte; detalle sin la bodega; `_warehouse_filter_set` ignorando «sin bodega»; **la tajada Pasa Mano o el prorrateo general sin heredar la bodega** (C1). Las filas en vía compartida (`_compute_expense_allocations`, `_to_response`) se predicen «al menos estos»; el peligro es el defecto que debía caer y no cae, en particular PATCH ausente = borra y la herencia en general/tajada.
 
@@ -118,6 +118,6 @@ Archivo nuevo `backend/tests/test_gastos_por_bodega.py`. Cada prueba de permiso 
 ## 8. Orden de construcción (tras el GO de QA 2 y la autorización de Daniel)
 
 1. Matriz del plantado commiteada antes que el código.
-2. Backend: schemas y validación (D3–D5), respuesta (D6), reporte y filtros (D7); tests T1–T13.
+2. Backend: schemas y validación (D3–D5), respuesta (D6), reporte y filtros (D7); tests T1–T14.
 3. Frontend: componente compartido, formulario, lote, modal, detalle, reporte y Excel (D8).
 4. QA pasada 1 (parche + sha256) → correcciones → gates (dirigidas, plantado, golden, capturas) → QA pasada 2 → commit a develop. Push y deploy solo con el OK de Daniel.
