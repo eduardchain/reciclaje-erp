@@ -98,7 +98,7 @@ Vale para los dos traslados; con cantidad despachada `D` (986 en #13, 500 en #11
 
 | Camino | Inventario de MR04 | kg intersede (cuenta «intersede», etapa horno) | Maquila (par interno o causada a planta) | Línea / tarea / traslado |
 |---|---|---|---|---|
-| **justify con 0** (acepta lo recibido, 0) | tránsito −D, **merma D** (decrease al **costo promedio de la organización**, no al de la línea; el promedio de MR04 leído el 10-dic es 0,0, así que hoy vale $0, pero **se vuelve a leer el día de resolver**: con un promedio > 0, D × promedio cae en `adjustment_net`); destino +0 | **ninguno** (0) | **ninguna** | `effects_emitted` sí, `kg_lead_equivalent` 0; tarea `justified`; el traslado pasa a `received` |
+| **justify con 0** (acepta lo recibido, 0) | tránsito −D, **merma D** (decrease al **costo promedio de la organización al momento de resolver**, no al de la línea; el promedio de MR04 leído el 10-dic es 0,0, así que hoy vale $0, pero **se vuelve a leer el día de resolver**: con un promedio > 0, D × promedio cae en `adjustment_net`); destino +0 | **ninguno** (0) | **ninguna** | `effects_emitted` sí, `kg_lead_equivalent` 0; tarea `justified`; el traslado pasa a `received` |
 | **correct con 0** | igual a justify con 0 | ninguno | ninguna | igual; tarea `corrected` |
 | **correct con X, 0 < X ≤ D** | tránsito −X → destino +X (al costo de la línea, 0,00); **merma D − X** | **+X·f kg** (`intersede_send`) | **X·f·T pesos**, fechada en la recepción original (4-nov o 3-nov) como todo lo de la resolución | procesada; `kg_lead_equivalent = X·f`; tarea `corrected`; `received` |
 | **correct con X > D** | tránsito −D → destino +D; **excedente X − D entra a destino** como `increase` al promedio | **+X·f kg** | **X·f·T** | igual |
@@ -107,7 +107,7 @@ Ejemplo de #13 con f = 0,53 corregido a 986: 522,58 kg intersede y $783.870 de m
 
 **Fecha de todo lo de la resolución (C2b):** `resolve` fecha el físico, la merma, el excedente, el kg intersede y la maquila con `transfer.received_date` (la de la recepción: **3-nov para #11 y 4-nov para #13**), no con el día en que se resuelve. Es comportamiento previo, pero con estos dos casos **re-presenta noviembre**: la merma (valor 0 hoy) en `adjustment_net` de noviembre, el kg intersede en el libro de noviembre y la maquila en el P&L de noviembre y por sede; los cortes del balance de noviembre y del P&L cambian al resolver. Daniel y Johana lo ven antes de resolver (§9).
 
-**Cuál de los caminos es el correcto para #11 y #13 es una decisión de Johana, no del arreglo** (O1): si el camión de verdad no llevó MR04, «0» da de baja la mercancía como merma (valor 0 porque el costo es 0, pero **la cantidad sale del inventario**); si en realidad sí llegó y no se pesó, «corregir» con la cantidad que llegó. El arreglo solo hace que cualquiera de las dos funcione.
+**Cuál de los caminos es el correcto para #11 y #13 es una decisión de Johana, no del arreglo** (O1): si el camión de verdad no llevó MR04, «0» da de baja la mercancía como merma (la merma vale **al costo promedio de la organización al momento de resolver**: hoy $0 porque el promedio de MR04 es 0,0, no porque el costo de la línea sea 0,00; y **la cantidad sale del inventario**); si en realidad sí llegó y no se pesó, «corregir» con la cantidad que llegó. El arreglo solo hace que cualquiera de las dos funcione.
 
 ### D5 — vista previa y pantalla
 
