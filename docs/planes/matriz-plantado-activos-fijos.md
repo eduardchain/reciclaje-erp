@@ -68,3 +68,14 @@ Un conjunto con los cinco estados (`active`, `fully_depreciated`, `disposed` ven
 - P20 es el único cuyo e2e puede NO caer: en el Costa de dev los activos `disposed`/`cancelled` tienen `purchase − acum = current` (la venta congela el valor y la baja lo lleva a 0), así que su diferencia es 0 y sumarlos no cambia X. Lo mide N14 con un conjunto armado a propósito; si N14 cae, la fila está en la diagonal.
 - P24 y P11 dependen del e2e con la 2a página interceptada (`skip=200`) y del Costa de dev con 231 activos (2 páginas).
 - Equivalentes declarados: ninguno.
+
+## Adenda 1 (después de plantar la ronda 1; la fila de 70770cd NO se reescribe)
+
+Hallazgos de la ronda 1 (míos y de la reproducción de QA 1) que corrigen la matriz:
+- **P4 literal** (`toCents` sin `Math.round` por término): con N4, N4b y N4c NO cae ningún caso (node=0). No es equivalente en general, pero esos casos no lo separan: se agregó **N4d** (16,08 + 2,42 = 18,50 → $19; sin redondear cada término da $18) y P4 cae SOLO por N4d. N4/N4b/N4c discriminan otro defecto (sumar en dólares flotantes), no este.
+- **P19 era un mutante EQUIVALENTE** (reproducción de QA 1): `book − original + accumulated` es algebraicamente igual a `book − (original − accumulated)`; con él los casos pasan. Se reemplaza por **P19b**: `book − original − accumulated` (cambia el valor) = ≥ {N11, N11b, N13} · e2e ≥ {AC-05 con la cifra calculada por API}.
+- **Hueco de test (P23c, de QA 1):** quitar SOLO la deduplicación (`return all`, con el chequeo `byId.size !== total` intacto) pasaba los 50 casos: ni N18 («duplicado y faltante») lo cubría. Se agregó **N18b** (página 1 [A,B], página 2 [B,C], total 3: debe devolver A,B,C sin repetir B) y la fila **P23b** (quitar solo la deduplicación) = {N18b}. P23 (quitar dedupe y chequeo) pasa a = {N18, N18b}.
+- P11 con N18b también cae de más (la primera página no devuelve C): sigue siendo «≥ {N17b, N18, N19}».
+- Equivalentes declarados: P19 (reemplazada por P19b). Todo lo demás de la matriz sigue vigente.
+
+Filas a re-plantar al terminar la tanda: P4, P19b, P23, P23b (las demás conservan su resultado de la ronda 1; N4d y N18b se suman a los casos desde la fila P5/P9 en adelante, lo que solo agrega caídas «de más»).
