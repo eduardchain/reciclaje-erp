@@ -194,6 +194,12 @@ def _to_response(movement, db: Session = None) -> dict:
     data["third_party_name"] = movement.third_party.name if movement.third_party else None
     data["expense_category_name"] = movement.expense_category.name if movement.expense_category else None
     data["business_unit_name"] = movement.business_unit.name if movement.business_unit else None
+    # Bodega: una consulta (identity map) solo si el movimiento la tiene; sin `db`, None.
+    data["warehouse_name"] = None
+    if movement.warehouse_id and db is not None:
+        from app.models.warehouse import Warehouse
+        wh = db.get(Warehouse, movement.warehouse_id)
+        data["warehouse_name"] = wh.name if wh else None
     # Resolver nombres de UNs compartidas desde JSONB
     data["applicable_business_unit_names"] = None
     if movement.applicable_business_unit_ids and db is not None:
@@ -2047,6 +2053,8 @@ def update_movement_classification(
     """
     target = money_movement.get_or_404(db, movement_id, org_context["organization_id"])
     _require_movement_visible(db, org_context, target)
+    # Bodega: ausente (no viene en el body) = no tocar; null = quitar; UUID = poner.
+    extra = {"warehouse_id": data.warehouse_id} if "warehouse_id" in data.model_fields_set else {}
     movement = money_movement.update_classification(
         db=db,
         movement_id=movement_id,
@@ -2057,6 +2065,7 @@ def update_movement_classification(
             [str(uid) for uid in data.applicable_business_unit_ids]
             if data.applicable_business_unit_ids else None
         ),
+        **extra,
     )
     loaded = money_movement.get(db, movement.id, org_context["organization_id"])
     return _to_response(loaded, db)

@@ -790,6 +790,8 @@ class ExpenseGroupNode(BaseModel):
     business_unit_id: Optional[UUID] = None
     category_id: Optional[UUID] = None
     parent_category_id: Optional[UUID] = None
+    # Gastos por bodega: solo los nodos de bodega la llevan con valor ("Sin bodega" = None).
+    warehouse_id: Optional[UUID] = None
     total: float
     has_shared_allocations: bool = False
     children: list["ExpenseGroupNode"] = []
@@ -824,6 +826,8 @@ class ExpenseDetailItem(BaseModel):
     expense_category_id: Optional[UUID] = None
     expense_category_name: Optional[str] = None
     movement_type: str
+    warehouse_id: Optional[UUID] = None
+    warehouse_name: Optional[str] = None
 
 
 class ExpenseDetailResponse(BaseModel):

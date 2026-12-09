@@ -10,6 +10,7 @@ import { PageHeader } from "@/components/shared/PageHeader";
 import { EntitySelect } from "@/components/shared/EntitySelect";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { BusinessUnitAllocationSelector } from "@/components/shared/BusinessUnitAllocationSelector";
+import { ExpenseWarehouseSelect } from "@/components/shared/ExpenseWarehouseSelect";
 import { useCreateMovement, useUploadEvidence, useCreateTpTransfer, useCreateTpAdjustment } from "@/hooks/useMoneyMovements";
 import { usePayableSuppliers, useCustomers, useInvestors, useMoneyAccounts, useExpenseCategoriesFlat, useThirdParties, useProvisions, useLiabilities, useGenericThirdParties, useRetentionRows } from "@/hooks/useMasterData";
 import { useOrgSettings } from "@/hooks/useOrgSettings";
@@ -155,6 +156,7 @@ export default function MovementCreatePage() {
   const [buAllocationType, setBuAllocationType] = useState<"direct" | "shared" | "general">("general");
   const [buDirectId, setBuDirectId] = useState("");
   const [buSharedIds, setBuSharedIds] = useState<string[]>([]);
+  const [warehouseId, setWarehouseId] = useState("");
   // Retencion practicada del cruce (D4b): tarifa, % y base. El monto del cruce
   // sigue al precalculo base × % mientras no se toque (#135: el monto es la verdad).
   const [retConfigId, setRetConfigId] = useState("");
@@ -227,9 +229,11 @@ export default function MovementCreatePage() {
   // Construir campos BU para payload
   const getBuPayloadFields = () => {
     if (!needsBusinessUnit) return {};
-    if (buAllocationType === "direct" && buDirectId) return { business_unit_id: buDirectId };
-    if (buAllocationType === "shared" && buSharedIds.length > 0) return { applicable_business_unit_ids: buSharedIds };
-    return {};
+    // Bodega (opcional): sin elegir no viaja la clave = General (sin bodega).
+    const wh = warehouseId ? { warehouse_id: warehouseId } : {};
+    if (buAllocationType === "direct" && buDirectId) return { business_unit_id: buDirectId, ...wh };
+    if (buAllocationType === "shared" && buSharedIds.length > 0) return { applicable_business_unit_ids: buSharedIds, ...wh };
+    return wh;
   };
 
   const buildPayload = () => {
@@ -683,6 +687,8 @@ export default function MovementCreatePage() {
                 <EntitySelect value={expCategoryId} onChange={handleCategoryChange} options={expenseCategories.map((c) => ({ id: c.id, label: c.display_name }))} placeholder="Seleccionar categoria..." />
               </div>
             )}
+
+            {needsBusinessUnit && <ExpenseWarehouseSelect value={warehouseId} onChange={setWarehouseId} />}
 
             {needsBusinessUnit && expCategoryId && (
               <BusinessUnitAllocationSelector

@@ -119,6 +119,8 @@ interface ExpensesReportParams extends DateRange {
   group_by?: ExpensesGroupBy;
   business_unit_id?: string[];
   expense_category_id?: string[];
+  warehouse_id?: string[];
+  warehouse_unassigned?: boolean;
 }
 
 export function useExpensesReport(params: ExpensesReportParams) {
@@ -136,6 +138,9 @@ interface ExpensesDetailParams extends DateRange {
   category_ids?: string[];
   business_unit_unassigned?: boolean;
   category_uncategorized?: boolean;
+  warehouse_id?: string;
+  warehouse_ids?: string[];
+  warehouse_unassigned?: boolean;
   include_child_categories?: boolean;
 }
 
