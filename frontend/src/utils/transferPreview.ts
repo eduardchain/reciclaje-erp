@@ -106,8 +106,10 @@ export function isFreshPreview(
  * Una línea cuenta como PENDIENTE (`effects_emitted: false`, sin cifra) si no se
  * digitó, si su respuesta no ha llegado, si no es fresca (`isFreshPreview`: A1.1
  * de QA 2, el mismo defecto de C5 pero en el bloque de totales), o si el
- * servidor dice `held` / `zero_kg` (o `emits` sin cifra: acción bloqueada).
+ * servidor dice `held` (o `emits` sin cifra: acción bloqueada).
  * `formula_missing` es el estado que queda guardado: procesada, sin kg.
+ * `zero_kg` también queda procesada: la acción la guarda con kg 0 y sin maquila
+ * (no hay pendientes, así que los totales no deben decir «parcial»).
  */
 export function previewTotalLines(
   lines: Pick<TransferLineResponse, "id" | "is_contributor">[],
@@ -139,9 +141,17 @@ export function previewTotalLines(
           kg_lead_equivalent: null,
           maquila_amount: null,
         };
+      case "zero_kg":
+        if (preview.kg_lead_equivalent == null) return pending; // bloqueada por la accion
+        return {
+          is_contributor: true,
+          effects_emitted: true,
+          kg_lead_equivalent: preview.kg_lead_equivalent,
+          maquila_amount: null,
+        };
       case "not_contributor":
         return { ...pending, is_contributor: false };
-      default: // held, zero_kg
+      default: // held
         return pending;
     }
   });
@@ -207,8 +217,9 @@ export function blockedNote(reason: string, kind: PreviewKind): string {
  * Texto de UNA línea. `null` = no hay nada que decir (sin digitar, no aportante,
  * acción bloqueada —la nota del card explica el bloqueo— o petición fallida).
  *
- * Solo `emits` lleva cifra; `held`, `zero_kg` y `formula_missing` NO (una cifra
- * ahí sería inventada). Una respuesta que no es de lo digitado ahora dice
+ * `emits` lleva cifra; `zero_kg` lleva kg 0 (lo que la acción guarda) pero no
+ * se pinta: el texto lo dice. `held` y `formula_missing` NO llevan cifra (una
+ * cifra ahí sería inventada). Una respuesta que no es de lo digitado ahora dice
  * «calculando…» y nunca pinta una cifra de otra cantidad. Si la petición FALLÓ
  * (`failed`), no hay respuesta que esperar: la línea calla y la nota del card
  * dice que la vista previa no se pudo calcular (un «calculando…» eterno mentiría).
@@ -246,12 +257,13 @@ export function previewLineMessage(
       return { tone: "warn", text: `Quedará retenida para revisión: ${why}` };
     }
     case "zero_kg":
+      if (preview.kg_lead_equivalent == null) return null; // bloqueada: la nota del card lo explica
       return {
-        tone: "error",
+        tone: "warn",
         text:
           kind === "receive"
-            ? "Con esta cantidad el kg de plomo da 0 y no se puede confirmar por ahora"
-            : "No se puede resolver con 0 por ahora",
+            ? "El kg de plomo da 0: se confirmará sin kg ni maquila"
+            : "El kg de plomo da 0: se resolverá sin kg ni maquila",
       };
     case "formula_missing":
       return {
