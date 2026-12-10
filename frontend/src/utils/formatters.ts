@@ -79,9 +79,14 @@ export function formatPercentage(value: number | null | undefined): string {
   return `${value.toFixed(1)}%`;
 }
 
+// Una cadena «AAAA-MM-DD» es un dia de calendario, no un instante: `new Date` la
+// lee como medianoche UTC y en Colombia se pintaba el dia anterior. Se lee como
+// mediodia LOCAL; lo que trae hora no se toca.
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
 export function formatDate(dateStr: string | null | undefined): string {
   if (!dateStr) return "-";
-  const date = new Date(dateStr);
+  const date = new Date(DAY_ONLY.test(dateStr) ? `${dateStr}T12:00:00` : dateStr);
   return date.toLocaleDateString("es-CO", {
     day: "2-digit",
     month: "2-digit",
