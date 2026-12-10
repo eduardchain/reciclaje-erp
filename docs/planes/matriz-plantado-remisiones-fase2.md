@@ -40,3 +40,58 @@ Plan: `plan-remisiones-costa.md` v1.4 §4. Mismo método que la fase 1: copia sa
 | F5 | recibido 0 sí se precarga | = {V8} |
 | F6 (13d) | no anota que usó lo despachado | = {D2, D3, D8} |
 | F7 (13c) | pasa mano sin el respaldo al despachado | = {D2, D3, D8} |
+
+## §10 — Amarrar un pasa mano existente (filas que se agregan; lo de arriba no se reescribe)
+
+Código sobre `8707d63` con la adenda v1.5 del plan y las condiciones C1–C3 de QA 2. El archivo de tests pasa de 58 a 70.
+
+C2 y C3 mueven código que P7–P10, P15 y P18 mutan, y ahora lo miran más tests. Se plantan así, con predicción nueva:
+
+| P | Defecto (dónde quedó) | Debe caer |
+|---|---|---|
+| P7b | «Crear» sin `_require_no_live_double_entry` | = {una_viva_por_proveedor_y_otra_despues_de_cancelar, crear_y_amarrar_comparten_la_regla_de_la_viva} |
+| P8b | `live_double_entry_of` cuenta también los cancelados | = {una_viva_por_proveedor_y_otra_despues_de_cancelar, anular_la_remision_avisa_del_pasa_mano_vigente, crear_y_amarrar_comparten_la_regla_de_la_viva} |
+| P9b | `live_double_entry_of` solo cuenta los registrados | = {una_viva_por_proveedor_y_otra_despues_de_cancelar} |
+| P10b | `live_double_entry_of` no mira el proveedor | = {una_viva_por_proveedor_y_otra_despues_de_cancelar} |
+| P15b | `_kg_differences` compara aunque falte el peso | = {dos_renglones_suman_y_sin_peso_no_se_compara, kilos_que_no_cuadran_avisan_y_no_bloquean} |
+| P18b | el pasa mano de la respuesta trae precios | = {ninguna_respuesta_lleva_precios, ni_la_lista_ni_el_detalle_llevan_precios} |
+
+P1 (sin `.with_for_update()`) se planta en `_lock`, que usan «Crear», «Amarrar» y «Quitar»; P2–P6, P11–P14, P16, P17 y P19–P22 no cambian.
+
+Filas nuevas:
+
+| S | Defecto | Debe caer |
+|---|---|---|
+| S1 (C1) | `attach_double_entry`: sin el `flush` entre borrar el vínculo viejo y crear el nuevo | = {una_doble_partida_en_una_sola_remision_y_se_mueve_desde_la_anulada} |
+| S4 (C2) | «Amarrar» sin `_require_no_live_double_entry` | = {crear_y_amarrar_comparten_la_regla_de_la_viva} |
+| S6 (C2) | la lista sin `_require_no_live_double_entry` | = {crear_y_amarrar_comparten_la_regla_de_la_viva} |
+| S7 (QA) | la lista sin «no canceladas» | = {la_lista_de_candidatas, crear_y_amarrar_comparten_la_regla_de_la_viva} |
+| S8 (QA) | la lista sin «no en otra remisión no anulada» | = {la_lista_de_candidatas} |
+| S9 | la lista trata la anulada como viva | = {la_lista_de_candidatas} |
+| S10 (QA) | «Amarrar» trata la anulada como viva (no mueve) | = {una_doble_partida_en_una_sola_remision_y_se_mueve_desde_la_anulada} |
+| S11 | «Amarrar» sin el chequeo de la otra remisión (mueve desde una viva) | = {una_doble_partida_en_una_sola_remision_y_se_mueve_desde_la_anulada} |
+| S12 | la UNIQUE no se traduce a 409 | = {dos_remisiones_amarrando_a_la_vez_queda_en_una} |
+| S13 (QA) | la ventana de fechas también se aplica al buscar | = {la_lista_de_candidatas} |
+| S14 | el orden no pone primero la misma placa | = {la_lista_de_candidatas} |
+| S15 (QA) | la placa se normaliza sin quitar guiones | = {la_lista_de_candidatas} |
+| S16 | ventana de 30 días en vez de 15 | = {la_lista_de_candidatas} |
+| S17 | «Amarrar» una cancelada | = {lo_que_no_se_amarra} |
+| S18 | «Amarrar» sin el chequeo de organización | = {la_lista_de_candidatas} |
+| S19 | la lista sin el filtro de organización | = {la_lista_de_candidatas} |
+| S20 | «Amarrar» sin el chequeo de proveedor de la remisión | = {lo_que_no_se_amarra} |
+| S21 | la lista sin el chequeo de proveedor | = {lo_que_no_se_amarra} |
+| S22 | «Amarrar» sin `_require_open` | = {lo_que_no_se_amarra} |
+| S23 | «Quitar» sin `_require_open` | = {lo_que_no_se_amarra} |
+| S24 | la lista sin `_require_open` | = {lo_que_no_se_amarra} |
+| S25 (C3) | el aviso pesa con lo despachado e ignora el recibido | = {amarra_registrada_y_liquidada_sin_mover_nada, kilos_que_no_cuadran_avisan_y_no_bloquean, compara_la_union_de_materiales_y_solo_kilos, cliente_distinto_al_que_se_carga_avisa, ni_la_lista_ni_el_detalle_llevan_precios} |
+| S26 (C3) | el aviso compara aunque a un renglón le falten los dos pesos | = {kilos_que_no_cuadran_avisan_y_no_bloquean} |
+| S27 | el aviso compara también la cancelada | = {kilos_que_no_cuadran_avisan_y_no_bloquean} |
+| S28 (C3) | el aviso ignora los materiales que solo están en el pasa mano | = {compara_la_union_de_materiales_y_solo_kilos} |
+| S29 | `_kg_differences` compara materiales que no son kg | = {compara_la_union_de_materiales_y_solo_kilos} |
+| S30 | sin aviso de cliente distinto | = {cliente_distinto_al_que_se_carga_avisa} |
+| S31 | `charged_third_party` ignora la venta | ≥ {cliente_distinto_al_que_se_carga_avisa} |
+| S32 (C3) | el `PUT` no devuelve los avisos | = {kilos_que_no_cuadran_avisan_y_no_bloquean, compara_la_union_de_materiales_y_solo_kilos, cliente_distinto_al_que_se_carga_avisa} |
+| S33 | la lista pide `view` en vez de `manage` | = {permisos_y_alcance} |
+| S34 | el `PUT` pide `view` | = {permisos_y_alcance} |
+| S35 | el `DELETE` pide `view` | = {permisos_y_alcance} |
+| S36 | la lista de candidatas trae precios | = {ni_la_lista_ni_el_detalle_llevan_precios} |
