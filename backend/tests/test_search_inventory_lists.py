@@ -7,10 +7,15 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
 
+from app.core.security import create_access_token, get_password_hash
 from app.models import Material, Warehouse
 from app.models.inventory_adjustment import InventoryAdjustment
 from app.models.material_transformation import MaterialTransformation, MaterialTransformationLine
+from app.models.permission import Permission
+from app.models.role import Role, RolePermission
+from app.models.user import OrganizationMember, User
 
 ADJ = "/api/v1/inventory/adjustments"
 TRF = "/api/v1/inventory/transformations"
@@ -208,3 +213,38 @@ def test_transformaciones_vacio_estado_y_comodines(client, org_headers, datos):
 def test_texto_demasiado_largo(client, org_headers, datos, url):
     assert client.get(url, params={"search": "a" * 100}, headers=org_headers).status_code == 200
     assert client.get(url, params={"search": "a" * 101}, headers=org_headers).status_code == 422
+
+
+def test_permiso_igual_que_hoy(client, db_session, test_organization, datos):
+    """El MISMO usuario recibe 403 sin el permiso y 200 con el: la busqueda no abre puertas."""
+    org = test_organization.id
+    role = Role(organization_id=org, name="r-buscador", display_name="buscador", is_system_role=False)
+    db_session.add(role)
+    db_session.flush()
+
+    def grant(code):
+        permission = db_session.execute(select(Permission).where(Permission.code == code)).scalar_one()
+        db_session.add(RolePermission(role_id=role.id, permission_id=permission.id))
+        db_session.commit()
+
+    user = User(email="buscador@example.com", hashed_password=get_password_hash("pass1234"),
+                full_name="buscador", is_active=True, is_superuser=False)
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(OrganizationMember(user_id=user.id, organization_id=org, role_id=role.id))
+    grant("materials.view")
+    headers = {"Authorization": f"Bearer {create_access_token(data={'sub': str(user.id)})}",
+               "X-Organization-ID": str(org)}
+
+    def status(url):
+        return client.get(url, params={"search": "#45"}, headers=headers).status_code
+
+    # miembro valido (llega a otra ruta): lo unico que le falta es el permiso de cada listado
+    assert client.get("/api/v1/materials", headers=headers).status_code == 200
+    assert (status(ADJ), status(TRF)) == (403, 403)
+    grant("inventory.view_adjustments")
+    assert (status(ADJ), status(TRF)) == (200, 403)
+    grant("transformations.view")
+    assert (status(ADJ), status(TRF)) == (200, 200)
+    assert adj(client, headers, search="#45") == [45]
+    assert trf(client, headers, search="#45") == [45]

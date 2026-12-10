@@ -93,6 +93,7 @@ G1 buscar un material → la lista y el conteo se filtran, la tarjeta de valor n
 | B8 | el Excel no manda `search` | G3 |
 | B9 | «Confirmados» ignora la búsqueda | G2 |
 | B10 | la tarjeta de valor sigue la búsqueda | G1 |
+| B13 | (adenda, C1 de QA 1 a la pasada 1 de B) los dos listados dejan pasar con `materials.view` | test de permiso |
 
 ## Gates
 
