@@ -170,6 +170,9 @@ class PaginatedMovementResponse(BaseModel):
     """Respuesta paginada de movimientos."""
     items: list[MovementItem]
     total: int
+    # Conteos por signo de TODAS las filas filtradas (no de la pagina); un 0 no cuenta en ninguno
+    entries_count: int
+    exits_count: int
     skip: int
     limit: int
 
@@ -627,8 +630,14 @@ def list_movements(
         date_to_dt = datetime.combine(date_to + timedelta(days=1), dt_time.min, tzinfo=tz.utc)
         query = query.where(InventoryMovement.date < date_to_dt)
 
-    count_query = select(func.count()).select_from(query.subquery())
-    total = db.scalar(count_query)
+    filtered = query.subquery()
+    total, entries_count, exits_count = db.execute(
+        select(
+            func.count(),
+            func.count().filter(filtered.c.quantity > 0),
+            func.count().filter(filtered.c.quantity < 0),
+        ).select_from(filtered)
+    ).one()
 
     query = query.order_by(
         InventoryMovement.date.desc(),
@@ -769,7 +778,8 @@ def list_movements(
         ))
 
     return PaginatedMovementResponse(
-        items=items, total=total, skip=skip, limit=limit,
+        items=items, total=total, entries_count=entries_count, exits_count=exits_count,
+        skip=skip, limit=limit,
     )
 
 
