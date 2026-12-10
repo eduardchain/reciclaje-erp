@@ -17,10 +17,11 @@ from typing import Optional, List
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import select, func, text
+from sqlalchemy import select, func, text, or_, cast, String
 from sqlalchemy.orm import Session, joinedload
 
 from app.utils.advisory_locks import next_number
+from app.utils.search import exact_number
 from app.models.material_transformation import MaterialTransformation, MaterialTransformationLine
 from app.models.inventory_movement import InventoryMovement
 from app.models.material import Material
@@ -569,6 +570,35 @@ class CRUDMaterialTransformation:
             )
         return transformation
 
+    @staticmethod
+    def _search_condition(term: str):
+        """Numero, material y bodega de origen y de CUALQUIER destino, motivo y notas.
+
+        Los destinos van con `any()` (EXISTS): un join duplicaria la transformacion
+        con dos lineas que coinciden y con ello el `total`.
+        """
+        number = exact_number(term)
+        if number is not None:
+            return MaterialTransformation.transformation_number == number
+
+        def has(column):
+            return column.icontains(term, autoescape=True)
+
+        material = or_(has(Material.code), has(Material.name))
+        return or_(
+            has(cast(MaterialTransformation.transformation_number, String)),
+            has(MaterialTransformation.reason),
+            has(MaterialTransformation.notes),
+            MaterialTransformation.source_material.has(material),
+            MaterialTransformation.source_warehouse.has(has(Warehouse.name)),
+            MaterialTransformation.lines.any(
+                or_(
+                    MaterialTransformationLine.destination_material.has(material),
+                    MaterialTransformationLine.destination_warehouse.has(has(Warehouse.name)),
+                )
+            ),
+        )
+
     def get_multi(
         self,
         db: Session,
@@ -581,6 +611,7 @@ class CRUDMaterialTransformation:
         date_to: Optional[datetime] = None,
         sort_by: Optional[str] = None,
         sort_dir: str = "desc",
+        search: Optional[str] = None,
     ) -> tuple[List[MaterialTransformation], int]:
         """Listar transformaciones con filtros y paginacion."""
         query = select(MaterialTransformation).where(
@@ -595,6 +626,9 @@ class CRUDMaterialTransformation:
             query = query.where(MaterialTransformation.date >= date_from)
         if date_to:
             query = query.where(MaterialTransformation.date < date_to)
+        term = (search or "").strip()
+        if term:
+            query = query.where(self._search_condition(term))
 
         count_query = select(func.count()).select_from(query.subquery())
         total = db.scalar(count_query)

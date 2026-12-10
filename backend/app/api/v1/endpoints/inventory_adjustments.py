@@ -217,6 +217,7 @@ def list_adjustments(
     exclude_migration_seeds: bool = Query(False, description="Si true, excluye seeds de migracion (paridad con P&L)"),
     sort_by: Optional[str] = Query(None, description="Columna a ordenar (allowlist en service, fallback silencioso a 'date')"),
     sort_dir: str = Query("desc", regex="^(asc|desc)$", description="Direccion: asc | desc"),
+    search: Optional[str] = Query(None, max_length=100, description="Texto contenido en numero, material, bodega, motivo o notas; «#N» busca ese numero"),
     org_context: dict = Depends(require_any_permission("inventory.view", "inventory.view_adjustments")),
     db: Session = Depends(get_db),
 ):
@@ -236,6 +237,7 @@ def list_adjustments(
         exclude_migration_seeds=exclude_migration_seeds,
         sort_by=sort_by,
         sort_dir=sort_dir,
+        search=search,
     )
 
     items = [InventoryAdjustmentResponse(**_to_response(a)) for a in adjustments]

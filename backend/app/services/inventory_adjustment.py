@@ -23,6 +23,7 @@ from sqlalchemy import select, func, text, or_, cast, String
 from sqlalchemy.orm import Session, joinedload
 
 from app.utils.advisory_locks import next_number
+from app.utils.search import exact_number
 from app.models.inventory_adjustment import InventoryAdjustment, VALID_ADJUSTMENT_TYPES
 from app.models.inventory_movement import InventoryMovement
 from app.models.material import Material
@@ -699,6 +700,24 @@ class CRUDInventoryAdjustment:
             )
         return adjustment
 
+    @staticmethod
+    def _search_condition(term: str):
+        """Numero, material (codigo y nombre), bodega, motivo y notas."""
+        number = exact_number(term)
+        if number is not None:
+            return InventoryAdjustment.adjustment_number == number
+
+        def has(column):
+            return column.icontains(term, autoescape=True)
+
+        return or_(
+            has(cast(InventoryAdjustment.adjustment_number, String)),
+            has(InventoryAdjustment.reason),
+            has(InventoryAdjustment.notes),
+            InventoryAdjustment.material.has(or_(has(Material.code), has(Material.name))),
+            InventoryAdjustment.warehouse.has(has(Warehouse.name)),
+        )
+
     def get_multi(
         self,
         db: Session,
@@ -713,6 +732,7 @@ class CRUDInventoryAdjustment:
         exclude_migration_seeds: bool = False,
         sort_by: Optional[str] = None,
         sort_dir: str = "desc",
+        search: Optional[str] = None,
     ) -> tuple[List[InventoryAdjustment], int]:
         """Listar ajustes con filtros y paginacion.
 
@@ -737,6 +757,9 @@ class CRUDInventoryAdjustment:
             query = query.where(
                 ~InventoryAdjustment.reason.ilike("Carga inicial migracion%")
             )
+        term = (search or "").strip()
+        if term:
+            query = query.where(self._search_condition(term))
 
         count_query = select(func.count()).select_from(query.subquery())
         total = db.scalar(count_query)
