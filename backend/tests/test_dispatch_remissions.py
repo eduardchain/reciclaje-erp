@@ -761,10 +761,13 @@ class TestPasaMano:
         self, client, org_headers, dest, mat, sidoc, osleido,
     ):
         rid = self._shared(client, org_headers, dest, mat, osleido)
+        # Una cancelada antes: no se avisa de ella.
+        old = _double_entry(client, org_headers, rid, osleido, sidoc, mat)
+        assert client.patch(f"{DOUBLE_ENTRIES}/{old['id']}/cancel", headers=org_headers).status_code == 200
         made = _double_entry(client, org_headers, rid, osleido, sidoc, mat)
         r = client.post(f"{URL}/{rid}/annul", headers=org_headers, json={"reason": "no salio"})
         assert r.status_code == 200, r.text
-        assert len(r.json()["warnings"]) == 1
+        assert len(r.json()["warnings"]) == 1, r.json()["warnings"]
         assert f"#{made['double_entry_number']}" in r.json()["warnings"][0]
         # La doble partida no se toca.
         assert client.get(f"{DOUBLE_ENTRIES}/{made['id']}", headers=org_headers).json()["status"] == "registered"
