@@ -1,8 +1,8 @@
 # Matriz de plantado — Traslados: línea aportante con 0 kg (commiteada ANTES del código)
 
-Base: plan v1.2 (`495f5bf`, §7). «Debe caer» es por test del plan (T1–T10); los tests nuevos se nombran `test_tN_…` en
-`backend/tests/test_sac_traslado_cero.py` (T1–T9), los re-semantizados T7a/T7b siguen en `test_sac_transfer_effects_preview.py`
-y T10 es la prueba de frontend. P1, P3 y P8 son de vía compartida: se escriben «al menos estos». Se mide NÚMERO y motivo de caída.
+Base: plan v1.2 (`495f5bf`, §7). «Debe caer» es por test del plan (T1–T10); T1–T9 viven en `backend/tests/test_sac_transfer_effects_preview.py` (clases `TestKgCero`, con T7a/T7b re-semantizados, y
+`TestLineaEnCero`, nombrados `test_tN_…`; en el mismo archivo porque ahí están los fixtures). T8 es la no regresión que ya existía
+(`test_t7c_…` y `test_t7d_…`). T10 es el arnés U de frontend (`u_casos.ts`, esbuild + node), fuera del repo, con su sha256 en la entrega. P1, P3 y P8 son de vía compartida: se escriben «al menos estos». Se mide NÚMERO y motivo de caída.
 
 | P | Defecto plantado | Debe caer | Vía compartida |
 |---|---|---|---|
