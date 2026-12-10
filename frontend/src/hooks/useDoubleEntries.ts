@@ -36,9 +36,10 @@ export function useCreateDoubleEntry() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (data: DoubleEntryCreate) => doubleEntryService.create(data),
-    onSuccess: () => {
+    onSuccess: (doubleEntry) => {
       invalidateAfterDoubleEntry(queryClient);
       toast.success("Doble partida registrada exitosamente");
+      doubleEntry.warnings?.forEach((w) => toast.warning(w, { duration: 8000 }));
     },
     onError: (error: unknown) => {
       toast.error(getApiErrorMessage(error, "Error al registrar la doble partida"));
@@ -51,9 +52,10 @@ export function useEditDoubleEntry() {
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: DoubleEntryFullUpdate }) =>
       doubleEntryService.edit(id, data),
-    onSuccess: () => {
+    onSuccess: (doubleEntry) => {
       invalidateAfterDoubleEntry(queryClient);
       toast.success("Doble partida actualizada exitosamente");
+      doubleEntry.warnings?.forEach((w) => toast.warning(w, { duration: 8000 }));
     },
     onError: (error: unknown) => {
       toast.error(getApiErrorMessage(error, "Error al actualizar la doble partida"));

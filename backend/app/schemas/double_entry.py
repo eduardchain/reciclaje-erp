@@ -129,6 +129,51 @@ class DoubleEntryFullUpdate(BaseModel):
         return self
 
 
+class DoubleEntrySimilarLine(BaseModel):
+    """Material y cantidad de la doble partida que se va a guardar."""
+    material_id: UUID
+    quantity: Decimal = Field(..., gt=0)
+
+    model_config = {"extra": "forbid"}
+
+
+class DoubleEntrySimilarRequest(BaseModel):
+    """Consulta previa: ¿ya hay una doble partida parecida a esta?"""
+    supplier_id: UUID
+    customer_id: UUID
+    date: date_type
+    vehicle_plate: Optional[str] = Field(None, max_length=20)
+    invoice_number: Optional[str] = Field(None, max_length=50)
+    lines: List[DoubleEntrySimilarLine] = Field(..., min_length=1)
+    exclude_id: Optional[UUID] = Field(None, description="La que se esta editando")
+
+    model_config = {"extra": "forbid"}
+
+
+class QuantityByUnit(BaseModel):
+    unit: str
+    quantity: float
+
+
+class DoubleEntrySimilarMatch(BaseModel):
+    """Una doble partida parecida. Sin precios: la ve quien captura."""
+    id: UUID
+    double_entry_number: int
+    date: date_type
+    status: str
+    vehicle_plate: Optional[str] = None
+    invoice_number: Optional[str] = None
+    quantities: List[QuantityByUnit]
+
+    @field_serializer('date')
+    def serialize_date_as_noon_utc(self, value: date_type) -> str:
+        return datetime.combine(value, time(12, 0), tzinfo=timezone.utc).isoformat()
+
+
+class DoubleEntrySimilarResponse(BaseModel):
+    matches: List[DoubleEntrySimilarMatch]
+
+
 class DoubleEntryResponse(BaseModel):
     """Schema completo de respuesta de doble partida."""
     id: UUID
@@ -173,6 +218,9 @@ class DoubleEntryResponse(BaseModel):
 
     # Comisiones de la venta vinculada
     commissions: List[SaleCommissionResponse] = Field(default_factory=list)
+
+    # Avisos no bloqueantes; solo los llenan crear y editar
+    warnings: List[str] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
 

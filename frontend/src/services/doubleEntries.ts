@@ -4,6 +4,8 @@ import type {
   DoubleEntryCreate,
   DoubleEntryFullUpdate,
   DoubleEntryLiquidateRequest,
+  DoubleEntrySimilarMatch,
+  DoubleEntrySimilarRequest,
   PaginatedDoubleEntryResponse,
 } from "@/types/double-entry";
 
@@ -40,6 +42,14 @@ export const doubleEntryService = {
 
   edit: async (id: string, data: DoubleEntryFullUpdate): Promise<DoubleEntryResponse> => {
     const response = await apiClient.patch<DoubleEntryResponse>(`/api/v1/double-entries/${id}`, data);
+    return response.data;
+  },
+
+  checkSimilar: async (data: DoubleEntrySimilarRequest): Promise<{ matches: DoubleEntrySimilarMatch[] }> => {
+    const response = await apiClient.post<{ matches: DoubleEntrySimilarMatch[] }>(
+      "/api/v1/double-entries/check-similar",
+      data,
+    );
     return response.data;
   },
 

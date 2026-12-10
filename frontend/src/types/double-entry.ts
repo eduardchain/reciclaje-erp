@@ -29,6 +29,31 @@ export interface DoubleEntryLineResponse {
 }
 
 // ============================================================================
+// Aviso de pasa mano repetido
+// ============================================================================
+
+export interface DoubleEntrySimilarRequest {
+  supplier_id: string;
+  customer_id: string;
+  date: string;
+  vehicle_plate?: string | null;
+  invoice_number?: string | null;
+  lines: { material_id: string; quantity: number }[];
+  /** La que se está editando */
+  exclude_id?: string;
+}
+
+export interface DoubleEntrySimilarMatch {
+  id: string;
+  double_entry_number: number;
+  date: string;
+  status: DoubleEntryStatus;
+  vehicle_plate: string | null;
+  invoice_number: string | null;
+  quantities: { unit: string; quantity: number }[];
+}
+
+// ============================================================================
 // DoubleEntry schemas
 // ============================================================================
 
@@ -101,6 +126,8 @@ export interface DoubleEntryResponse extends BaseEntity {
   supplier_name: string;
   customer_name: string;
   commissions: SaleCommissionResponse[];
+  /** Avisos no bloqueantes; solo los llenan crear y editar */
+  warnings: string[];
   // Audit fields
   created_by: string | null;
   liquidated_at: string | null;

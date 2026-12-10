@@ -6,7 +6,9 @@ Business Rules (2-step workflow):
 - LIQUIDAR: Confirma precios, actualiza balances proveedor/cliente, paga comisiones.
 - Material does NOT enter inventory (no stock movements) en ningun paso.
 """
-from datetime import date, datetime, time, timezone
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Optional, List
 from uuid import UUID
@@ -25,11 +27,92 @@ from app.models.third_party import ThirdParty
 from app.models.money_movement import MoneyMovement
 from app.schemas.double_entry import (
     DoubleEntryCreate, DoubleEntryUpdate, DoubleEntryFullUpdate,
-    DoubleEntryLiquidateLineUpdate,
+    DoubleEntryLiquidateLineUpdate, DoubleEntrySimilarRequest,
 )
 from app.schemas.sale import SaleCommissionCreate
 from app.services.base import CRUDBase
 from app.services.money_movement import money_movement as mm_service
+
+
+# ============================================================================
+# Aviso de pasa mano repetido
+#
+# Caso real (Costa): el mismo viaje se capturo dos veces con una semana de
+# diferencia y las dos quedaron liquidadas. Es solo un AVISO, nunca bloquea.
+# ============================================================================
+
+SIMILAR_DAYS = 3
+SIMILAR_QTY_TOLERANCE = Decimal("0.02")  # sobre la cantidad mayor
+SIMILAR_WARNING_LIMIT = 3
+
+
+def reference_key(text: Optional[str]) -> Optional[str]:
+    """
+    Placa o factura que sirve para reconocer un viaje, normalizada.
+
+    Util = 3 o mas letras/numeros con algun digito distinto de cero. Asi quedan
+    fuera los rellenos ("N/A", "-", "0000", "S/P") y los nombres de lugar.
+    """
+    key = re.sub(r"[^A-Z0-9]", "", (text or "").upper())
+    return key if len(key) >= 3 and re.search(r"[1-9]", key) else None
+
+
+@dataclass(frozen=True)
+class TripKey:
+    """Lo que se compara de una doble partida. Dos claves iguales = nada cambio."""
+    supplier_id: UUID
+    customer_id: UUID
+    date: date
+    references: frozenset
+    quantities: dict  # material_id -> cantidad SUMADA (Decimal)
+
+
+def trip_key(supplier_id, customer_id, when, vehicle_plate, invoice_number, lines) -> TripKey:
+    quantities: dict = {}
+    for line in lines:
+        quantities[line.material_id] = quantities.get(line.material_id, Decimal("0")) + Decimal(str(line.quantity))
+    references = {reference_key(vehicle_plate), reference_key(invoice_number)} - {None}
+    return TripKey(supplier_id, customer_id, when, frozenset(references), quantities)
+
+
+def _key_of(de: DoubleEntry) -> TripKey:
+    return trip_key(de.supplier_id, de.customer_id, de.date, de.vehicle_plate, de.invoice_number, de.lines)
+
+
+def _edited_key(current: DoubleEntry, obj_in) -> TripKey:
+    """La clave que quedaria al editar: igual que `edit`, un campo en None no cambia."""
+    def pick(field):
+        value = getattr(obj_in, field)
+        return getattr(current, field) if value is None else value
+
+    return trip_key(
+        pick("supplier_id"), pick("customer_id"), pick("date"),
+        pick("vehicle_plate"), pick("invoice_number"), pick("lines"),
+    )
+
+
+def quantities_by_unit(de: DoubleEntry) -> list[tuple[str, Decimal]]:
+    """Total por unidad de medida: nunca se suman unidades distintas."""
+    totals: dict = {}
+    for line in de.lines:
+        unit = (line.material.default_unit if line.material else None) or "kg"
+        totals[unit] = totals.get(unit, Decimal("0")) + line.quantity
+    return sorted(totals.items())
+
+
+def _similar_warnings(matches: list[DoubleEntry]) -> list[str]:
+    states = {"registered": "registrada", "liquidated": "liquidada"}
+    messages = []
+    for de in matches[:SIMILAR_WARNING_LIMIT]:
+        reference = next(t.strip() for t in (de.vehicle_plate, de.invoice_number) if reference_key(t))
+        quantity = " + ".join(f"{total.normalize():f} {unit}" for unit, total in quantities_by_unit(de))
+        messages.append(
+            f"Se parece a la doble partida #{de.double_entry_number} ({de.date:%d/%m/%Y}, {reference}, "
+            f"{quantity}, {states.get(de.status, de.status)}). Revise que no sea la misma operación."
+        )
+    if len(matches) > SIMILAR_WARNING_LIMIT:
+        messages.append(f"Y {len(matches) - SIMILAR_WARNING_LIMIT} más parecidas.")
+    return messages
 
 
 class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate]):
@@ -54,6 +137,74 @@ class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate
         ]
 
     # ========================================================================
+    # PARECIDAS (aviso de pasa mano repetido)
+    # ========================================================================
+
+    def find_similar(
+        self,
+        db: Session,
+        organization_id: UUID,
+        key: TripKey,
+        exclude_id: Optional[UUID] = None,
+    ) -> list[DoubleEntry]:
+        """
+        Dobles partidas vivas que parecen el mismo viaje que `key`, la mas reciente primero.
+
+        Mismo proveedor, cliente y materiales, una referencia en comun, fecha a
+        ±SIMILAR_DAYS y cada material dentro de ±SIMILAR_QTY_TOLERANCE.
+        """
+        if not key.references:
+            return []
+        query = (
+            select(DoubleEntry)
+            .options(joinedload(DoubleEntry.lines).joinedload(DoubleEntryLine.material))
+            .where(
+                DoubleEntry.organization_id == organization_id,
+                DoubleEntry.status != "cancelled",
+                DoubleEntry.supplier_id == key.supplier_id,
+                DoubleEntry.customer_id == key.customer_id,
+                DoubleEntry.date >= key.date - timedelta(days=SIMILAR_DAYS),
+                DoubleEntry.date <= key.date + timedelta(days=SIMILAR_DAYS),
+            )
+            .order_by(DoubleEntry.date.desc(), DoubleEntry.double_entry_number.desc())
+        )
+        if exclude_id is not None:
+            query = query.where(DoubleEntry.id != exclude_id)
+
+        matches = []
+        for candidate in db.scalars(query).unique():
+            other = _key_of(candidate)
+            if other.quantities.keys() != key.quantities.keys() or not (other.references & key.references):
+                continue
+            if all(
+                abs(quantity - other.quantities[material]) <= SIMILAR_QTY_TOLERANCE * max(quantity, other.quantities[material])
+                for material, quantity in key.quantities.items()
+            ):
+                matches.append(candidate)
+        return matches
+
+    def check_similar(
+        self,
+        db: Session,
+        organization_id: UUID,
+        data: DoubleEntrySimilarRequest,
+    ) -> list[DoubleEntry]:
+        """Consulta previa de la pantalla (solo lectura). Al editar, sin cambios no hay aviso."""
+        current = None
+        if data.exclude_id is not None:
+            current = self.get(db, data.exclude_id, organization_id)
+        if current is None:
+            key = trip_key(
+                data.supplier_id, data.customer_id, data.date,
+                data.vehicle_plate, data.invoice_number, data.lines,
+            )
+        else:
+            key = _edited_key(current, data)
+            if key == _key_of(current):
+                return []
+        return self.find_similar(db, organization_id, key, exclude_id=data.exclude_id)
+
+    # ========================================================================
     # CREATE (Registro — sin efectos financieros)
     # ========================================================================
 
@@ -62,11 +213,15 @@ class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate
         db: Session,
         obj_in: DoubleEntryCreate,
         organization_id: UUID,
-        user_id: UUID = None
+        user_id: UUID = None,
+        *,
+        warnings_out: Optional[list] = None,
     ) -> DoubleEntry:
         """
         Registrar doble partida con multiples materiales.
         SIN efectos financieros (balances, comisiones).
+
+        `warnings_out` recibe los avisos de pasa mano parecido (no bloquean).
         """
         # Step 1: Generar numero secuencial
         double_entry_number = self._generate_double_entry_number(db, organization_id)
@@ -99,6 +254,15 @@ class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate
 
         # Step 5: Validar materiales y calcular totales
         purchase_total, sale_total = self._validate_and_calc_totals(db, obj_in.lines, organization_id)
+
+        # Parecidas: se buscan antes de escribir y con el lock del consecutivo ya
+        # tomado (Step 1), para que dos capturas simultaneas se vean.
+        if warnings_out is not None:
+            key = trip_key(
+                obj_in.supplier_id, obj_in.customer_id, obj_in.date,
+                obj_in.vehicle_plate, obj_in.invoice_number, obj_in.lines,
+            )
+            warnings_out.extend(_similar_warnings(self.find_similar(db, organization_id, key)))
 
         print(f"🔄 Registering double-entry #{double_entry_number} ({len(obj_in.lines)} lineas)")
 
@@ -383,6 +547,8 @@ class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate
         obj_in: DoubleEntryFullUpdate,
         organization_id: UUID,
         user_id: UUID = None,
+        *,
+        warnings_out: Optional[list] = None,
     ) -> DoubleEntry:
         """Editar doble partida registrada (lineas, terceros, comisiones, metadata)."""
         double_entry = db.query(DoubleEntry).options(
@@ -403,6 +569,15 @@ class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate
 
         purchase = db.get(Purchase, double_entry.purchase_id)
         sale = db.get(Sale, double_entry.sale_id)
+
+        # Parecidas: antes de escribir, y solo si cambio algo de lo que se compara
+        # (la pantalla manda siempre el cuerpo completo).
+        if warnings_out is not None:
+            key = _edited_key(double_entry, obj_in)
+            if key != _key_of(double_entry):
+                warnings_out.extend(_similar_warnings(
+                    self.find_similar(db, organization_id, key, exclude_id=double_entry.id)
+                ))
 
         # Validar terceros si cambian
         new_supplier_id = obj_in.supplier_id or double_entry.supplier_id
