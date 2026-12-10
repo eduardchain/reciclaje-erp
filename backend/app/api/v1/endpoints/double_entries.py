@@ -15,16 +15,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, require_permission
+from app.api.deps import get_db, require_any_permission, require_permission
 from app.models.double_entry import DoubleEntry
 from app.schemas.double_entry import (
     DoubleEntryCreate,
     DoubleEntryFullUpdate,
     DoubleEntryLiquidateRequest,
     DoubleEntryResponse,
+    DoubleEntrySimilarRequest,
+    DoubleEntrySimilarResponse,
     PaginatedDoubleEntryResponse,
 )
-from app.services.double_entry import double_entry as double_entry_service
+from app.services.double_entry import double_entry as double_entry_service, quantities_by_unit
 
 # Setup logging
 logger = logging.getLogger(__name__)
@@ -107,11 +109,13 @@ async def create_double_entry(
 ) -> DoubleEntryResponse:
     """Registrar nueva doble partida."""
     try:
+        warnings: list[str] = []
         double_entry_obj = double_entry_service.create(
             db=db,
             obj_in=double_entry_in,
             organization_id=org_context["organization_id"],
             user_id=org_context["user_id"],
+            warnings_out=warnings,
         )
 
         # Reload with eager loading to get all relationships
@@ -122,6 +126,7 @@ async def create_double_entry(
         )
 
         response_data = _enrich_double_entry_response(double_entry_obj)
+        response_data["warnings"] = warnings
 
         logger.info(
             f"Double-entry #{double_entry_obj.double_entry_number} registered by user {org_context['user_id']} "
@@ -149,6 +154,32 @@ async def create_double_entry(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Ocurrió un error inesperado",
         )
+
+
+@router.post(
+    "/check-similar",
+    response_model=DoubleEntrySimilarResponse,
+    summary="Buscar dobles partidas parecidas antes de guardar (solo lectura)",
+)
+async def check_similar_double_entries(
+    data: DoubleEntrySimilarRequest,
+    db: Session = Depends(get_db),
+    org_context: dict = Depends(require_any_permission("double_entries.create", "double_entries.edit")),
+) -> DoubleEntrySimilarResponse:
+    """Aviso de pasa mano repetido: no bloquea, la pantalla pregunta antes de guardar."""
+    matches = double_entry_service.check_similar(db, org_context["organization_id"], data)
+    return DoubleEntrySimilarResponse(matches=[
+        {
+            "id": de.id,
+            "double_entry_number": de.double_entry_number,
+            "date": de.date,
+            "status": de.status,
+            "vehicle_plate": de.vehicle_plate,
+            "invoice_number": de.invoice_number,
+            "quantities": [{"unit": unit, "quantity": total} for unit, total in quantities_by_unit(de)],
+        }
+        for de in matches
+    ])
 
 
 @router.get(
@@ -481,12 +512,14 @@ async def edit_double_entry(
 ) -> DoubleEntryResponse:
     """Editar doble partida registrada."""
     try:
+        warnings: list[str] = []
         double_entry_obj = double_entry_service.edit(
             db=db,
             double_entry_id=double_entry_id,
             obj_in=double_entry_update,
             organization_id=org_context["organization_id"],
             user_id=org_context["user_id"],
+            warnings_out=warnings,
         )
 
         # Reload with eager loading
@@ -497,6 +530,7 @@ async def edit_double_entry(
         )
 
         response_data = _enrich_double_entry_response(double_entry_obj)
+        response_data["warnings"] = warnings
 
         return DoubleEntryResponse(**response_data)
 
