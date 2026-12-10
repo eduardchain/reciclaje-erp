@@ -15,7 +15,7 @@ import { MoneyInput } from "@/components/shared/MoneyInput";
 import { FormLineGrid, lineLabelClass } from "@/components/shared/FormLineGrid";
 import { useCreateTransformation } from "@/hooks/useInventory";
 import { useMaterials, useWarehouses } from "@/hooks/useMasterData";
-import { toLocalDateInput } from "@/utils/formatters";
+import { toLocalDateInput, formatQty2 } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
 import { cn } from "@/utils";
 
@@ -200,8 +200,8 @@ export default function TransformationCreatePage() {
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div className="text-sm">
                 <p className="text-slate-700">
-                  Se consumen <span className="font-semibold">{sourceQuantity.toFixed(2)} {sourceUnit}</span> de origen
-                  {" → "}se producen <span className="font-semibold">{totalDestQty.toFixed(2)}</span> en destinos.
+                  Se consumen <span className="font-semibold">{formatQty2(sourceQuantity)} {sourceUnit}</span> de origen
+                  {" → "}se producen <span className="font-semibold">{formatQty2(totalDestQty)}</span> en destinos.
                 </p>
                 <p className="text-indigo-700 mt-1">
                   Transformacion con cambio de unidad — no aplica balance de masa. La merma de peso se registra como un material destino (ej: "Basura").
@@ -222,14 +222,14 @@ export default function TransformationCreatePage() {
                 <MoneyInput value={wasteQuantity} onChange={setWasteQuantity} decimals={2} />
               </div>
               <div className="text-sm">
-                <p className="text-slate-500">Origen: <span className="font-medium">{sourceQuantity.toFixed(2)}</span></p>
-                <p className="text-slate-500">Destinos: <span className="font-medium">{totalDestQty.toFixed(2)}</span></p>
-                <p className="text-slate-500">Merma: <span className="font-medium">{wasteQuantity.toFixed(2)}</span></p>
+                <p className="text-slate-500">Origen: <span className="font-medium">{formatQty2(sourceQuantity)}</span></p>
+                <p className="text-slate-500">Destinos: <span className="font-medium">{formatQty2(totalDestQty)}</span></p>
+                <p className="text-slate-500">Merma: <span className="font-medium">{formatQty2(wasteQuantity)}</span></p>
               </div>
               <div className="md:col-span-2 text-right">
                 <p className="text-sm text-slate-500">Balance</p>
                 <p className={`text-2xl font-bold ${isBalanced ? "text-emerald-700" : "text-red-700"}`}>
-                  {isBalanced ? "Cuadra" : `Diferencia: ${balance.toFixed(2)}`}
+                  {isBalanced ? "Cuadra" : `Diferencia: ${formatQty2(balance)}`}
                 </p>
               </div>
             </div>

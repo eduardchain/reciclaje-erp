@@ -14,7 +14,7 @@ import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { AttachmentsPanel } from "@/components/shared/AttachmentsPanel";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useTransformation, useAnnulTransformation } from "@/hooks/useInventory";
-import { formatCurrency, formatDate } from "@/utils/formatters";
+import { formatCurrency, formatDate, formatQty2 } from "@/utils/formatters";
 
 const statusBorderMap: Record<string, string> = {
   completed: "border-t-[3px] border-t-emerald-400",
@@ -54,7 +54,7 @@ export default function TransformationDetailPage() {
           <CardContent className="space-y-3 text-sm">
             <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-3"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Material</span><span className="sm:text-right">{t.source_material_code} - {t.source_material_name}</span></div>
             <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-3"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Bodega</span><span className="sm:text-right">{t.source_warehouse_name}</span></div>
-            <div className="flex justify-between gap-3"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Cantidad</span><span className="font-medium tabular-nums">{t.source_quantity.toFixed(2)}</span></div>
+            <div className="flex justify-between gap-3"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Cantidad</span><span className="font-medium tabular-nums">{formatQty2(t.source_quantity)}</span></div>
             <div className="flex justify-between gap-3"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Costo Unit.</span><span className="tabular-nums">{formatCurrency(t.source_unit_cost)}</span></div>
             <div className="flex justify-between gap-3"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Valor Total</span><span className="font-bold tabular-nums">{formatCurrency(t.source_total_value)}</span></div>
           </CardContent>
@@ -63,7 +63,7 @@ export default function TransformationDetailPage() {
         <Card className="shadow-sm">
           <CardHeader><CardTitle className="text-sm font-semibold uppercase tracking-wider text-slate-500">Merma y Distribucion</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-sm">
-            <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Merma</span><span className="tabular-nums text-orange-600">{t.waste_quantity.toFixed(2)}</span></div>
+            <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Merma</span><span className="tabular-nums text-orange-600">{formatQty2(t.waste_quantity)}</span></div>
             <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Valor Merma</span><span>{formatCurrency(t.waste_value)}</span></div>
             <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Distribucion</span><span>{t.cost_distribution === "average_cost" ? "Costo Promedio" : t.cost_distribution === "proportional_weight" ? "Proporcional" : "Manual"}</span></div>
           </CardContent>
@@ -99,7 +99,7 @@ export default function TransformationDetailPage() {
                   <TableRow key={line.id}>
                     <TableCell>{line.destination_material_code} - {line.destination_material_name}</TableCell>
                     <TableCell>{line.destination_warehouse_name}</TableCell>
-                    <TableCell className="text-right tabular-nums">{line.quantity.toFixed(2)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{formatQty2(line.quantity)}</TableCell>
                     <TableCell className="text-right">{formatCurrency(line.unit_cost)}</TableCell>
                     <TableCell className="text-right font-medium">{formatCurrency(line.total_cost)}</TableCell>
                   </TableRow>

@@ -9,7 +9,7 @@ import { PageHeader } from "@/components/shared/PageHeader";
 import { DataTable } from "@/components/shared/DataTable";
 import { KpiCard } from "@/components/shared/KpiCard";
 import { useTransitStock } from "@/hooks/useInventory";
-import { formatDate } from "@/utils/formatters";
+import { formatDate, formatQty2, formatNumber } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
 import type { TransitPurchaseItem, TransitSaleItem } from "@/types/inventory";
 import type { MetricCard } from "@/types/reports";
@@ -20,7 +20,7 @@ const purchaseColumns: ColumnDef<TransitPurchaseItem, unknown>[] = [
   { accessorKey: "supplier_name", header: "Proveedor" },
   { accessorKey: "material_code", header: "Codigo", cell: ({ row }) => <span className="font-medium">{row.original.material_code}</span> },
   { accessorKey: "material_name", header: "Material" },
-  { accessorKey: "quantity", header: "Cantidad", cell: ({ row }) => <span className="tabular-nums font-medium">{row.original.quantity.toFixed(2)}</span> },
+  { accessorKey: "quantity", header: "Cantidad", cell: ({ row }) => <span className="tabular-nums font-medium">{formatQty2(row.original.quantity)}</span> },
 ];
 
 const saleColumns: ColumnDef<TransitSaleItem, unknown>[] = [
@@ -29,7 +29,7 @@ const saleColumns: ColumnDef<TransitSaleItem, unknown>[] = [
   { accessorKey: "customer_name", header: "Cliente" },
   { accessorKey: "material_code", header: "Codigo", cell: ({ row }) => <span className="font-medium">{row.original.material_code}</span> },
   { accessorKey: "material_name", header: "Material" },
-  { accessorKey: "quantity", header: "Cantidad", cell: ({ row }) => <span className="tabular-nums font-medium">{row.original.quantity.toFixed(2)}</span> },
+  { accessorKey: "quantity", header: "Cantidad", cell: ({ row }) => <span className="tabular-nums font-medium">{formatQty2(row.original.quantity)}</span> },
 ];
 
 export default function TransitPage() {
@@ -58,7 +58,7 @@ export default function TransitPage() {
         </div>
       ) : (
         <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-          <KpiCard label="Stock en Transito" metric={kpis.transit} icon={<Truck className="h-4 w-4" />} accentColor="amber" formatValue={(n) => n.toFixed(2) + " kg"} />
+          <KpiCard label="Stock en Transito" metric={kpis.transit} icon={<Truck className="h-4 w-4" />} accentColor="amber" formatValue={(n) => formatQty2(n) + " kg"} />
           <KpiCard label="Compras Pendientes" metric={kpis.purchases} icon={<ShoppingCart className="h-4 w-4" />} accentColor="blue" formatValue={(n) => String(n)} />
           <KpiCard label="Ventas Pendientes" metric={kpis.sales} icon={<DollarSign className="h-4 w-4" />} accentColor="emerald" formatValue={(n) => String(n)} />
         </div>
@@ -79,7 +79,7 @@ export default function TransitPage() {
                 <div key={alert.material_code} className="flex justify-between text-sm py-1 border-b border-amber-200 last:border-0">
                   <span className="font-medium text-amber-900">{alert.material_code} - {alert.material_name}</span>
                   <span className="text-amber-700">
-                    {alert.stock_transit.toFixed(0)} kg en transito ({(alert.ratio * 100).toFixed(0)}% del liquidado)
+                    {formatNumber(Number(alert.stock_transit.toFixed(0)))} kg en transito ({(alert.ratio * 100).toFixed(0)}% del liquidado)
                   </span>
                 </div>
               ))}
@@ -116,7 +116,7 @@ export default function TransitPage() {
                 <div className="mt-1 text-sm font-medium truncate">{p.supplier_name}</div>
                 <div className="mt-1 flex items-center justify-between gap-2 text-xs">
                   <span className="text-slate-600 truncate">{p.material_code} - {p.material_name}</span>
-                  <span className="tabular-nums font-medium shrink-0">{p.quantity.toFixed(2)} kg</span>
+                  <span className="tabular-nums font-medium shrink-0">{formatQty2(p.quantity)} kg</span>
                 </div>
               </div>
             )}
@@ -152,7 +152,7 @@ export default function TransitPage() {
                 <div className="mt-1 text-sm font-medium truncate">{s.customer_name}</div>
                 <div className="mt-1 flex items-center justify-between gap-2 text-xs">
                   <span className="text-slate-600 truncate">{s.material_code} - {s.material_name}</span>
-                  <span className="tabular-nums font-medium shrink-0">{s.quantity.toFixed(2)} kg</span>
+                  <span className="tabular-nums font-medium shrink-0">{formatQty2(s.quantity)} kg</span>
                 </div>
               </div>
             )}

@@ -19,7 +19,7 @@ import { MovementListCard } from "@/components/shared/MovementListCard";
 import { PurchaseLink, SaleLink, TransformationLink, AdjustmentLink, InboundOrderLink } from "@/components/shared/EntityLink";
 import { useInventoryMovements } from "@/hooks/useInventory";
 import { useMaterials, useWarehouses } from "@/hooks/useMasterData";
-import { formatCurrency, formatDate } from "@/utils/formatters";
+import { formatCurrency, formatDate, formatQty2 } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
 import type { MovementItem } from "@/types/inventory";
 import type { MetricCard } from "@/types/reports";
@@ -112,7 +112,7 @@ export default function MovementHistoryPage() {
     }
 
     base.push(
-      { accessorKey: "quantity", header: "Cantidad", enableSorting: true, cell: ({ row }) => <span className={`font-medium tabular-nums ${row.original.quantity >= 0 ? "text-emerald-700" : "text-red-700"}`}>{row.original.quantity >= 0 ? "+" : ""}{row.original.quantity.toFixed(2)}</span> },
+      { accessorKey: "quantity", header: "Cantidad", enableSorting: true, cell: ({ row }) => <span className={`font-medium tabular-nums ${row.original.quantity >= 0 ? "text-emerald-700" : "text-red-700"}`}>{row.original.quantity >= 0 ? "+" : ""}{formatQty2(row.original.quantity)}</span> },
       { accessorKey: "unit_cost", header: "Costo Unit.", enableSorting: true, cell: ({ row }) => formatCurrency(row.original.unit_cost) },
     );
 
@@ -126,7 +126,7 @@ export default function MovementHistoryPage() {
             if (balance === null) return "-";
             return (
               <span className={`tabular-nums font-medium ${balance < 0 ? "text-red-600" : ""}`}>
-                {balance.toFixed(2)}
+                {formatQty2(balance)}
               </span>
             );
           },
@@ -253,10 +253,10 @@ export default function MovementHistoryPage() {
           };
           const extras = (
             <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600">
-              <span><span className="text-slate-400">Cant:</span> <span className={`tabular-nums font-medium ${isInflow ? "text-emerald-700" : "text-red-700"}`}>{isInflow ? "+" : ""}{m.quantity.toFixed(2)}</span></span>
+              <span><span className="text-slate-400">Cant:</span> <span className={`tabular-nums font-medium ${isInflow ? "text-emerald-700" : "text-red-700"}`}>{isInflow ? "+" : ""}{formatQty2(m.quantity)}</span></span>
               {m.warehouse_name && <span><span className="text-slate-400">Bodega:</span> {m.warehouse_name}</span>}
               {m.unit_cost > 0 && <span><span className="text-slate-400">Costo:</span> {formatCurrency(m.unit_cost)}</span>}
-              {materialFilter && m.balance_after !== null && <span><span className="text-slate-400">Balance:</span> <span className={m.balance_after < 0 ? "text-red-600" : ""}>{m.balance_after.toFixed(2)}</span></span>}
+              {materialFilter && m.balance_after !== null && <span><span className="text-slate-400">Balance:</span> <span className={m.balance_after < 0 ? "text-red-600" : ""}>{formatQty2(m.balance_after)}</span></span>}
             </div>
           );
           return (
