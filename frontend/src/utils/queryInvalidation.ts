@@ -48,6 +48,8 @@ export const invalidateAfterSaleLiquidateOrCancel = (qc: QueryClient) => {
 
 export const invalidateAfterDoubleEntry = (qc: QueryClient) => {
   qc.invalidateQueries({ queryKey: ["double-entries"] });
+  // La remisión de despacho muestra sus pasa mano y su estado.
+  qc.invalidateQueries({ queryKey: ["dispatch-remissions"] });
   qc.invalidateQueries({ queryKey: ["purchases"] });
   qc.invalidateQueries({ queryKey: ["sales"] });
   qc.invalidateQueries({ queryKey: ["money-movements"] });

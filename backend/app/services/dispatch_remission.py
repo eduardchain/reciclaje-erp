@@ -20,8 +20,10 @@ from app.models.dispatch_remission import (
     BillingCompany,
     DeliveryDestination,
     DispatchRemission,
+    DispatchRemissionDoubleEntry,
     DispatchRemissionLine,
 )
+from app.models.double_entry import DoubleEntry, DoubleEntryLine
 from app.models.fleet import Driver
 from app.models.material import Material
 from app.models.sale import Sale, SaleLine
@@ -37,7 +39,9 @@ from app.schemas.dispatch_remission import (
     RemissionUpdate,
     _check_dead_freight,
 )
+from app.schemas.double_entry import DoubleEntryCreate
 from app.schemas.sale import SaleFullUpdate
+from app.services.double_entry import double_entry as double_entry_service
 from app.services.remission_book import remission_key, remission_order
 from app.services.retention_entities import normalize_entity_name
 from app.services.sale import crud_sale as sale_service
@@ -69,6 +73,44 @@ def _day_end(d: date) -> datetime:
 
 def _label(r: DispatchRemission) -> str:
     return f"{r.doc_type} {r.number}"
+
+
+def sale_mismatch(remission: DispatchRemission) -> list[dict]:
+    """Materiales cuyos kilos de BODEGA no son los de la venta amarrada.
+
+    Solo materiales en kg. Si a un renglon de bodega le falta el peso, ese
+    material no se compara: una suma parcial acusaria una diferencia que no es.
+    """
+    sale = remission.sale
+    if sale is None or sale.status == "cancelled":
+        return []
+    materials, weighed, sold, unknown = {}, {}, {}, set()
+    for line in remission.lines:
+        if line.source != "bodega":
+            continue
+        materials[line.material_id] = line.material
+        if line.net_kg is None:
+            unknown.add(line.material_id)
+        else:
+            weighed[line.material_id] = weighed.get(line.material_id, Decimal("0")) + line.net_kg
+    for line in sale.lines:
+        materials[line.material_id] = line.material
+        sold[line.material_id] = sold.get(line.material_id, Decimal("0")) + line.quantity
+
+    rows = []
+    for material_id, material in materials.items():
+        if material_id in unknown or ((material.default_unit if material else None) or "kg") != "kg":
+            continue
+        remission_kg = weighed.get(material_id, Decimal("0"))
+        sale_quantity = sold.get(material_id, Decimal("0"))
+        if remission_kg != sale_quantity:
+            rows.append({
+                "material_id": material_id,
+                "material_name": material.name if material else None,
+                "remission_kg": float(remission_kg),
+                "sale_quantity": float(sale_quantity),
+            })
+    return sorted(rows, key=lambda row: (row["material_name"] or "", str(row["material_id"])))
 
 
 class DispatchRemissionService:
@@ -186,6 +228,16 @@ class DispatchRemissionService:
                 selectinload(DispatchRemission.sale).selectinload(Sale.warehouse),
                 selectinload(DispatchRemission.lines).selectinload(DispatchRemissionLine.material),
                 selectinload(DispatchRemission.lines).selectinload(DispatchRemissionLine.supplier),
+                *(
+                    selectinload(DispatchRemission.double_entry_links)
+                    .selectinload(DispatchRemissionDoubleEntry.double_entry)
+                    .selectinload(loader)
+                    for loader in (DoubleEntry.supplier, DoubleEntry.customer)
+                ),
+                selectinload(DispatchRemission.double_entry_links)
+                .selectinload(DispatchRemissionDoubleEntry.double_entry)
+                .selectinload(DoubleEntry.lines)
+                .selectinload(DoubleEntryLine.material),
             )
         )
 
@@ -286,15 +338,22 @@ class DispatchRemissionService:
 
     def annul(
         self, db: Session, remission_id: UUID, reason: str, organization_id: UUID, user_id: UUID
-    ) -> DispatchRemission:
+    ) -> tuple[DispatchRemission, list[str]]:
         remission = self.get(db, remission_id, organization_id)
         self._require_open(remission)
         remission.status = "anulada"
         remission.annulled_reason = reason
         remission.annulled_at = datetime.now(timezone.utc)
         remission.annulled_by = user_id
+        # Anular la remision no cancela sus pasa mano: se avisa.
+        warnings = [
+            f"El pasa mano #{link.double_entry.double_entry_number} de la remision sigue vigente: "
+            "si el viaje no salio, cancelelo en Pasa Mano."
+            for link in remission.double_entry_links
+            if link.double_entry.status != "cancelled"
+        ]
         self._commit(db)
-        return self.get(db, remission.id, organization_id)
+        return self.get(db, remission.id, organization_id), warnings
 
     # ------------------------------------------------------- venta y tercero
 
@@ -409,6 +468,61 @@ class DispatchRemissionService:
         remission.sale_id = sale.id
         remission.sale = sale
         return warnings
+
+    # ------------------------------------------------------------ pasa mano
+
+    def create_double_entry(
+        self, db: Session, remission_id: UUID, obj_in: DoubleEntryCreate, organization_id: UUID,
+        user_id: UUID, *, warnings_out: list[str],
+    ) -> DoubleEntry:
+        """La doble partida de un proveedor de la remision (y su liquidacion, si
+        se pide) y el amarre, en UNA transaccion.
+
+        La fila de la remision queda bloqueada hasta el commit: dos registros
+        simultaneos para el mismo proveedor se ven.
+        """
+        locked = db.execute(
+            select(DispatchRemission.id)
+            .where(DispatchRemission.id == remission_id, DispatchRemission.organization_id == organization_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if locked is None:
+            raise _err("Remision no encontrada", status.HTTP_404_NOT_FOUND)
+        remission = self.get(db, remission_id, organization_id)
+        self._require_open(remission)
+        suppliers = {ln.supplier_id: ln.supplier.name for ln in remission.lines if ln.supplier_id}
+        if obj_in.supplier_id not in suppliers:
+            raise _err(
+                f"El proveedor del pasa mano no tiene renglones en la remision {_label(remission)}",
+                status.HTTP_400_BAD_REQUEST,
+            )
+        for link in remission.double_entry_links:
+            other = link.double_entry
+            if other.supplier_id == obj_in.supplier_id and other.status != "cancelled":
+                raise _err(
+                    f"La remision ya tiene el pasa mano #{other.double_entry_number} de "
+                    f"«{suppliers[obj_in.supplier_id]}»: para registrar otro, cancele ese primero.",
+                    status.HTTP_409_CONFLICT,
+                )
+        try:
+            double_entry = double_entry_service.create(
+                db, obj_in, organization_id, user_id, warnings_out=warnings_out, commit=False
+            )
+            self._add_double_entry_link(db, organization_id, remission_id, double_entry.id)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        db.refresh(double_entry)
+        return double_entry
+
+    def _add_double_entry_link(
+        self, db: Session, organization_id: UUID, remission_id: UUID, double_entry_id: UUID
+    ) -> None:
+        db.add(DispatchRemissionDoubleEntry(
+            organization_id=organization_id, remission_id=remission_id, double_entry_id=double_entry_id
+        ))
+        db.flush()
 
     # ------------------------------------------------------------ lecturas
 

@@ -6,12 +6,14 @@ import type {
   DeliveryDestinationInput,
   Remission,
   RemissionCreate,
+  RemissionDoubleEntryResult,
   RemissionListResponse,
   RemissionOptions,
   RemissionStatus,
   RemissionUpdate,
   SaleSummary,
 } from "@/types/dispatch-remission";
+import type { DoubleEntryCreate } from "@/types/double-entry";
 
 // Router gated por `remissions_enabled`. Los números llegan como number (el
 // backend los serializa así), no hace falta coercionar.
@@ -57,6 +59,9 @@ export const dispatchRemissionService = {
 
   setThirdParty: async (id: string, thirdPartyId: string | null) =>
     (await apiClient.put<Remission>(`${BASE}/${id}/third-party`, { third_party_id: thirdPartyId })).data,
+
+  createDoubleEntry: async (id: string, payload: DoubleEntryCreate) =>
+    (await apiClient.post<RemissionDoubleEntryResult>(`${BASE}/${id}/double-entries`, payload)).data,
 
   pendingSales: async (filters: PendingSalesFilters = {}) =>
     (await apiClient.get<{ items: SaleSummary[]; total: number }>(`${BASE}/pending-sales`, { params: filters }))

@@ -10,12 +10,13 @@ from datetime import date
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_org_flag, require_permission
 from app.models.dispatch_remission import DispatchRemission
+from app.models.double_entry import DoubleEntry
 from app.models.sale import Sale
 from app.models.user import User
 from app.schemas.dispatch_remission import (
@@ -28,18 +29,23 @@ from app.schemas.dispatch_remission import (
     DestinationResponse,
     DestinationUpdate,
     NextNumberResponse,
+    LinkedDoubleEntry,
     PendingSalesResponse,
     RemissionAnnulRequest,
     RemissionCreate,
+    RemissionDoubleEntryResponse,
     RemissionLineResponse,
     RemissionListResponse,
     RemissionOptions,
     RemissionResponse,
     RemissionUpdate,
     SaleLineSummary,
+    SaleMismatch,
     SaleSummary,
 )
+from app.schemas.double_entry import DoubleEntryCreate
 from app.services.dispatch_remission import dispatch_remission_service as service
+from app.services.dispatch_remission import sale_mismatch
 
 router = APIRouter(dependencies=[Depends(require_org_flag("remissions_enabled"))])
 
@@ -76,6 +82,28 @@ def _sale_summary(sale: Sale) -> SaleSummary:
                 quantity=ln.quantity,
             )
             for ln in sale.lines
+        ],
+    )
+
+
+def _linked_double_entry(entry: DoubleEntry) -> LinkedDoubleEntry:
+    # Sin precios: logistica no los ve.
+    return LinkedDoubleEntry(
+        id=entry.id,
+        double_entry_number=entry.double_entry_number,
+        status=entry.status,
+        date=entry.date,
+        supplier_id=entry.supplier_id,
+        supplier_name=entry.supplier.name if entry.supplier else None,
+        customer_name=entry.customer.name if entry.customer else None,
+        lines=[
+            SaleLineSummary(
+                material_id=ln.material_id,
+                material_name=ln.material.name if ln.material else None,
+                unit=(ln.material.default_unit if ln.material else None) or "kg",
+                quantity=ln.quantity,
+            )
+            for ln in entry.lines
         ],
     )
 
@@ -147,6 +175,8 @@ def _enrich(r: DispatchRemission, names: dict, warnings: Optional[list[str]] = N
         annulled_by_name=names.get(r.annulled_by),
         created_at=r.created_at,
         created_by_name=names.get(r.created_by),
+        double_entries=[_linked_double_entry(link.double_entry) for link in r.double_entry_links],
+        sale_mismatch=[SaleMismatch(**row) for row in sale_mismatch(r)],
         warnings=warnings or [],
     )
 
@@ -302,8 +332,10 @@ def annul_remission(
     db: Session = Depends(get_db),
     context=Depends(require_permission(ANNUL)),
 ):
-    r = service.annul(db, remission_id, payload.reason, context["organization_id"], context["user"].id)
-    return _one(db, r)
+    r, warnings = service.annul(
+        db, remission_id, payload.reason, context["organization_id"], context["user"].id
+    )
+    return _one(db, r, warnings)
 
 
 @router.put("/{remission_id}/sale", response_model=RemissionResponse)
@@ -341,3 +373,34 @@ def set_third_party(
         db, remission_id, payload.third_party_id, context["organization_id"], context["user"].id
     )
     return _one(db, r)
+
+
+@router.post(
+    "/{remission_id}/double-entries",
+    response_model=RemissionDoubleEntryResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_remission_double_entry(
+    remission_id: UUID,
+    payload: DoubleEntryCreate,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW, "double_entries.create")),
+):
+    """Registrar el pasa mano de un proveedor desde la remision."""
+    if payload.auto_liquidate and not (
+        context["is_admin"] or "double_entries.liquidate" in context["user_permissions"]
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Liquidar el pasa mano necesita permiso de liquidar doble partidas",
+        )
+    warnings: list[str] = []
+    entry = service.create_double_entry(
+        db, remission_id, payload, context["organization_id"], context["user"].id, warnings_out=warnings
+    )
+    return RemissionDoubleEntryResponse(
+        id=entry.id,
+        double_entry_number=entry.double_entry_number,
+        status=entry.status,
+        warnings=warnings,
+    )

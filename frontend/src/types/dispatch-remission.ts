@@ -105,6 +105,33 @@ export interface SaleSummary {
   lines: SaleSummaryLine[];
 }
 
+/** Doble partida registrada desde la remisión (sin precios). */
+export interface LinkedDoubleEntry {
+  id: string;
+  double_entry_number: number;
+  status: "registered" | "liquidated" | "cancelled";
+  date: string;
+  supplier_id: string;
+  supplier_name: string | null;
+  customer_name: string | null;
+  lines: SaleSummaryLine[];
+}
+
+/** Material cuyos kilos de bodega no son los de la venta amarrada. */
+export interface SaleMismatch {
+  material_id: string;
+  material_name: string | null;
+  remission_kg: number;
+  sale_quantity: number;
+}
+
+export interface RemissionDoubleEntryResult {
+  id: string;
+  double_entry_number: number;
+  status: "registered" | "liquidated";
+  warnings: string[];
+}
+
 export interface Remission {
   id: string;
   number: string;
@@ -138,6 +165,8 @@ export interface Remission {
   annulled_by_name: string | null;
   created_at: string;
   created_by_name: string | null;
+  double_entries: LinkedDoubleEntry[];
+  sale_mismatch: SaleMismatch[];
   warnings: string[];
 }
 

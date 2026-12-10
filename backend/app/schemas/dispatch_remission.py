@@ -3,7 +3,7 @@
 Plan: docs/planes/plan-remisiones-costa.md. Ninguna respuesta de este modulo
 lleva precios: logistica no los ve (tampoco los de la venta amarrada).
 """
-from datetime import datetime
+from datetime import date as CalendarDate, datetime
 from decimal import Decimal
 from typing import Annotated, Literal, Optional
 from uuid import UUID
@@ -266,6 +266,33 @@ class PendingSalesResponse(BaseModel):
     total: int
 
 
+class LinkedDoubleEntry(BaseModel):
+    """Doble partida registrada desde la remision, SIN precios."""
+    id: UUID
+    double_entry_number: int
+    status: str
+    date: CalendarDate
+    supplier_id: UUID
+    supplier_name: Optional[str] = None
+    customer_name: Optional[str] = None
+    lines: list[SaleLineSummary]
+
+
+class SaleMismatch(BaseModel):
+    """Material cuyos kilos de bodega no son los de la venta amarrada."""
+    material_id: UUID
+    material_name: Optional[str] = None
+    remission_kg: float
+    sale_quantity: float
+
+
+class RemissionDoubleEntryResponse(BaseModel):
+    id: UUID
+    double_entry_number: int
+    status: str
+    warnings: list[str] = []
+
+
 class RemissionLineResponse(BaseModel):
     id: UUID
     position: int
@@ -321,6 +348,8 @@ class RemissionResponse(BaseModel):
     annulled_by_name: Optional[str] = None
     created_at: datetime
     created_by_name: Optional[str] = None
+    double_entries: list[LinkedDoubleEntry] = []
+    sale_mismatch: list[SaleMismatch] = []
     warnings: list[str] = []
 
 

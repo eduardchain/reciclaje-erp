@@ -21,6 +21,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -28,6 +29,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, GUID, OrganizationMixin, TimestampMixin
 
 if TYPE_CHECKING:
+    from app.models.double_entry import DoubleEntry
     from app.models.material import Material
     from app.models.sale import Sale
     from app.models.third_party import ThirdParty
@@ -151,6 +153,11 @@ class DispatchRemission(Base, OrganizationMixin, TimestampMixin):
         cascade="all, delete-orphan",
         order_by="DispatchRemissionLine.position",
     )
+    double_entry_links: Mapped[list["DispatchRemissionDoubleEntry"]] = relationship(
+        "DispatchRemissionDoubleEntry",
+        cascade="all, delete-orphan",
+        order_by="DispatchRemissionDoubleEntry.created_at",
+    )
 
     def __repr__(self) -> str:
         return f"<DispatchRemission {self.doc_type} {self.number} ({self.status})>"
@@ -210,3 +217,28 @@ class DispatchRemissionLine(Base, OrganizationMixin, TimestampMixin):
         if self.tare_kg is not None and self.gross_kg is not None:
             return self.gross_kg - self.tare_kg
         return self.dispatched_kg
+
+
+class DispatchRemissionDoubleEntry(Base, OrganizationMixin, TimestampMixin):
+    """Doble partida registrada desde la remision.
+
+    El proveedor se lee de la doble partida: una columna propia mentiria si la
+    doble partida se edita. «Una viva por remision y proveedor» lo cuida el
+    servicio con la fila de la remision bloqueada; no es un indice unico, para
+    poder registrar otra despues de cancelar.
+    """
+
+    __tablename__ = "dispatch_remission_double_entries"
+    __table_args__ = (
+        UniqueConstraint("double_entry_id", name="uq_dispatch_remission_double_entries_entry"),
+    )
+
+    id: Mapped[UUID] = mapped_column(GUID(), primary_key=True, default=uuid4)
+    remission_id: Mapped[UUID] = mapped_column(
+        GUID(), ForeignKey("dispatch_remissions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    double_entry_id: Mapped[UUID] = mapped_column(
+        GUID(), ForeignKey("double_entries.id", ondelete="CASCADE"), nullable=False
+    )
+
+    double_entry: Mapped["DoubleEntry"] = relationship("DoubleEntry")

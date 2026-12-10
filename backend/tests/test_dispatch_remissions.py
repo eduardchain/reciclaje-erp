@@ -1,5 +1,5 @@
 """
-Tests — Remisiones de despacho (Costa), fase 1. Plan:
+Tests — Remisiones de despacho (Costa), fases 1 y 2. Plan:
 docs/planes/plan-remisiones-costa.md.
 
 Lo que se vigila de verdad:
@@ -14,8 +14,12 @@ Lo que se vigila de verdad:
   registrada de un cliente ya desactivado se tiene que poder editar.
 - **Una venta, una remision viva**, tambien insertando por fuera del servicio.
 
+- **Fase 2**: la doble partida y su amarre van en UNA transaccion, una sola viva
+  por remision y proveedor (con la fila de la remision bloqueada).
+
 Los tests leen por HTTP lo que el usuario recibe (trampa #95).
 """
+import threading
 from datetime import timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -25,19 +29,27 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.security import create_access_token, get_password_hash
-from app.models.dispatch_remission import DeliveryDestination, DispatchRemission
+from app.models.dispatch_remission import (
+    DeliveryDestination,
+    DispatchRemission,
+    DispatchRemissionDoubleEntry,
+)
+from app.models.double_entry import DoubleEntry
 from app.models.fleet import Driver
 from app.models.inventory_movement import InventoryMovement
 from app.models.material import Material
 from app.models.money_movement import MoneyMovement
 from app.models.permission import Permission
+from app.models.purchase import Purchase
 from app.models.role import Role, RolePermission
 from app.models.sale import Sale
 from app.models.third_party import ThirdParty
 from app.models.user import OrganizationMember, User, UserCollectorScope
 from app.models.willard_delivery import WillardDelivery
+from app.schemas.double_entry import DoubleEntryCreate
+from app.services.dispatch_remission import dispatch_remission_service
 from app.utils.dates import business_today, business_today_noon
-from tests.conftest import create_third_party_with_category
+from tests.conftest import TestingSessionLocal, create_third_party_with_category
 from tests.integration_helpers import create_material, create_material_category, create_warehouse
 
 URL = "/api/v1/dispatch-remissions"
@@ -185,6 +197,35 @@ def _charge(client, headers, rid, tp_id, expect=200):
                    json={"third_party_id": None if tp_id is None else str(tp_id)})
     assert r.status_code == expect, r.text
     return r.json()
+
+
+def _de_body(supplier, customer, mat, quantity="23380", **over):
+    return {
+        "supplier_id": str(supplier.id), "customer_id": str(customer.id), "date": str(business_today()),
+        "lines": [{"material_id": str(mat.id), "quantity": quantity,
+                   "purchase_unit_price": "1000", "sale_unit_price": "1200"}],
+        **over,
+    }
+
+
+def _double_entry(client, headers, rid, supplier, customer, mat, expect=201, **over):
+    r = client.post(f"{URL}/{rid}/double-entries", headers=headers,
+                    json=_de_body(supplier, customer, mat, **over))
+    assert r.status_code == expect, r.text
+    return r.json()
+
+
+def _balance(db, tp_id) -> Decimal:
+    db.expire_all()
+    return db.get(ThirdParty, tp_id).current_balance
+
+
+def _cross_rows(db, org_id) -> tuple:
+    db.expire_all()
+    return tuple(
+        db.execute(select(func.count()).select_from(model).where(model.organization_id == org_id)).scalar_one()
+        for model in (DoubleEntry, Purchase, Sale, DispatchRemissionDoubleEntry, MoneyMovement)
+    )
 
 
 def _pending(client, headers):
@@ -617,6 +658,197 @@ class TestAmarre:
         assert got["sale"]["sale_number"] == spare["sale_number"]
 
 
+# ---------------------------------------------------------------- pasa mano ---
+
+class TestPasaMano:
+    def _shared(self, client, org_headers, dest, mat, supplier):
+        return _create(client, org_headers, dest, mat, lines=[
+            _line(mat, dispatched_kg="7170", received_kg="7170"),
+            _line(mat, "proveedor", supplier, dispatched_kg="24120", received_kg="23380")])["id"]
+
+    def test_crear_desde_la_remision_queda_amarrado_sin_efectos(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session,
+    ):
+        rid = self._shared(client, org_headers, dest, mat, osleido)
+        made = _double_entry(client, org_headers, rid, osleido, sidoc, mat)
+        assert (made["status"], made["warnings"]) == ("registered", [])
+
+        linked = _get(client, org_headers, rid)["double_entries"]
+        assert [(d["double_entry_number"], d["status"], d["supplier_name"], d["customer_name"])
+                for d in linked] == [(made["double_entry_number"], "registered", "Osleido", "Coremundo Sidoc")]
+        assert [(ln["material_name"], ln["quantity"]) for ln in linked[0]["lines"]] == [(mat.name, 23380.0)]
+        assert _balance(db_session, osleido.id) == 0
+        assert db_session.get(DoubleEntry, UUID(made["id"])).status == "registered"
+
+    def test_crear_y_liquidar_en_el_mismo_paso(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session,
+    ):
+        rid = self._shared(client, org_headers, dest, mat, osleido)
+        made = _double_entry(client, org_headers, rid, osleido, sidoc, mat, auto_liquidate=True)
+        assert made["status"] == "liquidated"
+        assert _balance(db_session, osleido.id) == Decimal("-23380000")
+        assert _balance(db_session, sidoc.id) == Decimal("28056000")
+        assert _get(client, org_headers, rid)["double_entries"][0]["status"] == "liquidated"
+
+    def test_si_falla_el_amarre_no_queda_nada(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session, test_organization, monkeypatch,
+    ):
+        rid = self._shared(client, org_headers, dest, mat, osleido)
+        before = _cross_rows(db_session, test_organization.id)
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("falla al amarrar")
+
+        monkeypatch.setattr(dispatch_remission_service, "_add_double_entry_link", boom)
+        with pytest.raises(RuntimeError, match="falla al amarrar"):
+            _double_entry(client, org_headers, rid, osleido, sidoc, mat, auto_liquidate=True)
+        assert _cross_rows(db_session, test_organization.id) == before
+        assert (_balance(db_session, osleido.id), _balance(db_session, sidoc.id)) == (0, 0)
+
+    def test_una_viva_por_proveedor_y_otra_despues_de_cancelar(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session, test_organization,
+    ):
+        other = _tp(db_session, test_organization.id, "Ganesha", "material_supplier")
+        rid = _create(client, org_headers, dest, mat, lines=[
+            _line(mat, "proveedor", osleido, dispatched_kg="100"),
+            _line(mat, "proveedor", other, dispatched_kg="200")])["id"]
+        first = _double_entry(client, org_headers, rid, osleido, sidoc, mat, quantity="100")
+        r = _double_entry(client, org_headers, rid, osleido, sidoc, mat, expect=409, quantity="100")
+        assert f"#{first['double_entry_number']}" in r["detail"] and "Osleido" in r["detail"]
+        # La liquidada tambien cuenta como viva.
+        assert client.patch(f"{DOUBLE_ENTRIES}/{first['id']}/liquidate", headers=org_headers,
+                            json={}).status_code == 200
+        _double_entry(client, org_headers, rid, osleido, sidoc, mat, expect=409, quantity="100")
+        # El otro proveedor de la remision no se estorba.
+        _double_entry(client, org_headers, rid, other, sidoc, mat, quantity="200")
+
+        assert client.patch(f"{DOUBLE_ENTRIES}/{first['id']}/cancel", headers=org_headers).status_code == 200
+        again = _double_entry(client, org_headers, rid, osleido, sidoc, mat, quantity="100")
+        linked = _get(client, org_headers, rid)["double_entries"]
+        assert [(d["double_entry_number"], d["status"]) for d in linked if d["supplier_name"] == "Osleido"] == [
+            (first["double_entry_number"], "cancelled"), (again["double_entry_number"], "registered")]
+
+    def test_proveedor_ajeno_remision_anulada_o_inexistente(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session, test_organization,
+    ):
+        stranger = _tp(db_session, test_organization.id, "Ganesha", "material_supplier")
+        rid = self._shared(client, org_headers, dest, mat, osleido)
+        before = _cross_rows(db_session, test_organization.id)
+        r = _double_entry(client, org_headers, rid, stranger, sidoc, mat, expect=400)
+        assert "no tiene renglones" in r["detail"]
+        _double_entry(client, org_headers, str(uuid4()), osleido, sidoc, mat, expect=404)
+        client.post(f"{URL}/{rid}/annul", headers=org_headers, json={"reason": "no salio"})
+        _double_entry(client, org_headers, rid, osleido, sidoc, mat, expect=400)
+        assert _cross_rows(db_session, test_organization.id) == before
+
+    def test_permisos(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session, test_organization,
+    ):
+        org = test_organization.id
+        rid = self._shared(client, org_headers, dest, mat, osleido)
+        solo_ver = _member(db_session, org, "pm_ver", ["dispatch_remissions.view"])
+        sin_ver = _member(db_session, org, "pm_sin_ver", ["double_entries.create"])
+        planillador = _member(db_session, org, "pm_plan", ["dispatch_remissions.view", "double_entries.create"])
+        before = _cross_rows(db_session, org)
+        _double_entry(client, solo_ver, rid, osleido, sidoc, mat, expect=403)
+        _double_entry(client, sin_ver, rid, osleido, sidoc, mat, expect=403)
+        r = _double_entry(client, planillador, rid, osleido, sidoc, mat, expect=403, auto_liquidate=True)
+        assert "liquidar" in r["detail"]
+        assert _cross_rows(db_session, org) == before
+        assert _double_entry(client, planillador, rid, osleido, sidoc, mat)["status"] == "registered"
+
+    def test_anular_la_remision_avisa_del_pasa_mano_vigente(
+        self, client, org_headers, dest, mat, sidoc, osleido,
+    ):
+        rid = self._shared(client, org_headers, dest, mat, osleido)
+        made = _double_entry(client, org_headers, rid, osleido, sidoc, mat)
+        r = client.post(f"{URL}/{rid}/annul", headers=org_headers, json={"reason": "no salio"})
+        assert r.status_code == 200, r.text
+        assert len(r.json()["warnings"]) == 1
+        assert f"#{made['double_entry_number']}" in r.json()["warnings"][0]
+        # La doble partida no se toca.
+        assert client.get(f"{DOUBLE_ENTRIES}/{made['id']}", headers=org_headers).json()["status"] == "registered"
+
+    def test_la_fila_de_la_remision_queda_bloqueada(
+        self, client, org_headers, dest, mat, sidoc, osleido, test_organization, test_user,
+    ):
+        """Con otra transaccion reteniendo la fila, el registro ESPERA. El bloqueo
+        de la prueba es FOR NO KEY UPDATE: no estorba a la llave foranea del
+        amarre, asi que solo el FOR UPDATE del servicio hace esperar."""
+        rid = self._shared(client, org_headers, dest, mat, osleido)
+        payload = DoubleEntryCreate(**_de_body(osleido, sidoc, mat))
+        org_id, user_id = test_organization.id, test_user.id
+        outcome = {}
+
+        def register():
+            session = TestingSessionLocal()
+            try:
+                dispatch_remission_service.create_double_entry(
+                    session, UUID(rid), payload, org_id, user_id, warnings_out=[])
+                outcome["ok"] = True
+            except Exception as exc:  # noqa: BLE001 — se reporta en el assert
+                outcome["error"] = repr(exc)
+            finally:
+                session.close()
+
+        blocker = TestingSessionLocal()
+        try:
+            blocker.execute(
+                select(DispatchRemission.id).where(DispatchRemission.id == UUID(rid))
+                .with_for_update(key_share=True)
+            )
+            worker = threading.Thread(target=register, daemon=True)
+            worker.start()
+            worker.join(timeout=4)
+            assert worker.is_alive(), outcome
+        finally:
+            blocker.rollback()
+            blocker.close()
+        worker.join(timeout=30)
+        assert outcome == {"ok": True}
+
+
+# -------------------------------------------------------- bodega vs venta ---
+
+class TestBodegaContraVenta:
+    def test_iguales_sin_aviso_y_distintos_con_el_detalle(
+        self, client, org_headers, dest, mat, wh, sidoc,
+    ):
+        sale = _sale(client, org_headers, wh, mat, sidoc, quantity="7000")
+        rid = _create(client, org_headers, dest, mat, sale_id=sale["id"], lines=[
+            _line(mat, dispatched_kg="7000")])["id"]
+        assert _get(client, org_headers, rid)["sale_mismatch"] == []
+        r = client.patch(f"{URL}/{rid}", headers=org_headers,
+                         json={"lines": [_line(mat, tare_kg="18310", gross_kg="25480")]})
+        assert r.status_code == 200, r.text
+        assert [(m["material_name"], m["remission_kg"], m["sale_quantity"])
+                for m in r.json()["sale_mismatch"]] == [(mat.name, 7170.0, 7000.0)]
+
+    def test_dos_renglones_suman_y_sin_peso_no_se_compara(
+        self, client, org_headers, dest, mat, wh, sidoc, osleido,
+    ):
+        sale = _sale(client, org_headers, wh, mat, sidoc, quantity="7170")
+        rid = _create(client, org_headers, dest, mat, sale_id=sale["id"], lines=[
+            _line(mat, dispatched_kg="7000"), _line(mat, dispatched_kg="170"),
+            # El renglon del proveedor no es de la venta.
+            _line(mat, "proveedor", osleido, dispatched_kg="24120")])["id"]
+        assert _get(client, org_headers, rid)["sale_mismatch"] == []
+        r = client.patch(f"{URL}/{rid}", headers=org_headers,
+                         json={"lines": [_line(mat, dispatched_kg="100"), _line(mat)]})
+        assert r.json()["sale_mismatch"] == []
+
+    def test_material_que_no_esta_en_bodega_y_venta_cancelada(
+        self, client, org_headers, dest, mat, wh, sidoc, osleido,
+    ):
+        sale = _sale(client, org_headers, wh, mat, sidoc)
+        rid = _create(client, org_headers, dest, mat, sale_id=sale["id"], lines=[
+            _line(mat, "proveedor", osleido, dispatched_kg="24120")])["id"]
+        assert [(m["remission_kg"], m["sale_quantity"])
+                for m in _get(client, org_headers, rid)["sale_mismatch"]] == [(0.0, 7170.0)]
+        assert client.patch(f"{SALES}/{sale['id']}/cancel", headers=org_headers).status_code == 200
+        assert _get(client, org_headers, rid)["sale_mismatch"] == []
+
+
 # ------------------------------------------------------ no mueve, no precios ---
 
 class TestSinEfectosNiPrecios:
@@ -641,6 +873,7 @@ class TestSinEfectosNiPrecios:
         _sale(client, org_headers, wh, mat, sidoc, liquidate=True)
         rid = _create(client, logistics, dest, mat, sale_id=taken["id"],
                       lines=[_line(mat, "proveedor", osleido)])["id"]
+        _double_entry(client, org_headers, rid, osleido, sidoc, mat)
         payloads = {}
         for path in ("", f"/{rid}", "/pending-sales", "/options", "/destinations",
                      "/billing-companies", "/next-number"):
@@ -649,6 +882,7 @@ class TestSinEfectosNiPrecios:
             payloads[path] = r.json()
         # Control positivo: las lecturas traen la venta y sus materiales.
         assert payloads[f"/{rid}"]["sale"]["lines"][0]["quantity"] == 7170.0
+        assert payloads[f"/{rid}"]["double_entries"][0]["lines"][0]["quantity"] == 23380.0
         assert payloads["/pending-sales"]["total"] == 1
         assert payloads["/options"]["materials"]
         leaked = sorted({
