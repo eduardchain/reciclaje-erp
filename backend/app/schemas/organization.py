@@ -68,6 +68,7 @@ class OrgSettingsPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     kg_ledger_enabled: bool | None = None
+    remissions_enabled: bool | None = None
     two_step_transfers_enabled: bool | None = None
     internal_maquila_enabled: bool | None = None
     transfer_tolerance_pct: float | None = Field(

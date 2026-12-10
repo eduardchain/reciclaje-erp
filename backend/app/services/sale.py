@@ -765,6 +765,30 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
         ).scalar_one()
         return Decimal(str(total or 0))
 
+    def validate_new_customer(self, db: Session, organization_id: UUID, customer_id: UUID) -> ThirdParty:
+        """El cliente al que se le va a cargar una venta ya registrada.
+
+        Unico validador: lo usan la edicion de la venta y las remisiones de despacho.
+        """
+        customer = db.get(ThirdParty, customer_id)
+        if not customer or customer.organization_id != organization_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Nuevo cliente no encontrado"
+            )
+        if not customer.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"El cliente '{customer.name}' esta inactivo"
+            )
+        from app.services.third_party import third_party as tp_service
+        if not tp_service.has_behavior_type(db, customer.id, ["customer"]):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="El tercero seleccionado no es cliente"
+            )
+        return customer
+
     def update(
         self,
         db: Session,
@@ -814,19 +838,10 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
 
         # Step 2: Si hay cambio de cliente, validar el nuevo
         new_customer = None
+        # Solo al CAMBIAR de cliente: la pantalla de editar manda el actual siempre,
+        # y una venta registrada de un cliente ya desactivado tiene que poder editarse.
         if obj_in.customer_id and obj_in.customer_id != old_customer_id:
-            new_customer = db.get(ThirdParty, obj_in.customer_id)
-            if not new_customer or new_customer.organization_id != organization_id:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Nuevo cliente no encontrado"
-                )
-            from app.services.third_party import third_party as tp_service
-            if not tp_service.has_behavior_type(db, new_customer.id, ["customer"]):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="El tercero seleccionado no es cliente"
-                )
+            new_customer = self.validate_new_customer(db, organization_id, obj_in.customer_id)
 
         # Step 2b: Si hay cambio de bodega, validar
         if obj_in.warehouse_id is not None:

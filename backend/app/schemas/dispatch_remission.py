@@ -1,0 +1,333 @@
+"""Schemas de las remisiones de despacho (Costa).
+
+Plan: docs/planes/plan-remisiones-costa.md. Ninguna respuesta de este modulo
+lleva precios: logistica no los ve (tampoco los de la venta amarrada).
+"""
+from datetime import datetime
+from decimal import Decimal
+from typing import Annotated, Literal, Optional
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_serializer, model_validator
+
+from app.schemas.remission import RemissionStr
+from app.utils.dates import BusinessDate
+
+OpenStatus = Literal["cargue", "viaje", "facturada"]
+
+
+def _text(max_length: int, min_length: int = 0):
+    return Annotated[str, StringConstraints(strip_whitespace=True, min_length=min_length, max_length=max_length)]
+
+
+Weight = Optional[Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=3)]]
+# El despachado de un renglon nunca es 0: es lo que salio.
+Dispatched = Optional[Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=3)]]
+
+
+def _check_dead_freight(base, threshold, rate) -> None:
+    values = (base, threshold, rate)
+    if any(v is not None for v in values):
+        if any(v is None for v in values):
+            raise ValueError("La regla de flete muerto lleva los tres datos: kilos base, umbral y tarifa")
+        if threshold <= 0 or rate <= 0:
+            raise ValueError("El umbral y la tarifa del flete muerto deben ser mayores que 0")
+        if threshold > base:
+            raise ValueError("El umbral del flete muerto no puede pasar de los kilos base")
+
+
+# ---------------------------------------------------------------- catalogos
+
+class BillingCompanyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: _text(200, 1)
+    nit: Optional[_text(30)] = None
+    site: Optional[_text(100)] = None
+
+
+class BillingCompanyUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Optional[_text(200, 1)] = None
+    nit: Optional[_text(30)] = None
+    site: Optional[_text(100)] = None
+    is_active: Optional[bool] = None
+
+
+class BillingCompanyResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    nit: Optional[str] = None
+    site: Optional[str] = None
+    is_active: bool
+
+
+class DestinationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    short_name: _text(60, 1)
+    legal_name: _text(200, 1)
+    nit: Optional[_text(30)] = None
+    dv: Optional[_text(2)] = None
+    address: Optional[_text(300)] = None
+    city: Optional[_text(100)] = None
+    df_base_kg: Weight = None
+    df_threshold_kg: Weight = None
+    df_rate_per_kg: Optional[Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)]] = None
+
+    @model_validator(mode="after")
+    def _dead_freight(self):
+        _check_dead_freight(self.df_base_kg, self.df_threshold_kg, self.df_rate_per_kg)
+        return self
+
+
+class DestinationUpdate(BaseModel):
+    """Parcial. La regla de flete muerto se valida sobre el resultado (servicio)."""
+    model_config = ConfigDict(extra="forbid")
+
+    short_name: Optional[_text(60, 1)] = None
+    legal_name: Optional[_text(200, 1)] = None
+    nit: Optional[_text(30)] = None
+    dv: Optional[_text(2)] = None
+    address: Optional[_text(300)] = None
+    city: Optional[_text(100)] = None
+    df_base_kg: Weight = None
+    df_threshold_kg: Weight = None
+    df_rate_per_kg: Optional[Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)]] = None
+    is_active: Optional[bool] = None
+
+
+class DestinationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    short_name: str
+    legal_name: str
+    nit: Optional[str] = None
+    dv: Optional[str] = None
+    address: Optional[str] = None
+    city: Optional[str] = None
+    df_base_kg: Optional[Decimal] = None
+    df_threshold_kg: Optional[Decimal] = None
+    df_rate_per_kg: Optional[Decimal] = None
+    is_active: bool
+
+    @field_serializer("df_base_kg", "df_threshold_kg", "df_rate_per_kg")
+    def _number(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+# ---------------------------------------------------------------- remision
+
+class RemissionLineIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["bodega", "proveedor"]
+    supplier_id: Optional[UUID] = None
+    material_id: UUID
+    print_description: Optional[_text(150)] = None
+    bales: Optional[int] = Field(None, ge=0, le=100000)
+    tare_kg: Weight = None
+    gross_kg: Weight = None
+    dispatched_kg: Dispatched = None
+    received_kg: Weight = None
+
+    @model_validator(mode="after")
+    def _coherent(self):
+        if self.source == "proveedor" and self.supplier_id is None:
+            raise ValueError("El renglon de proveedor necesita el proveedor")
+        if self.source == "bodega" and self.supplier_id is not None:
+            raise ValueError("El renglon de bodega no lleva proveedor")
+        if self.tare_kg is not None and self.gross_kg is not None:
+            if self.gross_kg <= self.tare_kg:
+                raise ValueError("El peso lleno debe ser mayor que el vacio")
+            if self.dispatched_kg is not None:
+                raise ValueError("Con peso vacio y lleno no se escribe el peso despachado")
+        return self
+
+
+class RemissionCreate(BaseModel):
+    """El tercero al que se carga no va aqui: tiene su propia ruta (sales.edit)."""
+    model_config = ConfigDict(extra="forbid")
+
+    number: RemissionStr
+    doc_type: _text(10, 1) = "CHA"
+    date: BusinessDate
+    status: OpenStatus = "cargue"
+    destination_id: UUID
+    billing_company_id: Optional[UUID] = None
+    sale_id: Optional[UUID] = None
+    driver_id: Optional[UUID] = None
+    driver_name: Optional[_text(150)] = None
+    driver_document: Optional[_text(30)] = None
+    driver_phone: Optional[_text(30)] = None
+    plate: Optional[_text(20)] = None
+    vehicle_type: Optional[_text(40)] = None
+    origin: Optional[_text(100)] = None
+    contract_ref: Optional[_text(100)] = None
+    invoice_number: Optional[_text(50)] = None
+    fulfilment_ref: Optional[_text(50)] = None
+    notes: Optional[_text(1000)] = None
+    lines: list[RemissionLineIn] = Field(..., min_length=1, max_length=30)
+
+
+class RemissionUpdate(BaseModel):
+    """Parcial: lo que no se manda queda igual; `null` borra el dato opcional."""
+    model_config = ConfigDict(extra="forbid")
+
+    number: Optional[RemissionStr] = None
+    doc_type: Optional[_text(10, 1)] = None
+    date: Optional[BusinessDate] = None
+    status: Optional[OpenStatus] = None
+    destination_id: Optional[UUID] = None
+    billing_company_id: Optional[UUID] = None
+    driver_id: Optional[UUID] = None
+    driver_name: Optional[_text(150)] = None
+    driver_document: Optional[_text(30)] = None
+    driver_phone: Optional[_text(30)] = None
+    plate: Optional[_text(20)] = None
+    vehicle_type: Optional[_text(40)] = None
+    origin: Optional[_text(100)] = None
+    contract_ref: Optional[_text(100)] = None
+    invoice_number: Optional[_text(50)] = None
+    fulfilment_ref: Optional[_text(50)] = None
+    notes: Optional[_text(1000)] = None
+    lines: Optional[list[RemissionLineIn]] = Field(None, min_length=1, max_length=30)
+
+
+class RemissionAnnulRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: _text(500, 3)
+
+
+class AttachSaleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sale_id: UUID
+
+
+class ChargeToRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    third_party_id: Optional[UUID] = None
+
+
+class NamedOption(BaseModel):
+    id: UUID
+    name: str
+
+
+class MaterialOption(BaseModel):
+    id: UUID
+    code: Optional[str] = None
+    name: str
+    unit: str = "kg"
+
+
+class RemissionOptions(BaseModel):
+    """Listas del formulario sin dar `materials.view` ni `third_parties.view`
+    (esas lecturas traen costos y saldos)."""
+    materials: list[MaterialOption]
+    suppliers: list[NamedOption]
+    customers: list[NamedOption]
+
+
+class SaleLineSummary(BaseModel):
+    material_id: UUID
+    material_name: Optional[str] = None
+    unit: str = "kg"
+    quantity: Decimal
+
+    @field_serializer("quantity")
+    def _number(self, value: Decimal) -> float:
+        return float(value)
+
+
+class SaleSummary(BaseModel):
+    """La venta amarrada o por amarrar, SIN precios."""
+    id: UUID
+    sale_number: int
+    status: str
+    date: datetime
+    customer_id: UUID
+    customer_name: Optional[str] = None
+    warehouse_name: Optional[str] = None
+    vehicle_plate: Optional[str] = None
+    invoice_number: Optional[str] = None
+    lines: list[SaleLineSummary]
+
+
+class PendingSalesResponse(BaseModel):
+    items: list[SaleSummary]
+    total: int
+
+
+class RemissionLineResponse(BaseModel):
+    id: UUID
+    position: int
+    source: str
+    supplier_id: Optional[UUID] = None
+    supplier_name: Optional[str] = None
+    material_id: UUID
+    material_code: Optional[str] = None
+    material_name: Optional[str] = None
+    print_description: Optional[str] = None
+    bales: Optional[int] = None
+    tare_kg: Optional[Decimal] = None
+    gross_kg: Optional[Decimal] = None
+    dispatched_kg: Optional[Decimal] = None
+    received_kg: Optional[Decimal] = None
+    net_kg: Optional[Decimal] = None
+    difference_kg: Optional[Decimal] = None
+
+    @field_serializer("tare_kg", "gross_kg", "dispatched_kg", "received_kg", "net_kg", "difference_kg")
+    def _number(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class RemissionResponse(BaseModel):
+    id: UUID
+    number: str
+    doc_type: str
+    date: datetime
+    status: str
+    destination_id: UUID
+    destination: DestinationResponse
+    billing_company_id: Optional[UUID] = None
+    billing_company: Optional[BillingCompanyResponse] = None
+    third_party_id: Optional[UUID] = None
+    third_party_name: Optional[str] = None
+    sale: Optional[SaleSummary] = None
+    driver_id: Optional[UUID] = None
+    driver_name: Optional[str] = None
+    driver_document: Optional[str] = None
+    driver_phone: Optional[str] = None
+    plate: Optional[str] = None
+    vehicle_type: Optional[str] = None
+    origin: Optional[str] = None
+    contract_ref: Optional[str] = None
+    invoice_number: Optional[str] = None
+    fulfilment_ref: Optional[str] = None
+    notes: Optional[str] = None
+    lines: list[RemissionLineResponse]
+    net_kg: Optional[float] = None
+    received_kg: Optional[float] = None
+    annulled_reason: Optional[str] = None
+    annulled_at: Optional[datetime] = None
+    annulled_by_name: Optional[str] = None
+    created_at: datetime
+    created_by_name: Optional[str] = None
+    warnings: list[str] = []
+
+
+class RemissionListResponse(BaseModel):
+    items: list[RemissionResponse]
+    total: int
+
+
+class NextNumberResponse(BaseModel):
+    next_number: Optional[str] = None

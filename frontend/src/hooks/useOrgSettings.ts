@@ -28,6 +28,8 @@ const SETTING_DEFAULTS: Record<string, unknown> = {
   // Plantillas de impuestos por serie de Salida de Plomo (plan ventas-willard
   // v1.2) — espejo del backend (F2 de #80). null = sin plantilla.
   willard_tax_templates: null,
+  // Remisiones de despacho (Costa) — espejo del backend
+  remissions_enabled: false,
 };
 
 /**
