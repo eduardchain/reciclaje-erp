@@ -266,8 +266,16 @@ class PendingSalesResponse(BaseModel):
     total: int
 
 
+class DoubleEntryMismatch(BaseModel):
+    """Material cuyos kilos del proveedor en la remision no son los del pasa mano."""
+    material_id: UUID
+    material_name: Optional[str] = None
+    remission_kg: float
+    double_entry_quantity: float
+
+
 class LinkedDoubleEntry(BaseModel):
-    """Doble partida registrada desde la remision, SIN precios."""
+    """Doble partida amarrada a la remision, SIN precios."""
     id: UUID
     double_entry_number: int
     status: str
@@ -276,6 +284,25 @@ class LinkedDoubleEntry(BaseModel):
     supplier_name: Optional[str] = None
     customer_name: Optional[str] = None
     lines: list[SaleLineSummary]
+    mismatch: list[DoubleEntryMismatch] = []
+
+
+class DoubleEntryCandidate(BaseModel):
+    """Doble partida que se puede amarrar, SIN precios."""
+    id: UUID
+    double_entry_number: int
+    status: str
+    date: CalendarDate
+    customer_name: Optional[str] = None
+    vehicle_plate: Optional[str] = None
+    invoice_number: Optional[str] = None
+    same_plate: bool
+    lines: list[SaleLineSummary]
+
+
+class DoubleEntryCandidatesResponse(BaseModel):
+    items: list[DoubleEntryCandidate]
+    total: int
 
 
 class SaleMismatch(BaseModel):

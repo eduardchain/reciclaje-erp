@@ -16,6 +16,8 @@ Lo que se vigila de verdad:
 
 - **Fase 2**: la doble partida y su amarre van en UNA transaccion, una sola viva
   por remision y proveedor (con la fila de la remision bloqueada).
+- **Amarrar una que ya existe** (§10): solo crea el vinculo; lo que no cuadra se
+  avisa; mover desde una anulada borra ANTES de insertar.
 
 Los tests leen por HTTP lo que el usuario recibe (trampa #95).
 """
@@ -25,6 +27,7 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -39,6 +42,7 @@ from app.models.fleet import Driver
 from app.models.inventory_movement import InventoryMovement
 from app.models.material import Material
 from app.models.money_movement import MoneyMovement
+from app.models.organization import Organization
 from app.models.permission import Permission
 from app.models.purchase import Purchase
 from app.models.role import Role, RolePermission
@@ -226,6 +230,13 @@ def _cross_rows(db, org_id) -> tuple:
         db.execute(select(func.count()).select_from(model).where(model.organization_id == org_id)).scalar_one()
         for model in (DoubleEntry, Purchase, Sale, DispatchRemissionDoubleEntry, MoneyMovement)
     )
+
+
+def _other_org(db) -> UUID:
+    org = Organization(name="Otra", slug=f"otra-{uuid4().hex[:8]}")
+    db.add(org)
+    db.flush()
+    return org.id
 
 
 def _pending(client, headers):
@@ -809,6 +820,360 @@ class TestPasaMano:
             blocker.close()
         worker.join(timeout=30)
         assert outcome == {"ok": True}
+
+
+# ------------------------------------------------- amarrar una que ya existe ---
+
+def _own_double_entry(client, headers, supplier, customer, mat, *, days_ago=0, **over):
+    """Una doble partida registrada en Pasa Mano, sin remision."""
+    body = _de_body(supplier, customer, mat, date=str(business_today() - timedelta(days=days_ago)), **over)
+    r = client.post(DOUBLE_ENTRIES, headers=headers, json=body)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _de_get(client, headers, de_id) -> dict:
+    r = client.get(f"{DOUBLE_ENTRIES}/{de_id}", headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _link(client, headers, rid, de_id, expect=200):
+    r = client.put(f"{URL}/{rid}/double-entries/{de_id}", headers=headers)
+    assert r.status_code == expect, r.text
+    return r.json()
+
+
+def _unlink(client, headers, rid, de_id, expect=200):
+    r = client.delete(f"{URL}/{rid}/double-entries/{de_id}", headers=headers)
+    assert r.status_code == expect, r.text
+    return r.json()
+
+
+def _candidates(client, headers, rid, supplier, expect=200, **params):
+    r = client.get(f"{URL}/{rid}/double-entry-candidates", headers=headers,
+                   params={"supplier_id": str(supplier.id), **params})
+    assert r.status_code == expect, r.text
+    return r.json()
+
+
+def _numbers(payload) -> list:
+    return [row["double_entry_number"] for row in payload["items"]]
+
+
+def _cancel(client, headers, de_id):
+    r = client.patch(f"{DOUBLE_ENTRIES}/{de_id}/cancel", headers=headers)
+    assert r.status_code == 200, r.text
+
+
+def _linked_numbers(remission) -> list:
+    return [d["double_entry_number"] for d in remission["double_entries"]]
+
+
+def _rows(remission) -> list:
+    return [(m["material_name"], m["remission_kg"], m["double_entry_quantity"])
+            for m in remission["double_entries"][0]["mismatch"]]
+
+
+class TestAmarrarPasaMano:
+    _shared = TestPasaMano._shared
+
+    def test_amarra_registrada_y_liquidada_sin_mover_nada(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session, test_organization,
+    ):
+        for liquidate in (False, True):
+            rid = self._shared(client, org_headers, dest, mat, osleido)
+            made = _own_double_entry(client, org_headers, osleido, sidoc, mat, auto_liquidate=liquidate)
+            before = _footprint(db_session, test_organization.id), _de_get(client, org_headers, made["id"])
+            r = _link(client, org_headers, rid, made["id"])
+            assert r["warnings"] == []
+            assert [(d["double_entry_number"], d["status"], d["mismatch"]) for d in r["double_entries"]] == [
+                (made["double_entry_number"], "liquidated" if liquidate else "registered", [])]
+            assert (_footprint(db_session, test_organization.id),
+                    _de_get(client, org_headers, made["id"])) == before
+            # Repetir el amarre no duplica el vinculo.
+            assert _linked_numbers(_link(client, org_headers, rid, made["id"])) == [made["double_entry_number"]]
+
+    def test_la_lista_de_candidatas(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session, test_organization,
+    ):
+        other = _tp(db_session, test_organization.id, "Ganesha", "material_supplier")
+        rid = _create(client, org_headers, dest, mat, plate="SWN-565",
+                      lines=[_line(mat, "proveedor", osleido, dispatched_kg="24120")])["id"]
+
+        def own(**kwargs):
+            kwargs.setdefault("supplier", osleido)
+            return _own_double_entry(client, org_headers, kwargs.pop("supplier"), sidoc, mat, **kwargs)
+
+        today = own(vehicle_plate="XYZ-111")
+        same_plate = own(days_ago=10, vehicle_plate="swn 565")
+        cancelled = own()
+        _cancel(client, org_headers, cancelled["id"])
+        own(supplier=other)
+        far = own(days_ago=20, invoice_number="FAC-900")
+        taken = own()
+        live = _create(client, org_headers, dest, mat, number="7000",
+                       lines=[_line(mat, "proveedor", osleido)])["id"]
+        _link(client, org_headers, live, taken["id"])
+        freed = own()
+        annulled = _create(client, org_headers, dest, mat, number="7001",
+                           lines=[_line(mat, "proveedor", osleido)])["id"]
+        _link(client, org_headers, annulled, freed["id"])
+        assert client.post(f"{URL}/{annulled}/annul", headers=org_headers,
+                           json={"reason": "mal digitada"}).status_code == 200
+        recent = own(days_ago=3, auto_liquidate=True)
+
+        got = _candidates(client, org_headers, rid, osleido)
+        n = lambda made: made["double_entry_number"]  # noqa: E731
+        assert _numbers(got) == [n(same_plate), n(freed), n(today), n(recent)]
+        assert got["total"] == 4
+        assert [row["same_plate"] for row in got["items"]] == [True, False, False, False]
+        assert [row["status"] for row in got["items"]][-1] == "liquidated"
+        first = got["items"][0]
+        assert (first["customer_name"], first["vehicle_plate"]) == ("Coremundo Sidoc", "swn 565")
+        assert [(ln["material_name"], ln["quantity"]) for ln in first["lines"]] == [(mat.name, 23380.0)]
+
+        # La que esta fuera de la ventana: por numero, por factura o abriendo las fechas.
+        for params in ({"search": str(n(far))}, {"search": f"#{n(far)}"}, {"search": "ac-90"}):
+            assert _numbers(_candidates(client, org_headers, rid, osleido, **params)) == [n(far)]
+        wide = _candidates(client, org_headers, rid, osleido,
+                           date_from=str(business_today() - timedelta(days=30)))
+        assert n(far) in _numbers(wide)
+        narrow = _candidates(client, org_headers, rid, osleido, date_to=str(business_today() - timedelta(days=5)))
+        assert _numbers(narrow) == [n(same_plate)]
+        # De otra organizacion no sale.
+        row = db_session.get(DoubleEntry, UUID(today["id"]))
+        row.organization_id = _other_org(db_session)
+        db_session.commit()
+        assert n(today) not in _numbers(_candidates(client, org_headers, rid, osleido))
+        _link(client, org_headers, rid, today["id"], expect=404)
+
+    def test_lo_que_no_se_amarra(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session, test_organization,
+    ):
+        stranger = _tp(db_session, test_organization.id, "Ganesha", "material_supplier")
+        rid = self._shared(client, org_headers, dest, mat, osleido)
+        good = _own_double_entry(client, org_headers, osleido, sidoc, mat)
+        cancelled = _own_double_entry(client, org_headers, osleido, sidoc, mat)
+        _cancel(client, org_headers, cancelled["id"])
+        foreign = _own_double_entry(client, org_headers, stranger, sidoc, mat)
+        before = _cross_rows(db_session, test_organization.id)
+
+        _link(client, org_headers, rid, str(uuid4()), expect=404)
+        _link(client, org_headers, str(uuid4()), good["id"], expect=404)
+        _candidates(client, org_headers, str(uuid4()), osleido, expect=404)
+        assert "cancelado" in _link(client, org_headers, rid, cancelled["id"], expect=400)["detail"]
+        assert "no tiene renglones" in _link(client, org_headers, rid, foreign["id"], expect=400)["detail"]
+        _candidates(client, org_headers, rid, stranger, expect=400)
+        _unlink(client, org_headers, rid, good["id"], expect=404)
+        assert _cross_rows(db_session, test_organization.id) == before
+
+        _link(client, org_headers, rid, good["id"])
+        assert client.post(f"{URL}/{rid}/annul", headers=org_headers, json={"reason": "no salio"}).status_code == 200
+        _link(client, org_headers, rid, good["id"], expect=400)
+        _unlink(client, org_headers, rid, good["id"], expect=400)
+        _candidates(client, org_headers, rid, osleido, expect=400)
+
+    def test_crear_y_amarrar_comparten_la_regla_de_la_viva(
+        self, client, org_headers, dest, mat, sidoc, osleido,
+    ):
+        rid = self._shared(client, org_headers, dest, mat, osleido)
+        made = _double_entry(client, org_headers, rid, osleido, sidoc, mat)
+        other = _own_double_entry(client, org_headers, osleido, sidoc, mat)
+        r = _link(client, org_headers, rid, other["id"], expect=409)
+        assert f"#{made['double_entry_number']}" in r["detail"] and "Osleido" in r["detail"]
+        _candidates(client, org_headers, rid, osleido, expect=409)
+
+        _cancel(client, org_headers, made["id"])
+        _link(client, org_headers, rid, other["id"])
+        r = _double_entry(client, org_headers, rid, osleido, sidoc, mat, expect=409)
+        assert f"#{other['double_entry_number']}" in r["detail"]
+        # Cancelada la amarrada, se puede ofrecer y registrar otra vez.
+        _cancel(client, org_headers, other["id"])
+        assert other["double_entry_number"] not in _numbers(_candidates(client, org_headers, rid, osleido))
+        _double_entry(client, org_headers, rid, osleido, sidoc, mat)
+
+    def test_una_doble_partida_en_una_sola_remision_y_se_mueve_desde_la_anulada(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session, test_organization,
+    ):
+        first = self._shared(client, org_headers, dest, mat, osleido)
+        second = _create(client, org_headers, dest, mat, number="6745",
+                         lines=[_line(mat, "proveedor", osleido, received_kg="23380")])["id"]
+        made = _own_double_entry(client, org_headers, osleido, sidoc, mat)
+        _link(client, org_headers, first, made["id"])
+        r = _link(client, org_headers, second, made["id"], expect=409)
+        assert "6744" in r["detail"]
+        db_session.add(DispatchRemissionDoubleEntry(
+            organization_id=test_organization.id, remission_id=UUID(second), double_entry_id=UUID(made["id"])))
+        with pytest.raises(IntegrityError):
+            db_session.commit()
+        db_session.rollback()
+
+        assert client.post(f"{URL}/{first}/annul", headers=org_headers,
+                           json={"reason": "mal digitada"}).status_code == 200
+        before = _de_get(client, org_headers, made["id"])
+        assert _linked_numbers(_link(client, org_headers, second, made["id"])) == [made["double_entry_number"]]
+        assert _linked_numbers(_get(client, org_headers, second)) == [made["double_entry_number"]]
+        assert _linked_numbers(_get(client, org_headers, first)) == []
+        assert _de_get(client, org_headers, made["id"]) == before
+
+    def test_dos_remisiones_amarrando_a_la_vez_queda_en_una(
+        self, client, org_headers, dest, mat, sidoc, osleido, test_organization,
+    ):
+        """Otra transaccion ya inserto el vinculo y no ha confirmado: este no la ve,
+        espera en la UNIQUE y responde 409."""
+        first = self._shared(client, org_headers, dest, mat, osleido)
+        second = _create(client, org_headers, dest, mat, number="6745",
+                         lines=[_line(mat, "proveedor", osleido)])["id"]
+        made = _own_double_entry(client, org_headers, osleido, sidoc, mat)
+        org_id = test_organization.id
+        outcome = {}
+
+        def attach():
+            session = TestingSessionLocal()
+            try:
+                dispatch_remission_service.attach_double_entry(session, UUID(second), UUID(made["id"]), org_id)
+                outcome["ok"] = True
+            except HTTPException as exc:
+                outcome["error"] = (exc.status_code, exc.detail)
+            except Exception as exc:  # noqa: BLE001 — se reporta en el assert
+                outcome["error"] = repr(exc)
+            finally:
+                session.close()
+
+        blocker = TestingSessionLocal()
+        try:
+            blocker.add(DispatchRemissionDoubleEntry(
+                organization_id=org_id, remission_id=UUID(first), double_entry_id=UUID(made["id"])))
+            blocker.flush()
+            worker = threading.Thread(target=attach, daemon=True)
+            worker.start()
+            worker.join(timeout=4)
+            assert worker.is_alive(), outcome
+            blocker.commit()
+        finally:
+            blocker.rollback()
+            blocker.close()
+        worker.join(timeout=30)
+        assert outcome == {"error": (409, "Ese pasa mano ya quedo en otra remision")}
+
+    def test_kilos_que_no_cuadran_avisan_y_no_bloquean(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session, test_organization,
+    ):
+        # Sin recibido: se compara contra lo despachado.
+        rid = _create(client, org_headers, dest, mat, lines=[
+            _line(mat, "proveedor", osleido, dispatched_kg="24120")])["id"]
+        made = _own_double_entry(client, org_headers, osleido, sidoc, mat)
+        r = _link(client, org_headers, rid, made["id"])
+        assert _rows(r) == [(mat.name, 24120.0, 23380.0)]
+        assert r["warnings"] == [
+            f"{mat.name}: la remision dice 24.120 kg y el pasa mano #{made['double_entry_number']} tiene 23.380 kg."]
+        assert _rows(_get(client, org_headers, rid)) == _rows(r)
+        # Persiste en el detalle y sigue a la remision.
+        r = client.patch(f"{URL}/{rid}", headers=org_headers, json={"lines": [
+            _line(mat, "proveedor", osleido, dispatched_kg="24120", received_kg="23380")]})
+        assert _rows(r.json()) == []
+        # A un renglon del material le faltan los dos pesos: ese material no se compara.
+        r = client.patch(f"{URL}/{rid}", headers=org_headers, json={"lines": [
+            _line(mat, "proveedor", osleido, received_kg="100"), _line(mat, "proveedor", osleido)]})
+        assert _rows(r.json()) == []
+        # La cancelada no se compara.
+        r = client.patch(f"{URL}/{rid}", headers=org_headers, json={"lines": [
+            _line(mat, "proveedor", osleido, received_kg="100")]})
+        assert _rows(r.json()) == [(mat.name, 100.0, 23380.0)]
+        _cancel(client, org_headers, made["id"])
+        assert _rows(_get(client, org_headers, rid)) == []
+
+    def test_compara_la_union_de_materiales_y_solo_kilos(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session, test_organization,
+    ):
+        org = test_organization.id
+        category = create_material_category(db_session, org, "No ferrosos")
+        copper = create_material(db_session, org, "COB", "Cobre", category.id)
+        brass = create_material(db_session, org, "BRO", "Bronce", category.id)
+        motor = create_material(db_session, org, "MOT", "Motor", category.id)
+        motor.default_unit = "unidad"
+        db_session.commit()
+        rid = _create(client, org_headers, dest, mat, lines=[
+            _line(mat, "proveedor", osleido, received_kg="23380"),
+            _line(copper, "proveedor", osleido, received_kg="50"),
+            _line(motor, "proveedor", osleido, received_kg="900"),
+            # De bodega: no es del pasa mano.
+            _line(brass, dispatched_kg="7000")])["id"]
+        made = _own_double_entry(client, org_headers, osleido, sidoc, mat, lines=[
+            {"material_id": str(m.id), "quantity": q, "purchase_unit_price": "1000", "sale_unit_price": "1200"}
+            for m, q in ((mat, "23380"), (brass, "80"), (motor, "2"))])
+        r = _link(client, org_headers, rid, made["id"])
+        assert _rows(r) == [("Bronce", 0.0, 80.0), ("Cobre", 50.0, 0.0)]
+        assert len(r["warnings"]) == 2
+
+    def test_cliente_distinto_al_que_se_carga_avisa(
+        self, client, org_headers, dest, mat, wh, sidoc, ternium, osleido,
+    ):
+        made = _own_double_entry(client, org_headers, osleido, sidoc, mat)
+        rid = self._shared(client, org_headers, dest, mat, osleido)
+        _charge(client, org_headers, rid, ternium.id)
+        r = _link(client, org_headers, rid, made["id"])
+        assert r["warnings"] == [
+            f"El pasa mano #{made['double_entry_number']} es de «Coremundo Sidoc» y la remision se carga a «Ternium»."]
+        # Con venta amarrada el tercero es el de la venta.
+        _unlink(client, org_headers, rid, made["id"])
+        _charge(client, org_headers, rid, None)
+        _attach(client, org_headers, rid, _sale(client, org_headers, wh, mat, ternium)["id"])
+        assert "«Ternium»" in _link(client, org_headers, rid, made["id"])["warnings"][0]
+
+    def test_quitar_deja_la_doble_partida_viva_y_disponible(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session, test_organization,
+    ):
+        rid = self._shared(client, org_headers, dest, mat, osleido)
+        made = _double_entry(client, org_headers, rid, osleido, sidoc, mat)
+        before = _footprint(db_session, test_organization.id), _de_get(client, org_headers, made["id"])
+        assert _linked_numbers(_unlink(client, org_headers, rid, made["id"])) == []
+        assert (_footprint(db_session, test_organization.id), _de_get(client, org_headers, made["id"])) == before
+        assert made["double_entry_number"] in _numbers(_candidates(client, org_headers, rid, osleido))
+        # Sin vinculo, «Crear pasa mano» vuelve a estar disponible (lo cuida el aviso de parecida).
+        _double_entry(client, org_headers, rid, osleido, sidoc, mat)
+
+    def test_permisos_y_alcance(
+        self, client, org_headers, dest, mat, sidoc, osleido, db_session, test_organization,
+    ):
+        org = test_organization.id
+        rid = self._shared(client, org_headers, dest, mat, osleido)
+        made = _own_double_entry(client, org_headers, osleido, sidoc, mat)
+        viewer = _member(db_session, org, "am_ver", ["dispatch_remissions.view"])
+        planner = _member(db_session, org, "am_plan", ["dispatch_remissions.view", "double_entries.create"])
+        collector = _tp(db_session, org, "Bio Green Loop", "service_provider")
+        scoped = _member(db_session, org, "am_alcance", LOGISTICS, scope=collector.id)
+        for headers in (viewer, planner, scoped):
+            _candidates(client, headers, rid, osleido, expect=403)
+            _link(client, headers, rid, made["id"], expect=403)
+        _link(client, org_headers, rid, made["id"])
+        for headers in (viewer, planner, scoped):
+            _unlink(client, headers, rid, made["id"], expect=403)
+        # Control positivo: con `manage` y sin ningun permiso de dobles partidas.
+        manager = _member(db_session, org, "am_gestiona", ["dispatch_remissions.manage"])
+        _unlink(client, manager, rid, made["id"])
+        assert _numbers(_candidates(client, manager, rid, osleido)) == [made["double_entry_number"]]
+        _link(client, manager, rid, made["id"])
+
+    def test_ni_la_lista_ni_el_detalle_llevan_precios(
+        self, client, org_headers, logistics, dest, mat, sidoc, osleido,
+    ):
+        rid = self._shared(client, org_headers, dest, mat, osleido)
+        made = _own_double_entry(client, org_headers, osleido, sidoc, mat, quantity="20000", auto_liquidate=True)
+        payloads = {
+            "lista": _candidates(client, logistics, rid, osleido),
+            "amarrar": _link(client, logistics, rid, made["id"]),
+            "detalle": _get(client, logistics, rid),
+            "quitar": _unlink(client, logistics, rid, made["id"]),
+        }
+        assert payloads["lista"]["items"][0]["lines"][0]["quantity"] == 20000.0
+        assert _rows(payloads["detalle"]) == [(mat.name, 23380.0, 20000.0)]
+        leaked = sorted({
+            (name, key) for name, body in payloads.items() for key in _keys(body)
+            if any(word in key.lower() for word in PRICE_KEYS)
+        })
+        assert leaked == []
 
 
 # -------------------------------------------------------- bodega vs venta ---

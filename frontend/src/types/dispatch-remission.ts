@@ -115,6 +115,28 @@ export interface LinkedDoubleEntry {
   supplier_name: string | null;
   customer_name: string | null;
   lines: SaleSummaryLine[];
+  mismatch: DoubleEntryMismatch[];
+}
+
+/** Material cuyos kilos del proveedor en la remisión no son los del pasa mano. */
+export interface DoubleEntryMismatch {
+  material_id: string;
+  material_name: string | null;
+  remission_kg: number;
+  double_entry_quantity: number;
+}
+
+/** Pasa mano que se puede amarrar a la remisión (sin precios). */
+export interface DoubleEntryCandidate {
+  id: string;
+  double_entry_number: number;
+  status: "registered" | "liquidated";
+  date: string;
+  customer_name: string | null;
+  vehicle_plate: string | null;
+  invoice_number: string | null;
+  same_plate: boolean;
+  lines: SaleSummaryLine[];
 }
 
 /** Material cuyos kilos de bodega no son los de la venta amarrada. */

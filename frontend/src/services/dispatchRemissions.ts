@@ -4,6 +4,7 @@ import type {
   BillingCompanyInput,
   DeliveryDestination,
   DeliveryDestinationInput,
+  DoubleEntryCandidate,
   Remission,
   RemissionCreate,
   RemissionDoubleEntryResult,
@@ -36,6 +37,13 @@ export interface PendingSalesFilters {
   limit?: number;
 }
 
+export interface DoubleEntryCandidateFilters {
+  supplier_id: string;
+  date_from?: string;
+  date_to?: string;
+  search?: string;
+}
+
 const BASE = "/api/v1/dispatch-remissions";
 
 export const dispatchRemissionService = {
@@ -62,6 +70,17 @@ export const dispatchRemissionService = {
 
   createDoubleEntry: async (id: string, payload: DoubleEntryCreate) =>
     (await apiClient.post<RemissionDoubleEntryResult>(`${BASE}/${id}/double-entries`, payload)).data,
+
+  doubleEntryCandidates: async (id: string, filters: DoubleEntryCandidateFilters) =>
+    (await apiClient.get<{ items: DoubleEntryCandidate[]; total: number }>(`${BASE}/${id}/double-entry-candidates`, {
+      params: filters,
+    })).data,
+
+  attachDoubleEntry: async (id: string, doubleEntryId: string) =>
+    (await apiClient.put<Remission>(`${BASE}/${id}/double-entries/${doubleEntryId}`)).data,
+
+  detachDoubleEntry: async (id: string, doubleEntryId: string) =>
+    (await apiClient.delete<Remission>(`${BASE}/${id}/double-entries/${doubleEntryId}`)).data,
 
   pendingSales: async (filters: PendingSalesFilters = {}) =>
     (await apiClient.get<{ items: SaleSummary[]; total: number }>(`${BASE}/pending-sales`, { params: filters }))

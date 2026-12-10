@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   dispatchRemissionService,
+  type DoubleEntryCandidateFilters,
   type PendingSalesFilters,
   type RemissionFilters,
 } from "@/services/dispatchRemissions";
@@ -135,6 +136,32 @@ export function useSetRemissionThirdParty() {
       dispatchRemissionService.setThirdParty(id, thirdPartyId),
     (r) => (r.third_party_name ? `Se carga a ${r.third_party_name}` : "Tercero quitado"),
     "Error al cambiar el tercero",
+  );
+}
+
+export function useRemissionDoubleEntryCandidates(id: string, filters: DoubleEntryCandidateFilters) {
+  return useQuery({
+    queryKey: [KEY, "double-entry-candidates", id, filters],
+    queryFn: () => dispatchRemissionService.doubleEntryCandidates(id, filters),
+    retry: false,
+  });
+}
+
+export function useAttachRemissionDoubleEntry() {
+  return useRemissionMutation(
+    ({ id, doubleEntryId }: { id: string; doubleEntryId: string }) =>
+      dispatchRemissionService.attachDoubleEntry(id, doubleEntryId),
+    () => "Pasa mano amarrado",
+    "Error al amarrar el pasa mano",
+  );
+}
+
+export function useDetachRemissionDoubleEntry() {
+  return useRemissionMutation(
+    ({ id, doubleEntryId }: { id: string; doubleEntryId: string }) =>
+      dispatchRemissionService.detachDoubleEntry(id, doubleEntryId),
+    () => "Pasa mano quitado de la remisión",
+    "Error al quitar el pasa mano",
   );
 }
 

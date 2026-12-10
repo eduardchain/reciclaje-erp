@@ -28,6 +28,9 @@ from app.schemas.dispatch_remission import (
     DestinationCreate,
     DestinationResponse,
     DestinationUpdate,
+    DoubleEntryCandidate,
+    DoubleEntryCandidatesResponse,
+    DoubleEntryMismatch,
     NextNumberResponse,
     LinkedDoubleEntry,
     PendingSalesResponse,
@@ -44,8 +47,12 @@ from app.schemas.dispatch_remission import (
     SaleSummary,
 )
 from app.schemas.double_entry import DoubleEntryCreate
+from app.services.dispatch_remission import (
+    charged_third_party,
+    double_entry_mismatch,
+    sale_mismatch,
+)
 from app.services.dispatch_remission import dispatch_remission_service as service
-from app.services.dispatch_remission import sale_mismatch
 
 router = APIRouter(dependencies=[Depends(require_org_flag("remissions_enabled"))])
 
@@ -86,7 +93,19 @@ def _sale_summary(sale: Sale) -> SaleSummary:
     )
 
 
-def _linked_double_entry(entry: DoubleEntry) -> LinkedDoubleEntry:
+def _double_entry_lines(entry: DoubleEntry) -> list[SaleLineSummary]:
+    return [
+        SaleLineSummary(
+            material_id=ln.material_id,
+            material_name=ln.material.name if ln.material else None,
+            unit=(ln.material.default_unit if ln.material else None) or "kg",
+            quantity=ln.quantity,
+        )
+        for ln in entry.lines
+    ]
+
+
+def _linked_double_entry(r: DispatchRemission, entry: DoubleEntry) -> LinkedDoubleEntry:
     # Sin precios: logistica no los ve.
     return LinkedDoubleEntry(
         id=entry.id,
@@ -96,15 +115,8 @@ def _linked_double_entry(entry: DoubleEntry) -> LinkedDoubleEntry:
         supplier_id=entry.supplier_id,
         supplier_name=entry.supplier.name if entry.supplier else None,
         customer_name=entry.customer.name if entry.customer else None,
-        lines=[
-            SaleLineSummary(
-                material_id=ln.material_id,
-                material_name=ln.material.name if ln.material else None,
-                unit=(ln.material.default_unit if ln.material else None) or "kg",
-                quantity=ln.quantity,
-            )
-            for ln in entry.lines
-        ],
+        lines=_double_entry_lines(entry),
+        mismatch=[DoubleEntryMismatch(**row) for row in double_entry_mismatch(r, entry)],
     )
 
 
@@ -118,7 +130,7 @@ def _full_total(values: list) -> Optional[float]:
 
 def _enrich(r: DispatchRemission, names: dict, warnings: Optional[list[str]] = None) -> RemissionResponse:
     # Campo por campo (trampa #95): un campo nuevo del schema se agrega ACA.
-    third_party = r.sale.customer if r.sale is not None else r.third_party
+    third_party = charged_third_party(r)
     lines = []
     for ln in r.lines:
         net = ln.net_kg
@@ -175,7 +187,7 @@ def _enrich(r: DispatchRemission, names: dict, warnings: Optional[list[str]] = N
         annulled_by_name=names.get(r.annulled_by),
         created_at=r.created_at,
         created_by_name=names.get(r.created_by),
-        double_entries=[_linked_double_entry(link.double_entry) for link in r.double_entry_links],
+        double_entries=[_linked_double_entry(r, link.double_entry) for link in r.double_entry_links],
         sale_mismatch=[SaleMismatch(**row) for row in sale_mismatch(r)],
         warnings=warnings or [],
     )
@@ -404,3 +416,58 @@ def create_remission_double_entry(
         status=entry.status,
         warnings=warnings,
     )
+
+
+@router.get("/{remission_id}/double-entry-candidates", response_model=DoubleEntryCandidatesResponse)
+def list_double_entry_candidates(
+    remission_id: UUID,
+    supplier_id: UUID,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    search: Optional[str] = Query(None, max_length=50),
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    """Pasa manos que se pueden amarrar a la remision, sin precios."""
+    rows, total = service.double_entry_candidates(
+        db, remission_id, context["organization_id"], supplier_id=supplier_id,
+        date_from=date_from, date_to=date_to, search=search,
+    )
+    return DoubleEntryCandidatesResponse(
+        items=[
+            DoubleEntryCandidate(
+                id=entry.id,
+                double_entry_number=entry.double_entry_number,
+                status=entry.status,
+                date=entry.date,
+                customer_name=entry.customer.name if entry.customer else None,
+                vehicle_plate=entry.vehicle_plate,
+                invoice_number=entry.invoice_number,
+                same_plate=same_plate,
+                lines=_double_entry_lines(entry),
+            )
+            for entry, same_plate in rows
+        ],
+        total=total,
+    )
+
+
+@router.put("/{remission_id}/double-entries/{double_entry_id}", response_model=RemissionResponse)
+def attach_double_entry(
+    remission_id: UUID,
+    double_entry_id: UUID,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    r, warnings = service.attach_double_entry(db, remission_id, double_entry_id, context["organization_id"])
+    return _one(db, r, warnings)
+
+
+@router.delete("/{remission_id}/double-entries/{double_entry_id}", response_model=RemissionResponse)
+def detach_double_entry(
+    remission_id: UUID,
+    double_entry_id: UUID,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    return _one(db, service.detach_double_entry(db, remission_id, double_entry_id, context["organization_id"]))
