@@ -1,10 +1,12 @@
 """Servicio de las remisiones de despacho (Costa).
 
-Plan: docs/planes/plan-remisiones-costa.md §2.
+Plan: docs/planes/plan-remisiones-costa.md §2 y §10.
 
-La remision NO mueve inventario, saldos ni utilidad. Lo unico que escribe fuera
-de sus tablas es el CLIENTE de una venta registrada, y siempre por
-`sale.update` (que no mueve plata hasta liquidar).
+La remision no mueve inventario. Fuera de sus tablas escribe dos cosas, siempre
+por los servicios de siempre: el CLIENTE de una venta registrada (`sale.update`,
+que no mueve plata hasta liquidar) y la doble partida que se registra desde ella
+(`double_entry.create`, con sus reglas). Amarrar una que ya existe solo crea el
+vinculo.
 """
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from decimal import Decimal
