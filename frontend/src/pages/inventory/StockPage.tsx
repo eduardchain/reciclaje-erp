@@ -21,7 +21,7 @@ import { exportStockExcel } from "@/utils/excelExport";
 import { cn } from "@/utils";
 import { useTableSort } from "@/hooks/useTableSort";
 import { normZero, sortRows } from "@/utils/tableSort";
-import { STOCK_COLUMNS, deriveStockRow, stockTotals, visibleColumnCount, visibleStockColumns } from "@/utils/stockView";
+import { STOCK_COLUMNS, deriveStockRow, formatQty2, stockTotals, visibleColumnCount, visibleStockColumns } from "@/utils/stockView";
 import type { StockRowView, StockSortKey } from "@/utils/stockView";
 import type { MetricCard } from "@/types/reports";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -275,7 +275,7 @@ function WarehouseBreakdownContent({
               <tr key={w.warehouse_id} className="border-b last:border-0">
                 <td className="py-2 px-3">{w.warehouse_name}</td>
                 <td className="py-2 px-3 text-right tabular-nums">
-                  {w.stock.toFixed(2)} {defaultUnit}
+                  {formatQty2(w.stock)} {defaultUnit}
                 </td>
                 <td className="py-2 px-3 text-right">
                   {hasPermission("inventory.transfer") && (
@@ -342,7 +342,7 @@ function WarehouseBreakdownRow({ colSpan, ...props }: {
 
 // Formato de cantidades y pesos (decision #152). `-0` nunca se pinta con signo
 // ni en rojo; un negativo real si: es dato (stock negativo, Meta -327 M).
-const fmtQty = (n: number): string => normZero(Number(n.toFixed(2))).toFixed(2);
+const fmtQty = formatQty2;
 const isNeg = (n: number): boolean => normZero(Number(n.toFixed(2))) < 0;
 const fmtMoney = (n: number): string => formatCurrency(normZero(n));
 const negCls = (n: number): string => (n < 0 ? "text-red-600" : "");
@@ -385,7 +385,9 @@ export default function StockPage() {
   const { data: warehousesData } = useWarehouses();
   const warehouses = warehousesData?.items ?? [];
 
-  const { data, isLoading } = useStock();
+  // El filtro de bodega lo resuelve el SERVIDOR (decision #156): las cantidades y los valores
+  // son los de la(s) bodega(s) elegida(s). Categoria y material siguen en el cliente.
+  const { data, isLoading } = useStock(warehouseFilters.size > 0 ? { warehouse_id: [...warehouseFilters] } : undefined);
 
   // SAC (pruebas Daniel Ciclo D): "el total en kg de plomo que representan" —
   // conversion client-side con la formula VIGENTE (misma que la recepcion,
@@ -425,12 +427,9 @@ export default function StockPage() {
       if (categoryFilters.size > 0) {
         if (!item.category_name || !categoryFilters.has(item.category_name)) return false;
       }
-      if (warehouseFilters.size > 0) {
-        if (!item.warehouse_ids.some((wid) => warehouseFilters.has(wid))) return false;
-      }
       return true;
     });
-  }, [data, materialFilters, categoryFilters, warehouseFilters]);
+  }, [data, materialFilters, categoryFilters]);
 
   // Kg plomo por material (stock total x formula vigente) — respeta filtros.
   // Decision #152 (O2): SAC no cambia, sigue con `current_stock_total`.
@@ -530,7 +529,7 @@ export default function StockPage() {
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4" data-testid="stock-kpis">
           <KpiCard label="Materiales" metric={metric(rows.length)} icon={<Package className="h-4 w-4" />} accentColor="violet" formatValue={(n) => String(n)} />
-          {showKgLead && <KpiCard label="Plomo en Stock" metric={metric(kgLeadTotal)} icon={<Scale className="h-4 w-4" />} accentColor="indigo" formatValue={(n) => n.toFixed(2) + " kg"} />}
+          {showKgLead && <KpiCard label="Plomo en Stock" metric={metric(kgLeadTotal)} icon={<Scale className="h-4 w-4" />} accentColor="indigo" formatValue={(n) => formatQty2(n) + " kg"} />}
           {canViewValues && (
             <KpiCard
               label="Valor Inventario"
@@ -608,7 +607,7 @@ export default function StockPage() {
       </div>
       {warehouseFilters.size > 0 && (
         <p className="text-xs text-slate-500" data-testid="warehouse-filter-note">
-          Las cantidades son de toda la organización; el filtro de bodega solo elige materiales.
+          Valores al costo promedio de la organización (no existe costo por bodega).
         </p>
       )}
 
@@ -687,7 +686,7 @@ export default function StockPage() {
                     {showKgLead && r.kgLead != null && (
                       <div className="flex justify-between gap-2">
                         <dt className="text-slate-400">Plomo</dt>
-                        <dd className="tabular-nums text-indigo-700">{r.kgLead.toFixed(2)} kg</dd>
+                        <dd className="tabular-nums text-indigo-700">{formatQty2(r.kgLead)} kg</dd>
                       </div>
                     )}
                     {canViewValues && (
@@ -780,7 +779,7 @@ export default function StockPage() {
                           case "kgLead":
                             return (
                               <TableCell key={c.key} className="text-right tabular-nums text-indigo-700">
-                                {r.kgLead != null ? r.kgLead.toFixed(2) : <span className="text-slate-300">—</span>}
+                                {r.kgLead != null ? formatQty2(r.kgLead) : <span className="text-slate-300">—</span>}
                               </TableCell>
                             );
                           case "avgCost":

@@ -532,38 +532,85 @@ class TestTipoDeFormula:
 
 
 # ---------------------------------------------------------------------------
-# T7 — kg que da 0 despues de cuantizar (bug P2, fuera de alcance)
+# T7 — kg que da 0 (antes: 500 por ck_kg_ledger_movements_delta_nonzero)
 # ---------------------------------------------------------------------------
 
-class TestKgCero:
-    """Con kg == 0 el servidor intenta escribir el movimiento de kg y choca con
-    `ck_kg_ledger_movements_delta_nonzero` (500). La vista previa lo MARCA
-    (`zero_kg`), no lo arregla a escondidas: P2 queda como ciclo propio.
+def _stock(db, material, warehouse) -> Decimal:
+    """Stock fisico de un material en una bodega (suma de movimientos)."""
+    db.expire_all()
+    return Decimal(str(db.scalar(
+        select(func.coalesce(func.sum(InventoryMovement.quantity), 0)).where(
+            InventoryMovement.material_id == material.id,
+            InventoryMovement.warehouse_id == warehouse.id,
+        )
+    )))
 
-    El marcador solo aparece donde la accion de verdad falla (C3 de QA): un 0
-    recibido en una linea aportante pasa por `held` en la recepcion, y en una no
-    aportante o sin formula no hay marcador porque la accion responde 200.
+
+def _escrito(db, transfer_id) -> dict:
+    """Lo que el traslado dejo escrito, leido de la BD: filas de kg intersede,
+    filas del par de maquila, mermas (decrease hijos) y tareas de discrepancia."""
+    db.expire_all()
+    kg = db.scalars(select(KgLedgerMovement).where(
+        KgLedgerMovement.source_id == transfer_id,
+        KgLedgerMovement.source_type == "intersede_send",
+    )).all()
+    par = db.scalars(select(MoneyMovement).where(
+        MoneyMovement.source_type == "transfer",
+        MoneyMovement.source_id == transfer_id,
+    )).all()
+    mermas = db.scalars(select(InventoryAdjustment).where(
+        InventoryAdjustment.transfer_id == transfer_id,
+        InventoryAdjustment.adjustment_type == "decrease",
+    )).all()
+    tareas = db.scalars(select(DiscrepancyTask).where(
+        DiscrepancyTask.entity_id == transfer_id,
+    )).all()
+    return {"kg": kg, "par": par, "mermas": mermas, "tareas": tareas}
+
+
+class TestKgCero:
+    """Una linea aportante que da 0 kg se PROCESA sin escribir kg ni maquila (el
+    CHECK ck_kg_ledger_movements_delta_nonzero prohibe un movimiento en 0):
+    antes del arreglo, esto era un 500 y la linea quedaba retenida para siempre
+    (plan-traslado-recibir-cero.md D1).
+
+    El marcador `zero_kg` de la vista previa dice lo mismo que la accion: kg 0 y
+    maquila vacia, y la accion deja exactamente eso en la linea (T7 compara
+    VALORES, no solo el `outcome`).
     """
 
     def test_t7a_recepcion_dentro_de_tolerancia_con_kg_cero(
         self, client, org_headers, db_session, test_organization, base, wh_cv, wh_jm,
+        wh_transit,
     ):
         diluida = _contrib(db_session, client, org_headers, test_organization.id,
                            wh_cv, "DIL-0", 0.0001)
         t = _dispatch(client, org_headers, wh_cv, wh_jm, [_line(diluida, "0.1")])
-        ln = _preview_receive(client, org_headers, t, {0: "0.1"})["lines"][0]
-        # 0,1 × 0,0001 = 0,00001 → 0,0000
-        assert ln["outcome"] == "zero_kg"
-        assert ln["kg_lead_equivalent"] is None and ln["maquila_amount"] is None
-        assert Decimal(ln["lead_factor"]) == Decimal("0.0001")
-        # La accion real FALLA y nombra la restriccion: la vista previa no miente
-        with pytest.raises(IntegrityError) as exc:
-            client.post(
-                f"{TRANSFERS_URL}/{t['id']}/receive",
-                headers=org_headers,
-                json={**_recv_body(t, {0: "0.1"}), "receipt_date": RECEIPT_DATE},
-            )
-        assert "ck_kg_ledger_movements_delta_nonzero" in str(exc.value)
+        prev = _preview_receive(client, org_headers, t, {0: "0.1"})["lines"][0]
+        # 0,1 x 0,0001 = 0,00001 -> 0,0000: la vista previa dice kg 0 y maquila vacia
+        assert prev["outcome"] == "zero_kg"
+        assert _dec(prev["kg_lead_equivalent"]) == Decimal("0")
+        assert prev["kg_lead_equivalent"] is not None  # P13: no None
+        assert prev["maquila_amount"] is None
+        assert Decimal(prev["lead_factor"]) == Decimal("0.0001")
+
+        # La accion real PROCESA la linea (antes: IntegrityError / 500)
+        r = _receive(client, org_headers, t, {0: "0.1"})
+        assert r["status"] == "received"
+        ln = r["lines"][0]
+        assert ln["effects_emitted"] is True
+        assert _dec(ln["kg_lead_equivalent"]) == Decimal("0")
+        assert ln["maquila_amount"] is None
+        # Y deja exactamente lo que la vista previa dijo (valores)
+        assert _dec(ln["kg_lead_equivalent"]) == _dec(prev["kg_lead_equivalent"])
+        escrito = _escrito(db_session, t["id"])
+        assert escrito["kg"] == [] and escrito["par"] == [] and escrito["tareas"] == []
+        # El fisico entro (0,1) y el transito quedo en cero
+        assert _stock(db_session, diluida, wh_jm) == Decimal("0.1")
+        assert _stock(db_session, diluida, wh_transit) == 0
+        # Aviso por HTTP, con el CODIGO del material (no el UUID)
+        assert any("DIL-0" in w and "kg de plomo da 0" in w for w in r["warnings"]), r["warnings"]
+        assert not any(str(diluida.id) in w for w in r["warnings"])
 
     def _retenida_en_cero(self, client, headers, wh_cv, wh_jm, mat):
         t = _dispatch(client, headers, wh_cv, wh_jm, [_line(mat, 40)])
@@ -571,23 +618,33 @@ class TestKgCero:
         assert r["status"] == "held_discrepancy"
         return r
 
-    def test_t7b_resolver_con_cero_marca_zero_kg_en_justificar_y_en_corregir(
-        self, client, org_headers, base, wh_cv, wh_jm, mat_contrib,
+    def test_t7b_resolver_con_cero_procesa_en_justificar_y_en_corregir(
+        self, client, org_headers, db_session, base, wh_cv, wh_jm, wh_transit,
+        mat_contrib,
     ):
-        r = self._retenida_en_cero(client, org_headers, wh_cv, wh_jm, mat_contrib)
-        for resolution, final in (("justify", None), ("correct", 0)):
-            ln = _preview_resolve(client, org_headers, r,
-                                  [_resolve_line(r, 0, resolution, final)])["lines"][0]
-            assert ln["outcome"] == "zero_kg", resolution
-            assert ln["kg_lead_equivalent"] is None and ln["maquila_amount"] is None
-        # La accion real falla con la misma restriccion
-        with pytest.raises(IntegrityError) as exc:
-            client.post(
-                f"{TRANSFERS_URL}/{r['id']}/resolve",
-                headers=org_headers,
-                json={"lines": [_resolve_line(r, 0, "justify")], "notes": "Prueba cero"},
-            )
-        assert "ck_kg_ledger_movements_delta_nonzero" in str(exc.value)
+        for resolution, final, task_status in (("justify", None, "justified"),
+                                               ("correct", 0, "corrected")):
+            r = self._retenida_en_cero(client, org_headers, wh_cv, wh_jm, mat_contrib)
+            lineas = [_resolve_line(r, 0, resolution, final)]
+            prev = _preview_resolve(client, org_headers, r, lineas)["lines"][0]
+            assert prev["outcome"] == "zero_kg", resolution
+            assert _dec(prev["kg_lead_equivalent"]) == Decimal("0")
+            assert prev["kg_lead_equivalent"] is not None  # P13
+            assert prev["maquila_amount"] is None
+            # La accion (antes: IntegrityError) procesa y deja lo que dijo la vista previa
+            done = _resolve(client, org_headers, r, lineas)
+            assert done["status"] == "received", resolution
+            ln = done["lines"][0]
+            assert ln["effects_emitted"] is True
+            assert _dec(ln["kg_lead_equivalent"]) == _dec(prev["kg_lead_equivalent"])
+            assert ln["maquila_amount"] is None
+            assert any("DROSS-P" in w for w in done["warnings"]), done["warnings"]
+            escrito = _escrito(db_session, r["id"])
+            assert escrito["kg"] == [] and escrito["par"] == []
+            # Todo lo despachado (40) es merma; el transito queda en cero
+            assert [abs(Decimal(str(m.quantity))) for m in escrito["mermas"]] == [Decimal("40")]
+            assert [t.status for t in escrito["tareas"]] == [task_status]
+            assert _stock(db_session, mat_contrib, wh_transit) == 0
 
     def test_t7b_receive_preview_con_cero_es_retenida_sin_marcador(
         self, client, org_headers, base, wh_cv, wh_jm, mat_contrib,
@@ -1172,3 +1229,268 @@ class TestToleranciaDeLaOrg:
         assert ln["outcome"] == "held" and ln["hold_reason"] == "variance"
         assert _dec(ln["tolerance_pct"]) == Decimal("0.02")
         assert _receive(client, org_headers, t, {0: 970})["status"] == "held_discrepancy"
+
+
+# ---------------------------------------------------------------------------
+# Linea aportante en 0 de punta a punta
+# (plan-traslado-recibir-cero.md v1.2 — T1..T9)
+# ---------------------------------------------------------------------------
+
+def _resolver_y_leer(client, headers, db, t, lineas):
+    """Resuelve y devuelve la respuesta HTTP junto a lo escrito en la BD."""
+    done = _resolve(client, headers, t, lineas)
+    return done, _escrito(db, t["id"])
+
+
+class TestLineaEnCero:
+    """La forma de los traslados #11 y #13 de SAC prod: una linea aportante
+    recibida en 0 (retenida, sin resolved_quantity, con su tarea abierta) en un
+    traslado cuyas otras lineas ya emitieron."""
+
+    def _traslado_13(self, client, headers, db, org_id, wh_cv, wh_jm):
+        mr04 = _contrib(db, client, headers, org_id, wh_cv, "MR04", 0.53)
+        otra = _contrib(db, client, headers, org_id, wh_cv, "LOD-01", 0.58)
+        t = _dispatch(client, headers, wh_cv, wh_jm,
+                      [_line(mr04, 986), _line(otra, 1000)])
+        r = _receive(client, headers, t, {0: 0, 1: 990})
+        assert r["status"] == "held_discrepancy"
+        assert r["lines"][0]["effects_emitted"] is False
+        assert r["lines"][1]["effects_emitted"] is True
+        return r, mr04, otra
+
+    def test_t1_justificar_con_cero_deja_las_otras_lineas_intactas(
+        self, client, org_headers, db_session, test_organization, base,
+        wh_cv, wh_jm, wh_transit,
+    ):
+        r, mr04, otra = self._traslado_13(client, org_headers, db_session,
+                                          test_organization.id, wh_cv, wh_jm)
+        antes = _escrito(db_session, r["id"])
+        kg_otra = cifra_valida(r["lines"][1]["kg_lead_equivalent"])
+        maquila_otra = cifra_valida(r["lines"][1]["maquila_amount"])
+        assert len(antes["kg"]) == 1 and len(antes["par"]) == 2  # solo la otra linea
+
+        done, despues = _resolver_y_leer(
+            client, org_headers, db_session, r, [_resolve_line(r, 0, "justify")])
+        assert done["status"] == "received"
+        mr, ot = done["lines"]
+        # La linea en 0: procesada, kg 0, sin maquila, resuelta en 0
+        assert mr["effects_emitted"] is True
+        assert _dec(mr["kg_lead_equivalent"]) == Decimal("0")
+        assert mr["kg_lead_equivalent"] is not None  # P4: 0, no NULL
+        assert mr["maquila_amount"] is None
+        assert _dec(mr["resolved_quantity"]) == Decimal("0")
+        # La otra linea no se toco
+        assert _dec(ot["kg_lead_equivalent"]) == kg_otra
+        assert _dec(ot["maquila_amount"]) == maquila_otra
+        # Nada nuevo en el libro de kg ni en el par (P3), ni tareas nuevas (P5)
+        assert len(despues["kg"]) == len(antes["kg"]) == 1
+        assert len(despues["par"]) == len(antes["par"]) == 2
+        assert len(despues["tareas"]) == len(antes["tareas"]) == 1
+        assert [t.status for t in despues["tareas"]] == ["justified"]
+        # Inventario de la linea: todo lo despachado (986) se fue como merma
+        assert _stock(db_session, mr04, wh_transit) == 0
+        assert _stock(db_session, mr04, wh_jm) == 0
+        assert [abs(Decimal(str(m.quantity))) for m in despues["mermas"]
+                if m.material_id == mr04.id] == [Decimal("986")]
+        # Aviso por HTTP, con el codigo
+        assert any("MR04" in w for w in done["warnings"]), done["warnings"]
+
+    def test_t2_corregir_a_cero_una_linea_que_habia_recibido_algo(
+        self, client, org_headers, db_session, base, wh_cv, wh_jm, wh_transit,
+        mat_contrib,
+    ):
+        t = _dispatch(client, org_headers, wh_cv, wh_jm, [_line(mat_contrib, 40)])
+        r = _receive(client, org_headers, t, {0: 30})  # 25 % de variacion: retenida
+        assert r["status"] == "held_discrepancy"
+        assert _stock(db_session, mat_contrib, wh_jm) == Decimal("30")
+        done, escrito = _resolver_y_leer(
+            client, org_headers, db_session, r, [_resolve_line(r, 0, "correct", 0)])
+        assert done["status"] == "received"
+        assert _dec(done["lines"][0]["kg_lead_equivalent"]) == Decimal("0")
+        # El delta fisico es NEGATIVO: lo que habia entrado vuelve al transito y
+        # luego todo el despacho (40) se da de baja como merma
+        assert _stock(db_session, mat_contrib, wh_jm) == 0
+        assert _stock(db_session, mat_contrib, wh_transit) == 0
+        assert [abs(Decimal(str(m.quantity))) for m in escrito["mermas"]] == [Decimal("40")]
+        assert escrito["kg"] == [] and escrito["par"] == []
+        assert [t.status for t in escrito["tareas"]] == ["corrected"]
+
+    def test_t3_corregir_con_cantidad_si_emite_kg_y_maquila(
+        self, client, org_headers, db_session, base, wh_cv, wh_jm, wh_transit,
+        mat_contrib,
+    ):
+        """El control de que el arreglo no apago la emision: con una cantidad
+        > 0 la misma linea retenida en 0 emite kg y maquila exactos. Factor 0,5,
+        tarifa 1.500."""
+        # (a) X intermedio (0 < X < despachado): 60 de 100
+        t = _dispatch(client, org_headers, wh_cv, wh_jm, [_line(mat_contrib, 100)])
+        r = _receive(client, org_headers, t, {0: 0})
+        done, escrito = _resolver_y_leer(
+            client, org_headers, db_session, r, [_resolve_line(r, 0, "correct", 60)])
+        ln = done["lines"][0]
+        assert cifra_valida(ln["kg_lead_equivalent"]) == Decimal("30.0000")
+        assert cifra_valida(ln["maquila_amount"]) == Decimal("45000.00")
+        assert len(escrito["kg"]) == 1 and len(escrito["par"]) == 2
+        assert Decimal(str(escrito["kg"][0].delta_kg)) == Decimal("30.0000")
+        assert _stock(db_session, mat_contrib, wh_jm) == Decimal("60")
+        assert [abs(Decimal(str(m.quantity))) for m in escrito["mermas"]] == [Decimal("40")]
+        assert done["status"] == "received"
+        assert not any("kg de plomo da 0" in w for w in done["warnings"])
+
+        # (b) X > despachado: 130 de 100 — entra el excedente al destino
+        t2 = _dispatch(client, org_headers, wh_cv, wh_jm, [_line(mat_contrib, 100)])
+        r2 = _receive(client, org_headers, t2, {0: 0})
+        done2, escrito2 = _resolver_y_leer(
+            client, org_headers, db_session, r2, [_resolve_line(r2, 0, "correct", 130)])
+        ln2 = done2["lines"][0]
+        assert cifra_valida(ln2["kg_lead_equivalent"]) == Decimal("65.0000")
+        assert cifra_valida(ln2["maquila_amount"]) == Decimal("97500.00")
+        assert escrito2["mermas"] == []
+        assert _stock(db_session, mat_contrib, wh_jm) == Decimal("60") + Decimal("130")
+
+    def test_t4_traslado_mixto_solo_emite_la_linea_con_kg(
+        self, client, org_headers, db_session, test_organization, base, wh_cv,
+        wh_jm, wh_transit,
+    ):
+        a = _contrib(db_session, client, org_headers, test_organization.id, wh_cv,
+                     "MIX-A", 0.5)
+        b = _contrib(db_session, client, org_headers, test_organization.id, wh_cv,
+                     "MIX-B", 0.5)
+        t = _dispatch(client, org_headers, wh_cv, wh_jm, [_line(a, 40), _line(b, 40)])
+        r = _receive(client, org_headers, t, {0: 0, 1: 10})  # las dos retenidas
+        assert r["status"] == "held_discrepancy"
+
+        # Se resuelve SOLO la de cero: la otra sigue reteniendo el traslado
+        parcial, e1 = _resolver_y_leer(
+            client, org_headers, db_session, r, [_resolve_line(r, 0, "justify")])
+        assert parcial["status"] == "held_discrepancy"
+        assert parcial["lines"][0]["effects_emitted"] is True
+        assert parcial["lines"][1]["effects_emitted"] is False
+        assert e1["kg"] == []  # la unica con kg sigue pendiente
+
+        # Ahora la otra, con 36 (kg 18, maquila 27.000): el traslado queda recibido
+        fin, e2 = _resolver_y_leer(
+            client, org_headers, db_session, parcial,
+            [_resolve_line(parcial, 1, "correct", 36)])
+        assert fin["status"] == "received"
+        assert cifra_valida(fin["lines"][1]["kg_lead_equivalent"]) == Decimal("18.0000")
+        assert cifra_valida(fin["lines"][1]["maquila_amount"]) == Decimal("27000.00")
+        assert _dec(fin["lines"][0]["kg_lead_equivalent"]) == Decimal("0")
+        assert len(e2["kg"]) == 1 and len(e2["par"]) == 2
+
+    def test_t5_tolerancia_uno_recibir_cero_es_dentro_de_tolerancia(
+        self, client, org_headers, db_session, test_organization, base, wh_cv,
+        wh_jm, wh_transit, mat_contrib,
+    ):
+        _tolerance_setting(db_session, test_organization, 1.0)
+        t = _dispatch(client, org_headers, wh_cv, wh_jm, [_line(mat_contrib, 40)])
+        prev = _preview_receive(client, org_headers, t, {0: 0})["lines"][0]
+        assert prev["outcome"] == "zero_kg"  # dentro de tolerancia: no `held`
+        r = _receive(client, org_headers, t, {0: 0})  # antes: 500 en la recepcion
+        assert r["status"] == "received"
+        escrito = _escrito(db_session, r["id"])
+        assert escrito["tareas"] == []  # sin tarea: no hubo discrepancia
+        assert escrito["kg"] == [] and escrito["par"] == []
+        assert [abs(Decimal(str(m.quantity))) for m in escrito["mermas"]] == [Decimal("40")]
+        assert _dec(r["lines"][0]["kg_lead_equivalent"]) == Decimal("0")
+        assert _stock(db_session, mat_contrib, wh_transit) == 0
+        # Aviso por HTTP, con el codigo del material
+        assert any("DROSS-P" in w and "kg de plomo da 0" in w for w in r["warnings"]), r["warnings"]
+
+    def test_t6_anular_despues_devuelve_todo_y_no_deja_kg_ni_par(
+        self, client, org_headers, db_session, test_organization, base, wh_cv,
+        wh_jm, wh_transit,
+    ):
+        # (a) la linea en cero sola
+        mat = _contrib(db_session, client, org_headers, test_organization.id, wh_cv,
+                       "ANU-0", 0.5)
+        stock_antes = {mat.id: _stock(db_session, mat, wh_cv)}
+        t = _dispatch(client, org_headers, wh_cv, wh_jm, [_line(mat, 40)])
+        r = _receive(client, org_headers, t, {0: 0})
+        _resolve(client, org_headers, r, [_resolve_line(r, 0, "justify")])
+        # (b) el traslado mixto de T4
+        a = _contrib(db_session, client, org_headers, test_organization.id, wh_cv,
+                     "ANU-A", 0.5)
+        b = _contrib(db_session, client, org_headers, test_organization.id, wh_cv,
+                     "ANU-B", 0.5)
+        stock_antes[a.id] = _stock(db_session, a, wh_cv)
+        stock_antes[b.id] = _stock(db_session, b, wh_cv)
+        assert all(v > 0 for v in stock_antes.values())  # el sembrado existe
+        t2 = _dispatch(client, org_headers, wh_cv, wh_jm, [_line(a, 40), _line(b, 40)])
+        r2 = _receive(client, org_headers, t2, {0: 0, 1: 39})
+        assert r2["status"] == "held_discrepancy"  # a en cero retenida
+        # b recibida 39 de 40: dentro de tolerancia y emitida
+        fin = _resolve(client, org_headers, r2, [_resolve_line(r2, 0, "justify")])
+        assert fin["status"] == "received"
+        for traslado in (t, t2):
+            resp = client.post(f"{TRANSFERS_URL}/{traslado['id']}/annul",
+                               headers=org_headers, json={"reason": "Prueba"})
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["status"] == "annulled"
+            escrito = _escrito(db_session, traslado["id"])
+            assert all(k.status == "annulled" for k in escrito["kg"])
+            assert all(p.status == "annulled" for p in escrito["par"])
+            assert all(m.status == "annulled" for m in escrito["mermas"])
+        for m in (mat, a, b):
+            assert _stock(db_session, m, wh_cv) == stock_antes[m.id]
+            assert _stock(db_session, m, wh_jm) == 0
+            assert _stock(db_session, m, wh_transit) == 0
+
+    def test_t7_la_vista_previa_dice_por_valores_lo_que_la_accion_deja(
+        self, client, org_headers, db_session, test_organization, base, wh_cv,
+        wh_jm, wh_transit,
+    ):
+        """Sobre la MISMA BD: la vista previa (valores) == lo que deja la accion,
+        para una linea que emite y para una que da 0."""
+        dil = _contrib(db_session, client, org_headers, test_organization.id, wh_cv,
+                       "DIL-7", 0.0001)
+        nor = _contrib(db_session, client, org_headers, test_organization.id, wh_cv,
+                       "NOR-7", 0.5)
+        t = _dispatch(client, org_headers, wh_cv, wh_jm, [_line(dil, "0.1"), _line(nor, 40)])
+        prev = _preview_receive(client, org_headers, t, {0: "0.1", 1: 40})
+        por_linea = _by_line(prev)
+        p_cero, p_emite = (por_linea[ln["id"]] for ln in t["lines"])
+        r = _receive(client, org_headers, t, {0: "0.1", 1: 40})
+        escrito = _escrito(db_session, r["id"])
+        l_cero, l_emite = r["lines"]
+        # La que da 0
+        assert p_cero["outcome"] == "zero_kg"
+        assert _dec(p_cero["kg_lead_equivalent"]) == _dec(l_cero["kg_lead_equivalent"]) == Decimal("0")
+        assert p_cero["maquila_amount"] is None and l_cero["maquila_amount"] is None
+        # La que emite (cifras > 0)
+        assert p_emite["outcome"] == "emits"
+        assert cifra_valida(p_emite["kg_lead_equivalent"]) == cifra_valida(l_emite["kg_lead_equivalent"])
+        assert cifra_valida(p_emite["maquila_amount"]) == cifra_valida(l_emite["maquila_amount"])
+        # Y la BD tiene exactamente UNA fila de kg (la que emite) y el par de ella
+        assert len(escrito["kg"]) == 1 and len(escrito["par"]) == 2
+        assert Decimal(str(escrito["kg"][0].delta_kg)) == _dec(p_emite["kg_lead_equivalent"])
+
+    def test_t9_la_merma_vale_al_promedio_de_la_organizacion_y_se_fecha_en_la_recepcion(
+        self, client, org_headers, db_session, test_organization, base, wh_cv,
+        wh_jm, wh_transit,
+    ):
+        """C2 de QA 2: dos materiales, uno con costo promedio > 0 (1.000) y otro
+        con promedio 0. Resolver los dos en 0 da de baja D x promedio al
+        promedio de la ORGANIZACION (no al costo de la linea) y con la fecha de
+        la recepcion (12-jul), no la de hoy."""
+        con_costo = _contrib(db_session, client, org_headers, test_organization.id,
+                             wh_cv, "AVG-1000", 0.5)  # _seed_stock: costo 1.000
+        sin_costo = _mat(db_session, test_organization.id, "AVG-0")
+        _post_formula(client, org_headers, sin_costo.id, 0.5)
+        t = _dispatch(client, org_headers, wh_cv, wh_jm,
+                      [_line(con_costo, 50), _line(sin_costo, 30)])
+        r = _receive(client, org_headers, t, {0: 0, 1: 0})
+        assert r["status"] == "held_discrepancy"
+        done, escrito = _resolver_y_leer(
+            client, org_headers, db_session, r,
+            [_resolve_line(r, 0, "justify"), _resolve_line(r, 1, "justify")])
+        assert done["status"] == "received"
+        por_material = {m.material_id: m for m in escrito["mermas"]}
+        m1, m0 = por_material[con_costo.id], por_material[sin_costo.id]
+        assert abs(Decimal(str(m1.quantity))) == Decimal("50")
+        assert Decimal(str(m1.unit_cost)) == Decimal("1000")   # promedio de la org
+        assert abs(Decimal(str(m0.quantity))) == Decimal("30")
+        assert Decimal(str(m0.unit_cost)) == 0                  # promedio 0 -> vale $0
+        # Fecha de la recepcion, no la del dia en que se resuelve
+        assert m1.date.date().isoformat() == RECEIPT_DATE[:10]
+        assert m0.date.date().isoformat() == RECEIPT_DATE[:10]

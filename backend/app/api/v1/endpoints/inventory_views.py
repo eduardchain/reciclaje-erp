@@ -13,7 +13,7 @@ from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_serializer
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session, selectinload
@@ -202,6 +202,14 @@ class ValuationResponse(BaseModel):
 )
 def get_stock_consolidated(
     active_only: bool = Query(True, description="Solo materiales activos"),
+    warehouse_id: list[UUID] = Query(
+        default=[],
+        description=(
+            "Una o varias bodegas (`?warehouse_id=a&warehouse_id=b`): las cantidades y "
+            "los valores son los de esas bodegas, sumados (decision #156). Sin el "
+            "parametro: toda la organizacion, como siempre."
+        ),
+    ),
     org_context: dict = Depends(require_permission("inventory.view")),
     db: Session = Depends(get_db),
 ):
@@ -209,9 +217,36 @@ def get_stock_consolidated(
     Vista consolidada de stock por material.
 
     Muestra stock liquidado, en transito, total, costo promedio y valorizacion.
-    Filtros de categoria y bodega se aplican en el frontend (multiselect).
+    Filtros de categoria y material se aplican en el frontend (multiselect).
+
+    Con `warehouse_id` (decision #156) las cantidades y los valores son los de la(s)
+    bodega(s) elegida(s), no los de toda la organizacion:
+      - total_b                = SUM(inventory_movements.quantity) en b (fisico)
+      - compras en transito_b  = lineas de compras registradas con purchase_lines.warehouse_id = b
+      - ventas en transito_b   = lineas de ventas registradas con sales.warehouse_id = b
+      - transito_b = compras_b - ventas_b ; liquidado_b = fisico_b - transito_b
+      - En bodega_b = liquidado_b - ventas_b = fisico_b - compras_b (lo calcula la pantalla)
+    Todo se valora al costo promedio de la ORGANIZACION (no existe costo por bodega).
+    La suma de todas las bodegas da la respuesta sin filtro. Una linea de compra normal
+    sin bodega no existe (el servicio la rechaza); las de pasa mano ya estan excluidas
+    por `double_entry_id IS NULL`.
     """
     organization_id = org_context["organization_id"]
+
+    # Bodegas elegidas: cada una debe ser de la organizacion (una inactiva se acepta:
+    # tiene historico; una de transito, igual que cualquier otra).
+    selected_wh: list[UUID] = []
+    if warehouse_id:
+        requested = set(warehouse_id)
+        found = set(db.scalars(
+            select(Warehouse.id).where(
+                Warehouse.id.in_(requested),
+                Warehouse.organization_id == organization_id,
+            )
+        ).all())
+        if found != requested:
+            raise HTTPException(status_code=404, detail="Bodega no encontrada")
+        selected_wh = sorted(found, key=str)
 
     query = select(Material).where(
         Material.organization_id == organization_id
@@ -252,7 +287,7 @@ def get_stock_consolidated(
     sales_transit: dict[UUID, Decimal] = {}
     purchases_transit: dict[UUID, Decimal] = {}
     if material_ids:
-        for mid, qty in db.execute(
+        sales_stmt = (
             select(SaleLine.material_id, func.sum(SaleLine.quantity))
             .join(Sale, Sale.id == SaleLine.sale_id)
             .where(
@@ -262,9 +297,8 @@ def get_stock_consolidated(
                 SaleLine.material_id.in_(material_ids),
             )
             .group_by(SaleLine.material_id)
-        ).all():
-            sales_transit[mid] = qty
-        for mid, qty in db.execute(
+        )
+        purchases_stmt = (
             select(PurchaseLine.material_id, func.sum(PurchaseLine.quantity))
             .join(Purchase, Purchase.id == PurchaseLine.purchase_id)
             .where(
@@ -274,15 +308,52 @@ def get_stock_consolidated(
                 PurchaseLine.material_id.in_(material_ids),
             )
             .group_by(PurchaseLine.material_id)
-        ).all():
+        )
+        if selected_wh:
+            # Ventas por la bodega de la venta; compras por la bodega de su LINEA.
+            sales_stmt = sales_stmt.where(Sale.warehouse_id.in_(selected_wh))
+            purchases_stmt = purchases_stmt.where(PurchaseLine.warehouse_id.in_(selected_wh))
+        for mid, qty in db.execute(sales_stmt).all():
+            sales_transit[mid] = qty
+        for mid, qty in db.execute(purchases_stmt).all():
             purchases_transit[mid] = qty
 
+    # Fisico por material en las bodegas elegidas (solo con filtro de bodega).
+    physical_in_wh: dict[UUID, Decimal] = {}
+    if selected_wh and material_ids:
+        for mid, qty in db.execute(
+            select(InventoryMovement.material_id, func.sum(InventoryMovement.quantity))
+            .where(
+                InventoryMovement.organization_id == organization_id,
+                InventoryMovement.material_id.in_(material_ids),
+                InventoryMovement.warehouse_id.in_(selected_wh),
+            )
+            .group_by(InventoryMovement.material_id)
+        ).all():
+            physical_in_wh[mid] = qty
+
     for m in materials:
-        stock_liq = float(m.current_stock_liquidated)
-        stock_transit = float(m.current_stock_transit)
+        if selected_wh:
+            physical = physical_in_wh.get(m.id, Decimal("0"))
+            sales_b = sales_transit.get(m.id, Decimal("0"))
+            purchases_b = purchases_transit.get(m.id, Decimal("0"))
+            # Aparece si tiene fisico o transito en la bodega (un fisico en 0 con
+            # compras y ventas pendientes que se cancelan entre si sigue siendo dato).
+            if physical == 0 and sales_b == 0 and purchases_b == 0:
+                continue
+            liquidated_b = physical - (purchases_b - sales_b)
+            stock_liq = float(liquidated_b)
+            stock_transit = float(purchases_b - sales_b)
+            stock_total = float(physical)
+            value_dec = liquidated_b * m.current_average_cost
+        else:
+            stock_liq = float(m.current_stock_liquidated)
+            stock_transit = float(m.current_stock_transit)
+            stock_total = stock_liq + stock_transit
+            value_dec = m.current_stock_liquidated * m.current_average_cost
         avg_cost = float(m.current_average_cost)
-        value = float(m.current_stock_liquidated * m.current_average_cost)
-        total_valuation += m.current_stock_liquidated * m.current_average_cost
+        value = float(value_dec)
+        total_valuation += value_dec
 
         items.append(StockItem(
             material_id=m.id,
@@ -292,7 +363,7 @@ def get_stock_consolidated(
             default_unit=m.default_unit,
             current_stock_liquidated=stock_liq,
             current_stock_transit=stock_transit,
-            current_stock_total=stock_liq + stock_transit,
+            current_stock_total=stock_total,
             current_average_cost=avg_cost,
             total_value=value,
             stock_sales_in_transit=float(sales_transit.get(m.id, 0)),

@@ -1008,6 +1008,328 @@ class TestStockTransitSplit:
         assert data["total_valuation"] == pytest.approx(bs.json()["assets"]["inventory"], abs=0.01)
 
 
+class TestStockPorBodega:
+    """Decision #156 (pedido de Costa/Daniel, 9-dic): con `?warehouse_id=` las cantidades
+    y los valores de `GET /inventory/stock` son los de esa(s) bodega(s), no los de toda
+    la organizacion. Todo se lee por HTTP; el stock sale de operaciones reales.
+
+    Regla: total_b = fisico en b; compras en transito_b por `purchase_lines.warehouse_id`;
+    ventas en transito_b por `sales.warehouse_id`; liquidado_b = fisico_b - (compras_b -
+    ventas_b); En bodega_b = fisico_b - compras_b; todo al costo promedio de la ORG.
+    Los numeros esperados se calculan A MANO en el docstring de `_escenario`."""
+
+    CAMPOS_SUMABLES = (
+        "current_stock_liquidated", "current_stock_transit", "current_stock_total",
+        "stock_sales_in_transit", "stock_purchases_in_transit", "total_value",
+    )
+
+    @pytest.fixture
+    def env(self, db_session, test_organization, test_warehouse, test_warehouse2):
+        from tests.conftest import create_third_party_with_category
+
+        def mat(code, name):
+            m = Material(
+                id=uuid4(), code=code, name=name, default_unit="kg",
+                current_stock=Decimal("0"), current_stock_liquidated=Decimal("0"),
+                current_stock_transit=Decimal("0"), current_average_cost=Decimal("0"),
+                organization_id=test_organization.id, is_active=True,
+            )
+            db_session.add(m)
+            return m
+
+        x, y, z = mat("BX-001", "Material X"), mat("BY-001", "Material Y"), mat("BZ-001", "Material Z")
+        wh_c = Warehouse(id=uuid4(), name="Bodega C", organization_id=test_organization.id, is_active=True)
+        db_session.add(wh_c)
+        supplier = create_third_party_with_category(
+            db_session, test_organization.id, "Prov Bodega", "material_supplier")
+        customer = create_third_party_with_category(
+            db_session, test_organization.id, "Cliente Bodega", "customer")
+        db_session.commit()
+        return {"x": x, "y": y, "z": z, "a": test_warehouse, "b": test_warehouse2, "c": wh_c,
+                "supplier": supplier, "customer": customer, "org": test_organization}
+
+    # -- helpers ---------------------------------------------------------
+    def _purchase(self, client, headers, env, mat, wh, qty, price=10, liquidate=False):
+        r = client.post("/api/v1/purchases", json={
+            "supplier_id": str(env["supplier"].id),
+            "date": business_today_noon().isoformat(),
+            "lines": [{"material_id": str(mat.id), "quantity": qty,
+                       "unit_price": price, "warehouse_id": str(wh.id)}],
+            "auto_liquidate": False,
+        }, headers=headers)
+        assert r.status_code == 201, r.text
+        pid = r.json()["id"]
+        if liquidate:
+            lq = client.patch(f"/api/v1/purchases/{pid}/liquidate", json={}, headers=headers)
+            assert lq.status_code == 200, lq.text
+        return pid
+
+    def _sale(self, client, headers, env, mat, wh, qty, price=20):
+        r = client.post("/api/v1/sales", json={
+            "customer_id": str(env["customer"].id),
+            "warehouse_id": str(wh.id),
+            "date": business_today_noon().isoformat(),
+            "lines": [{"material_id": str(mat.id), "quantity": qty, "unit_price": price}],
+            "commissions": [], "auto_liquidate": False,
+        }, headers=headers)
+        assert r.status_code == 201, r.text
+        return r.json()["id"]
+
+    def _stock(self, client, headers, *whs):
+        params = [("warehouse_id", str(w.id)) for w in whs]
+        r = client.get("/api/v1/inventory/stock", params=params, headers=headers)
+        assert r.status_code == 200, r.text
+        return {i["material_code"]: i for i in r.json()["items"]}, r.json()
+
+    def _escenario(self, client, headers, env, db_session):
+        """Material X, dos bodegas A y B (C vacia), numeros a mano:
+
+        A: compra liquidada 100 @10 · compra REGISTRADA 40 · venta REGISTRADA 30 ·
+           traslado A->B 20
+              fisico_A = 100 + 40 - 30 - 20 = 90
+              compras_A = 40, ventas_A = 30  ->  transito_A = 10
+              liquidado_A = 90 - 10 = 80 ; En bodega_A = 90 - 40 = 50 (= 80 - 30)
+        B: compra liquidada 60 @20 · compra REGISTRADA 25 · venta REGISTRADA 10 ·
+           traslado A->B +20 · ajuste increase 5
+              fisico_B = 60 + 25 - 10 + 20 + 5 = 100
+              compras_B = 25, ventas_B = 10  ->  transito_B = 15
+              liquidado_B = 100 - 15 = 85 ; En bodega_B = 100 - 25 = 75 (= 85 - 10)
+        Global: fisico 190, transito 25 (65 - 40), liquidado 165 (160 liquidadas + 5 del ajuste).
+        Ruido que NO cuenta: una venta cancelada en A y una compra cancelada en B."""
+        x = env["x"]
+        self._purchase(client, headers, env, x, env["a"], 100, 10, liquidate=True)
+        self._purchase(client, headers, env, x, env["b"], 60, 20, liquidate=True)
+        self._purchase(client, headers, env, x, env["a"], 40, 10)
+        self._purchase(client, headers, env, x, env["b"], 25, 10)
+        self._sale(client, headers, env, x, env["a"], 30)
+        self._sale(client, headers, env, x, env["b"], 10)
+        tr = client.post("/api/v1/inventory/adjustments/warehouse-transfer", json={
+            "material_id": str(x.id), "source_warehouse_id": str(env["a"].id),
+            "destination_warehouse_id": str(env["b"].id), "quantity": 20.0,
+            "date": business_today_noon().isoformat(), "reason": "Traslado de prueba",
+        }, headers=headers)
+        assert tr.status_code in (200, 201), tr.text
+        ad = client.post("/api/v1/inventory/adjustments/increase", json={
+            "material_id": str(x.id), "warehouse_id": str(env["b"].id), "quantity": 5.0,
+            "unit_cost": 14.0, "date": business_today_noon().isoformat(), "reason": "Encontrado",
+        }, headers=headers)
+        assert ad.status_code == 201, ad.text
+        # ruido: cancelados
+        sid = self._sale(client, headers, env, x, env["a"], 7)
+        c = client.patch(f"/api/v1/sales/{sid}/cancel", headers=headers)
+        assert c.status_code == 200, c.text
+        pid = self._purchase(client, headers, env, x, env["b"], 9)
+        c = client.patch(f"/api/v1/purchases/{pid}/cancel", headers=headers)
+        assert c.status_code == 200, c.text
+
+    # -- T1 ----------------------------------------------------------------
+    def test_t1_sin_parametro_son_los_contadores_del_material(
+        self, client, org_headers, env, db_session,
+    ):
+        self._escenario(client, org_headers, env, db_session)
+        db_session.expire_all()
+        x = db_session.get(Material, env["x"].id)
+        items, data = self._stock(client, org_headers)
+        it = items["BX-001"]
+        assert it["current_stock_liquidated"] == float(x.current_stock_liquidated) == 165.0
+        assert it["current_stock_transit"] == float(x.current_stock_transit) == 25.0
+        assert it["current_stock_total"] == 190.0
+        assert it["stock_purchases_in_transit"] == 65.0 and it["stock_sales_in_transit"] == 40.0
+        assert set(it) >= set(self.CAMPOS_SUMABLES) | {"warehouse_ids"}
+        assert data["total"] == len(data["items"])
+
+    # -- T2 ----------------------------------------------------------------
+    def test_t2_numeros_a_mano_por_bodega(self, client, org_headers, env, db_session):
+        self._escenario(client, org_headers, env, db_session)
+        _, glob = self._stock(client, org_headers)
+        avg = {i["material_code"]: i["current_average_cost"] for i in glob["items"]}["BX-001"]
+        a, _ = self._stock(client, org_headers, env["a"])
+        b, _ = self._stock(client, org_headers, env["b"])
+        ia, ib = a["BX-001"], b["BX-001"]
+        assert (ia["current_stock_total"], ia["stock_purchases_in_transit"],
+                ia["stock_sales_in_transit"], ia["current_stock_transit"],
+                ia["current_stock_liquidated"]) == (90.0, 40.0, 30.0, 10.0, 80.0)
+        assert (ib["current_stock_total"], ib["stock_purchases_in_transit"],
+                ib["stock_sales_in_transit"], ib["current_stock_transit"],
+                ib["current_stock_liquidated"]) == (100.0, 25.0, 10.0, 15.0, 85.0)
+        # «En bodega» (lo que pinta la pantalla) = liquidado - ventas = fisico - compras
+        assert ia["current_stock_liquidated"] - ia["stock_sales_in_transit"] == 50.0 == 90.0 - 40.0
+        assert ib["current_stock_liquidated"] - ib["stock_sales_in_transit"] == 75.0 == 100.0 - 25.0
+        # valor = liquidado de la bodega x costo promedio de la ORG
+        assert ia["current_average_cost"] == pytest.approx(avg) == ib["current_average_cost"]
+        assert ia["total_value"] == pytest.approx(80.0 * avg)
+        assert ib["total_value"] == pytest.approx(85.0 * avg)
+
+    # -- T3 / T3b: test de oro ----------------------------------------------
+    def _suma_cuadra(self, client, headers, env):
+        """Σ de las respuestas de TODAS las bodegas de la org == la respuesta global, por
+        material y en total_valuation. EXIGE >= 2 bodegas con material por cada material
+        probado: con una sola dueña de todo la igualdad seria trivial."""
+        glob_items, glob = self._stock(client, headers)
+        por_bodega = {k: self._stock(client, headers, env[k]) for k in ("a", "b", "c")}
+        probados = 0
+        for code, g in glob_items.items():
+            con_material = [k for k, (its, _) in por_bodega.items() if code in its]
+            if not any(abs(g[c]) > 1e-9 for c in self.CAMPOS_SUMABLES):
+                continue
+            assert len(con_material) >= 2, f"{code}: el fixture dejo todo en una sola bodega ({con_material})"
+            probados += 1
+            for campo in self.CAMPOS_SUMABLES:
+                suma = sum(its[code][campo] for its, _ in por_bodega.values() if code in its)
+                assert suma == pytest.approx(g[campo], abs=1e-6), (code, campo, suma, g[campo])
+        assert probados >= 1
+        assert sum(d["total_valuation"] for _, d in por_bodega.values()) == pytest.approx(
+            glob["total_valuation"], abs=1e-6)
+        return probados
+
+    def test_t3_oro_suma_de_todas_las_bodegas_es_el_total(self, client, org_headers, env, db_session):
+        self._escenario(client, org_headers, env, db_session)
+        assert self._suma_cuadra(client, org_headers, env) == 1
+
+    def test_t3b_el_oro_no_es_trivial_con_una_sola_bodega_dueña(self, client, org_headers, env):
+        """Control: con TODO el material en una bodega, la suma coincide (T3 pasaria
+        igual), asi que el aserto de «>= 2 bodegas con material» es lo que protege al
+        test de oro: aqui DEBE saltar."""
+        self._purchase(client, org_headers, env, env["x"], env["a"], 50, 10, liquidate=True)
+        with pytest.raises(AssertionError, match="una sola bodega"):
+            self._suma_cuadra(client, org_headers, env)
+
+    # -- T4 ----------------------------------------------------------------
+    def test_t4_varias_bodegas_es_la_suma_de_ellas(self, client, org_headers, env, db_session):
+        self._escenario(client, org_headers, env, db_session)
+        a, da = self._stock(client, org_headers, env["a"])
+        b, db_ = self._stock(client, org_headers, env["b"])
+        ab, dab = self._stock(client, org_headers, env["a"], env["b"])
+        for campo in self.CAMPOS_SUMABLES:
+            assert ab["BX-001"][campo] == pytest.approx(
+                a["BX-001"][campo] + b["BX-001"][campo], abs=1e-6), campo
+        assert dab["total_valuation"] == pytest.approx(da["total_valuation"] + db_["total_valuation"], abs=1e-6)
+        # orden de los ids y bodega repetida no cambian el resultado
+        ba, _ = self._stock(client, org_headers, env["b"], env["a"], env["a"])
+        assert ba["BX-001"] == ab["BX-001"]
+
+    # -- T5 ----------------------------------------------------------------
+    def test_t5_bodega_ajena_inexistente_o_mal_formada(
+        self, client, org_headers, env, db_session, test_organization2,
+    ):
+        otra = Warehouse(id=uuid4(), name="Ajena", organization_id=test_organization2.id, is_active=True)
+        db_session.add(otra)
+        db_session.commit()
+        for wid in (otra.id, uuid4()):
+            r = client.get("/api/v1/inventory/stock", params={"warehouse_id": str(wid)}, headers=org_headers)
+            assert r.status_code == 404, r.text
+            assert r.json()["detail"] == "Bodega no encontrada"
+        # una buena y una ajena: 404, no se devuelve nada parcial
+        r = client.get("/api/v1/inventory/stock", headers=org_headers,
+                       params=[("warehouse_id", str(env["a"].id)), ("warehouse_id", str(otra.id))])
+        assert r.status_code == 404
+        r = client.get("/api/v1/inventory/stock", params={"warehouse_id": "no-es-uuid"}, headers=org_headers)
+        assert r.status_code == 422
+
+    # -- T6 ----------------------------------------------------------------
+    def test_t6_aparece_con_fisico_o_con_transito_y_no_sin_nada(
+        self, client, org_headers, env, db_session,
+    ):
+        self._escenario(client, org_headers, env, db_session)
+        y = env["y"]
+        # Y en A: compra y venta registradas de 10 -> fisico 0, pero hay transito (se cancela)
+        self._purchase(client, org_headers, env, y, env["a"], 10)
+        self._sale(client, org_headers, env, y, env["a"], 10)
+        # Z solo en B
+        self._purchase(client, org_headers, env, env["z"], env["b"], 8, liquidate=True)
+        a, _ = self._stock(client, org_headers, env["a"])
+        assert "BY-001" in a and "BZ-001" not in a and "BX-001" in a
+        ya = a["BY-001"]
+        assert (ya["current_stock_total"], ya["current_stock_transit"], ya["current_stock_liquidated"]) == (0.0, 0.0, 0.0)
+        assert (ya["stock_purchases_in_transit"], ya["stock_sales_in_transit"]) == (10.0, 10.0)
+        b, _ = self._stock(client, org_headers, env["b"])
+        assert "BZ-001" in b and "BY-001" not in b
+        c, _ = self._stock(client, org_headers, env["c"])
+        assert c == {}
+
+    # -- T7 ----------------------------------------------------------------
+    def test_t7_canceladas_no_cuentan(self, client, org_headers, env, db_session):
+        self._escenario(client, org_headers, env, db_session)  # ya incluye una venta y una compra canceladas
+        a, _ = self._stock(client, org_headers, env["a"])
+        b, _ = self._stock(client, org_headers, env["b"])
+        assert a["BX-001"]["stock_sales_in_transit"] == 30.0   # no 37
+        assert b["BX-001"]["stock_purchases_in_transit"] == 25.0   # no 34
+
+    # -- T8 ----------------------------------------------------------------
+    def test_t8_el_costo_promedio_es_el_de_la_org_en_todas_las_bodegas(
+        self, client, org_headers, env, db_session,
+    ):
+        self._escenario(client, org_headers, env, db_session)
+        glob, _ = self._stock(client, org_headers)
+        for k in ("a", "b"):
+            its, _ = self._stock(client, org_headers, env[k])
+            assert its["BX-001"]["current_average_cost"] == glob["BX-001"]["current_average_cost"]
+        # las dos compras liquidadas tienen precios distintos (10 y 20): un promedio por
+        # bodega daria 10 en A y 20 en B; el de la org es uno solo y no es ninguno de los dos
+        assert glob["BX-001"]["current_average_cost"] not in (10.0, 20.0)
+
+    # -- T9 ----------------------------------------------------------------
+    def test_t9_lineas_sin_bodega(self, client, org_headers, env, db_session):
+        from sqlalchemy import update
+        from app.models.purchase import PurchaseLine
+
+        x = env["x"]
+        self._purchase(client, org_headers, env, x, env["a"], 100, 10, liquidate=True)
+        self._purchase(client, org_headers, env, x, env["b"], 100, 10, liquidate=True)
+        # pasa mano: compra y venta registradas sin bodega, NO tocan inventario
+        r = client.post("/api/v1/double-entries", json={
+            "lines": [{"material_id": str(x.id), "quantity": 70.0,
+                       "purchase_unit_price": 8.0, "sale_unit_price": 10.0}],
+            "supplier_id": str(env["supplier"].id), "customer_id": str(env["customer"].id),
+            "date": business_today().isoformat(), "commissions": [],
+        }, headers=org_headers)
+        assert r.status_code == 201, r.text
+        for sub in (self._stock(client, org_headers), self._stock(client, org_headers, env["a"]),
+                    self._stock(client, org_headers, env["b"])):
+            it = sub[0]["BX-001"]
+            assert it["stock_purchases_in_transit"] == 0.0 and it["stock_sales_in_transit"] == 0.0
+        # una linea de compra NORMAL sin bodega (el servicio no la deja crear: se planta
+        # por ORM): no cae en ninguna bodega, SI cuenta en el total, y la suma de las
+        # bodegas deja de cuadrar por esa linea (lo que detecta el gate post-deploy).
+        pid = self._purchase(client, org_headers, env, x, env["a"], 15)
+        db_session.execute(update(PurchaseLine).where(PurchaseLine.purchase_id == pid).values(warehouse_id=None))
+        db_session.commit()
+        glob, _ = self._stock(client, org_headers)
+        a, _ = self._stock(client, org_headers, env["a"])
+        b, _ = self._stock(client, org_headers, env["b"])
+        assert glob["BX-001"]["stock_purchases_in_transit"] == 15.0
+        assert a["BX-001"]["stock_purchases_in_transit"] == 0.0
+        assert b["BX-001"]["stock_purchases_in_transit"] == 0.0
+        suma = a["BX-001"]["stock_purchases_in_transit"] + b["BX-001"]["stock_purchases_in_transit"]
+        assert glob["BX-001"]["stock_purchases_in_transit"] - suma == 15.0
+
+    # -- T10 ---------------------------------------------------------------
+    def test_t10_bodega_inactiva_y_de_transito_se_aceptan(self, client, org_headers, env, db_session):
+        self._purchase(client, org_headers, env, env["x"], env["a"], 30, 10, liquidate=True)
+        env["a"].is_active = False
+        env["c"].is_transit = True
+        db_session.commit()
+        a, _ = self._stock(client, org_headers, env["a"])
+        assert a["BX-001"]["current_stock_total"] == 30.0
+        c, _ = self._stock(client, org_headers, env["c"])
+        assert c == {}
+
+    # -- T11 ---------------------------------------------------------------
+    def test_t11_otra_organizacion_no_cuenta_en_el_fisico(
+        self, client, org_headers, env, db_session, test_organization2,
+    ):
+        """El fisico se filtra por la organizacion del MOVIMIENTO: un movimiento ajeno
+        en la misma bodega no suma."""
+        from sqlalchemy import text
+        self._purchase(client, org_headers, env, env["x"], env["a"], 30, 10, liquidate=True)
+        db_session.execute(text(
+            "UPDATE inventory_movements SET organization_id = :o WHERE material_id = :m AND warehouse_id = :w"),
+            {"o": str(test_organization2.id), "m": str(env["x"].id), "w": str(env["a"].id)})
+        db_session.commit()
+        a, _ = self._stock(client, org_headers, env["a"])
+        assert "BX-001" not in a
+
+
 class TestValuation:
     """Tests for GET /api/v1/inventory/valuation"""
 

@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { inventoryService } from "@/services/inventory";
+import { normalizeStockParams } from "@/utils/stockView";
 import { getApiErrorMessage } from "@/utils/formatters";
 import { invalidateAfterInventoryChange } from "@/utils/queryInvalidation";
 import type {
@@ -17,10 +18,13 @@ import type {
 
 // --- Views ---
 
-export function useStock(params?: { active_only?: boolean }) {
+export function useStock(params?: { active_only?: boolean; warehouse_id?: string[] }) {
+  // Ids normalizados (ordenados, sin repetir; vacio = sin filtro): cada combinacion
+  // tiene su cache y el mismo filtro elegido en otro orden no pide dos veces.
+  const norm = normalizeStockParams(params);
   return useQuery({
-    queryKey: ["inventory", "stock", params],
-    queryFn: () => inventoryService.getStock(params),
+    queryKey: ["inventory", "stock", norm],
+    queryFn: () => inventoryService.getStock(norm),
   });
 }
 

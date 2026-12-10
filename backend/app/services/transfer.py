@@ -190,9 +190,10 @@ class LineEffects:
       - not_contributor: no mueve kg ni maquila.
       - formula_missing: aportante sin snapshot → solo crea una tarea; la linea
         se marca procesada (el traslado NO queda retenido por ella).
-      - zero_kg: aportante con snapshot cuyo kg YA CUANTIZADO da 0 → el servidor
-        intenta escribir el movimiento y choca con ck_kg_ledger_movements_
-        delta_nonzero (500; bug P2, fuera de alcance de la vista previa).
+      - zero_kg: aportante con snapshot cuyo kg YA CUANTIZADO da 0 (cantidad 0, o
+        tan chica que el kg cuantiza a 0): la linea se procesa SIN escribir kg ni
+        maquila (el CHECK ck_kg_ledger_movements_delta_nonzero prohibe un
+        movimiento en 0), con kg_lead_equivalent = 0 y un aviso. Sin tarea.
       - emits: escribe kg y, con flag y tarifa, la maquila.
     """
     outcome: str
@@ -619,10 +620,10 @@ class TransferService:
         """Efectos b+c de la linea: intersede_send + par de maquila.
 
         La regla (que se emite y cuanto) la decide `compute_line_effects`, la
-        MISMA funcion que usa la vista previa. En `zero_kg` este metodo sigue
-        intentando escribir el movimiento de kg (revienta con
-        ck_kg_ledger_movements_delta_nonzero, bug P2): la vista previa lo marca,
-        no lo arregla a escondidas.
+        MISMA funcion que usa la vista previa. En `zero_kg` (kg que cuantiza a
+        0) no se escribe kg ni maquila y la linea queda procesada con
+        kg_lead_equivalent = 0 (el llamador marca effects_emitted): un
+        movimiento de kg en 0 lo rechaza ck_kg_ledger_movements_delta_nonzero.
         """
         effects = compute_line_effects(line, effective_qty, tariff, maquila_on)
         if effects.outcome == "not_contributor":
@@ -658,6 +659,17 @@ class TransferService:
         material = db.get(Material, line.material_id)
         kg_equiv = effects.kg
         line.kg_lead_equivalent = kg_equiv
+
+        # zero_kg: la linea aporta 0 kg → ni intersede_send ni par de maquila
+        # (el CHECK prohibe un movimiento en 0). Queda procesada y sin tarea: no
+        # falta informacion, el resultado ES 0. El aviso nombra el material por
+        # codigo.
+        if effects.outcome == "zero_kg":
+            warnings.append(
+                f"Línea {material.code}: el kg de plomo da 0; se procesa sin kg "
+                "intersede ni maquila"
+            )
+            return
 
         # (b) intersede_send — kg POR LINEA (D5/E2), fecha canonica receipt (E11)
         # #107 D1: el crudo que llega a planta entra a la etapa HORNO de la
@@ -903,10 +915,10 @@ class TransferService:
         tolerance: Optional[Decimal] = None,
     ) -> PreviewLine:
         fx = compute_line_effects(line, qty, tariff, maquila_on)
-        # Solo `emits` lleva cifra, y solo si la accion no esta bloqueada. En
-        # `zero_kg` la accion falla (P2) y en `formula_missing` no hay kg: ahi
-        # una cifra seria inventada.
-        show = fx.outcome == "emits" and blocked_reason is None
+        # Llevan cifra `emits` y `zero_kg` (kg 0,0000 y maquila None: lo que la
+        # accion deja en la linea), y solo si la accion no esta bloqueada. En
+        # `formula_missing` no hay kg: ahi una cifra seria inventada.
+        show = fx.outcome in ("emits", "zero_kg") and blocked_reason is None
         return PreviewLine(
             transfer_line_id=line.id,
             effective_quantity=qty,
