@@ -207,31 +207,58 @@ export function DataTable<TData, TValue>({
     }
   }, [columns, data, exportFilename, onExportAll, currencyColumns, exportOverride]);
 
+  // La barra (filtros y Excel) se pinta tambien mientras carga, en el mismo lugar del
+  // arbol: asi React conserva el campo de busqueda y no pierde el foco con cada consulta.
+  const toolbarRow = (toolbar || exportFilename) ? (
+    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="flex-1 min-w-0">{toolbar}</div>
+      {exportFilename && (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleExport}
+          disabled={exporting || loading}
+          className="text-slate-600 shrink-0 w-full sm:w-auto"
+        >
+          {exporting ? (
+            <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
+          ) : (
+            <FileSpreadsheet className="h-4 w-4 mr-1.5" />
+          )}
+          Excel
+        </Button>
+      )}
+    </div>
+  ) : null;
+
   if (loading) {
     return (
-      <div className="rounded-lg border border-slate-200/80 bg-white shadow-sm overflow-x-auto">
-        <Table>
-          <TableHeader>
-            <TableRow className="bg-slate-50/80 hover:bg-slate-50/80">
-              {columns.map((_, i) => (
-                <TableHead key={i}>
-                  <Skeleton className="h-3 w-20" />
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {Array.from({ length: 5 }).map((_, i) => (
-              <TableRow key={i}>
-                {columns.map((_, j) => (
-                  <TableCell key={j}>
-                    <Skeleton className="h-4 w-full" />
-                  </TableCell>
+      <div className="space-y-3">
+        {toolbarRow}
+        <div className="rounded-lg border border-slate-200/80 bg-white shadow-sm overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow className="bg-slate-50/80 hover:bg-slate-50/80">
+                {columns.map((_, i) => (
+                  <TableHead key={i}>
+                    <Skeleton className="h-3 w-20" />
+                  </TableHead>
                 ))}
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {Array.from({ length: 5 }).map((_, i) => (
+                <TableRow key={i}>
+                  {columns.map((_, j) => (
+                    <TableCell key={j}>
+                      <Skeleton className="h-4 w-full" />
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
       </div>
     );
   }
@@ -242,28 +269,7 @@ export function DataTable<TData, TValue>({
 
   return (
     <div className="space-y-3">
-      {/* Toolbar */}
-      {(toolbar || exportFilename) && (
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="flex-1 min-w-0">{toolbar}</div>
-          {exportFilename && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleExport}
-              disabled={exporting}
-              className="text-slate-600 shrink-0 w-full sm:w-auto"
-            >
-              {exporting ? (
-                <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
-              ) : (
-                <FileSpreadsheet className="h-4 w-4 mr-1.5" />
-              )}
-              Excel
-            </Button>
-          )}
-        </div>
-      )}
+      {toolbarRow}
 
       {/* Mobile card list */}
       {renderMobileCard && (
