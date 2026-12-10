@@ -50,6 +50,8 @@ Mediodía **local** (sin `Z`): el día de calendario se conserva en cualquier zo
 
 Límite declarado: un día imposible (`2026-02-30`) rueda a marzo, como ya pasa hoy; solo se alcanza editando la URL a mano. Mes inválido sigue dando `Invalid Date`.
 
+Otro límite, previo y que no cambia aquí: un valor en mediodía UTC se pinta con un día de más en zonas de UTC+12 en adelante. No afecta a Colombia.
+
 ## 5. Casos
 
 Script de node que importa el `formatters.ts` real (bundle con esbuild), en tres zonas: `America/Bogota`, `UTC`, `Pacific/Kiritimati` (+14).
@@ -66,7 +68,7 @@ Script de node que importa el `formatters.ts` real (bundle con esbuild), en tres
 | C8 | `abc`, `2026-13-01` | `Invalid Date`, como `518db0d` |
 | C9 | **diferencial** sobre todos los valores de fecha reales que devuelve el barrido del API | los que no son solo día: idénticos a `518db0d`; los de solo día: su día de calendario |
 
-e2e a 1440 y 390 (:8011/:5181, `reciclaje_coder_1`, solo lectura): el aviso en las 5 pantallas con `date_from=2026-01-01&date_to=2026-11-30`, el drill-down y «Sin agrupar» del Reporte de Gastos comparando cada fila contra la fecha del API, y el Excel descargado leído con `xlsx` contra el mismo API.
+e2e a 1440 y 390 (:8011/:5181, `reciclaje_coder_1`, solo lectura), con la zona fijada en el contexto de Playwright (`timezoneId: "America/Bogota"`), sin depender del reloj de la máquina: el aviso en las 5 pantallas con `date_from=2026-01-01&date_to=2026-11-30`, el drill-down y «Sin agrupar» del Reporte de Gastos comparando cada fila contra la fecha del API, y el Excel descargado leído con `xlsx` contra el mismo API.
 
 ## 6. Plantado (matriz, antes de plantar)
 
