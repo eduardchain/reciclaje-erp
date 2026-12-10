@@ -129,6 +129,9 @@ export default function AdjustmentsPage() {
     }, { replace: true });
   };
 
+  // Lo que se manda al servidor: recortado a su tope, asi pegar un texto largo no da error.
+  const searchTerm = search.trim().slice(0, 100) || undefined;
+
   const { data, isLoading } = useAdjustments({
     skip: page * PAGE_SIZE,
     limit: PAGE_SIZE,
@@ -138,6 +141,7 @@ export default function AdjustmentsPage() {
     exclude_migration_seeds: excludeMigration || undefined,
     sort_by: sortField || undefined,
     sort_dir: sortField ? (sortDesc ? "desc" : "asc") : undefined,
+    search: searchTerm,
   });
 
   const pageCount = data ? Math.ceil(data.total / PAGE_SIZE) : 1;
@@ -152,6 +156,7 @@ export default function AdjustmentsPage() {
       date_from: effectiveDateFrom || undefined,
       date_to: effectiveDateTo || undefined,
       exclude_migration_seeds: excludeMigration || undefined,
+      search: searchTerm,
     },
     !annulledTab,
   );
@@ -167,6 +172,7 @@ export default function AdjustmentsPage() {
       date_from: effectiveDateFrom || undefined,
       date_to: effectiveDateTo || undefined,
       exclude_migration_seeds: excludeMigration || undefined,
+      search: searchTerm,
     });
     if (all.total > all.items.length) {
       toast.warning(`Excel limitado a ${all.items.length} filas. Hay ${all.total} en total — refina filtros para descargar todo.`);

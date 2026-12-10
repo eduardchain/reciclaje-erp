@@ -89,7 +89,7 @@ export function useAdjustmentsSummary(date_from?: string, date_to?: string) {
 
 /** Cuantos ajustes confirmados hay dentro de los filtros de la lista (todas las paginas). */
 export function useConfirmedAdjustmentsCount(
-  filters: { date_from?: string; date_to?: string; exclude_migration_seeds?: boolean },
+  filters: { date_from?: string; date_to?: string; exclude_migration_seeds?: boolean; search?: string },
   enabled: boolean,
 ) {
   return useQuery({
@@ -110,6 +110,7 @@ export function useAdjustments(filters: {
   exclude_migration_seeds?: boolean;
   sort_by?: string;
   sort_dir?: "asc" | "desc";
+  search?: string;
 }) {
   return useQuery({
     queryKey: ["inventory", "adjustments", "list", filters],
@@ -187,6 +188,7 @@ export function useTransformations(filters: {
   date_to?: string;
   sort_by?: string;
   sort_dir?: "asc" | "desc";
+  search?: string;
 }) {
   return useQuery({
     queryKey: ["inventory", "transformations", "list", filters],

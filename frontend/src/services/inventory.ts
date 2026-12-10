@@ -30,6 +30,7 @@ interface AdjustmentFilters {
   exclude_migration_seeds?: boolean;
   sort_by?: string;
   sort_dir?: "asc" | "desc";
+  search?: string;
 }
 
 interface TransformationFilters {
@@ -41,6 +42,7 @@ interface TransformationFilters {
   date_to?: string;
   sort_by?: string;
   sort_dir?: "asc" | "desc";
+  search?: string;
 }
 
 interface MovementFilters {
