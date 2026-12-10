@@ -206,13 +206,13 @@ export default function AdjustmentsPage() {
       </PageHeader>
 
       {isLoading || summary.isLoading || confirmedCount.isLoading ? (
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
           {Array.from({ length: 3 }).map((_, i) => (
             <Skeleton key={i} className="h-[120px] rounded-lg" />
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
           <KpiCard
             label="Valor Neto Ajustes"
             metric={metric(net ?? 0)}
