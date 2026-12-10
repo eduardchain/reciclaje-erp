@@ -163,7 +163,7 @@ def _can_edit_sales(context: dict) -> bool:
 
 @router.get("/options", response_model=RemissionOptions)
 def get_options(db: Session = Depends(get_db), context=Depends(require_permission(VIEW))):
-    return service.options(db, context["organization_id"])
+    return service.options(db, context["organization_id"], include_customers=_can_edit_sales(context))
 
 
 @router.get("/next-number", response_model=NextNumberResponse)

@@ -464,7 +464,7 @@ class DispatchRemissionService:
         ).scalar_one()
         return None if highest is None else str(int(highest) + 1)
 
-    def options(self, db: Session, organization_id: UUID) -> dict:
+    def options(self, db: Session, organization_id: UUID, *, include_customers: bool) -> dict:
         materials = db.execute(
             select(Material.id, Material.code, Material.name, Material.default_unit)
             .where(Material.organization_id == organization_id, Material.is_active.is_(True))
@@ -492,7 +492,10 @@ class DispatchRemissionService:
                 {"id": m.id, "code": m.code, "name": m.name, "unit": m.default_unit or "kg"} for m in materials
             ],
             "suppliers": [{"id": i, "name": n} for i, n in with_behavior("material_supplier")],
-            "customers": [{"id": i, "name": n} for i, n in with_behavior("customer")],
+            # Solo los usa el selector del tercero, que exige `sales.edit`.
+            "customers": (
+                [{"id": i, "name": n} for i, n in with_behavior("customer")] if include_customers else []
+            ),
         }
 
     # ------------------------------------------------------------ validaciones

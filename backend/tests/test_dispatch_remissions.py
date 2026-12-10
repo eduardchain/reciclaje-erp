@@ -694,6 +694,21 @@ class TestAcceso:
         assert client.post(f"{URL}/destinations", headers=admin_cfg, json=body).status_code == 201
         assert client.get(f"{URL}/destinations", headers=viewer).status_code == 200
 
+    def test_la_lista_de_clientes_solo_con_permiso_de_editar_ventas(
+        self, client, org_headers, db_session, test_organization, sidoc, mat,
+    ):
+        """Los clientes de `/options` solo sirven al selector del tercero (`sales.edit`)."""
+        org = test_organization.id
+        logistica = _member(db_session, org, "sin_ventas", ["dispatch_remissions.view"])
+        liquidador = _member(db_session, org, "con_ventas", ["dispatch_remissions.view", "sales.edit"])
+
+        sin = client.get(f"{URL}/options", headers=logistica).json()
+        assert sin["customers"] == []
+        assert sin["materials"]
+        for headers in (liquidador, org_headers):
+            con = client.get(f"{URL}/options", headers=headers).json()
+            assert str(sidoc.id) in [c["id"] for c in con["customers"]]
+
     def test_alcance_de_recolector_403(self, client, org_headers, db_session, test_organization):
         collector = _tp(db_session, test_organization.id, "Bio Green Loop", "service_provider")
         scoped = _member(db_session, test_organization.id, "recolector_x", LOGISTICS, scope=collector.id)
