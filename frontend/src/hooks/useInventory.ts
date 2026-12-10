@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { inventoryService } from "@/services/inventory";
 import { normalizeStockParams } from "@/utils/stockView";
-import { fetchAllPages } from "@/utils/fetchAllPages";
+import { fetchAllExact } from "@/utils/fetchAllPages";
 import { getApiErrorMessage } from "@/utils/formatters";
 import { invalidateAfterInventoryChange } from "@/utils/queryInvalidation";
 import type {
@@ -67,6 +67,37 @@ export function useValuation(params?: { category_id?: string }) {
 }
 
 // --- Adjustments ---
+
+/**
+ * Los ajustes que cuentan para el valor neto, como la linea del P&L: confirmados del
+ * periodo SIN la carga inicial (seeds de migracion), en todas las paginas.
+ */
+export function useAdjustmentsSummary(date_from?: string, date_to?: string) {
+  return useQuery({
+    queryKey: ["inventory", "adjustments", "summary", date_from, date_to],
+    queryFn: () =>
+      fetchAllExact(
+        (skip, limit) =>
+          inventoryService.getAdjustments({ skip, limit, status: "confirmed", exclude_migration_seeds: true, date_from, date_to }),
+        {
+          cap: (t) => `Hay ${t} ajustes en el período: demasiados para totalizarlos en pantalla.`,
+          incomplete: (got, t) => `Lista de ajustes incompleta: ${got} de ${t}. Recargue la página.`,
+        },
+      ),
+  });
+}
+
+/** Cuantos ajustes confirmados hay dentro de los filtros de la lista (todas las paginas). */
+export function useConfirmedAdjustmentsCount(
+  filters: { date_from?: string; date_to?: string; exclude_migration_seeds?: boolean },
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: ["inventory", "adjustments", "confirmed-count", filters],
+    queryFn: async () => (await inventoryService.getAdjustments({ ...filters, status: "confirmed", skip: 0, limit: 1 })).total,
+    enabled,
+  });
+}
 
 export function useAdjustments(filters: {
   skip?: number;
@@ -165,25 +196,16 @@ export function useTransformations(filters: {
 
 /**
  * Trae TODAS las transformaciones confirmadas del periodo (las tarjetas suman sobre ellas).
- * Se deduplica por id y se exige que lo juntado == `total`: si no, es un error y no una
- * suma a medias (mismo contrato que `fetchAllFixedAssets`).
+ * Si lo juntado no es == `total`, es un error y no una suma a medias (`fetchAllExact`).
  */
 export async function fetchConfirmedTransformations(date_from?: string, date_to?: string) {
-  let total = 0;
-  const all = await fetchAllPages(
-    async (skip, limit) => {
-      const res = await inventoryService.getTransformations({ skip, limit, status: "confirmed", date_from, date_to });
-      total = res.total;
-      return res;
+  return fetchAllExact(
+    (skip, limit) => inventoryService.getTransformations({ skip, limit, status: "confirmed", date_from, date_to }),
+    {
+      cap: (t) => `Hay ${t} transformaciones en el período: demasiadas para totalizarlas en pantalla.`,
+      incomplete: (got, t) => `Lista de transformaciones incompleta: ${got} de ${t}. Recargue la página.`,
     },
-    1000,
-    (_shown, t) => `Hay ${t} transformaciones en el período: demasiadas para totalizarlas en pantalla.`,
   );
-  const byId = new Map(all.map((t) => [t.id, t]));
-  if (byId.size !== total) {
-    throw new Error(`Lista de transformaciones incompleta: ${byId.size} de ${total}. Recargue la página.`);
-  }
-  return [...byId.values()];
 }
 
 export function useConfirmedTransformations(date_from?: string, date_to?: string) {
