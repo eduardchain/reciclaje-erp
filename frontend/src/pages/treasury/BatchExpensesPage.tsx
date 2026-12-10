@@ -30,6 +30,14 @@ interface ExpenseRow {
 
 const MAX_ROWS = 50;
 
+// Dentro de la tabla el nombre elegido se parte en renglones en vez de recortarse: las
+// subcategorias («Vehiculos > CIJ-124») y varias cuentas solo se distinguen al final.
+const SELECTORES_EN_TABLA = [
+  "[&_[role=combobox]]:h-auto [&_[role=combobox]]:min-h-10 [&_[role=combobox]]:gap-0 [&_[role=combobox]]:px-1.5 [&_[role=combobox]]:py-1",
+  "[&_[role=combobox]]:text-left [&_[role=combobox]]:leading-tight",
+  "[&_[role=combobox]>span]:whitespace-normal [&_[role=combobox]>span]:break-words [&_[role=combobox]>svg]:ml-1",
+].join(" ");
+
 let keyCounter = 0;
 function nextKey() {
   return ++keyCounter;
@@ -458,34 +466,37 @@ export default function BatchExpensesPage() {
 
       {/* Table */}
       <div className="bg-white border rounded-lg overflow-x-auto">
-        <table className="w-full text-sm">
+        {/* Anchos fijos para que la tabla quepa en escritorio: Categoria y Cuenta se reparten el
+            resto, y Descripcion y Monto van en un segundo renglon (el Tab sigue ese orden). */}
+        <table className={`w-full min-w-[1000px] md:min-w-[960px] table-fixed text-sm ${SELECTORES_EN_TABLA}`}>
           <thead>
+            <tr className="bg-slate-50 text-slate-600">
+              <th rowSpan={2} className="px-2 py-2 text-center w-8 border-b">#</th>
+              <th className="px-2 py-2 text-left w-[176px] md:w-[156px]">Fecha</th>
+              <th className="px-2 py-2 text-left">Categoria</th>
+              <th className="px-2 py-2 text-left w-[124px]">UN</th>
+              {canWarehouses && <th className="px-2 py-2 text-left w-[148px]">Bodega</th>}
+              <th className="px-2 py-2 text-left">Cuenta</th>
+            </tr>
             <tr className="border-b bg-slate-50 text-slate-600">
-              <th className="px-2 py-2 text-center w-8">#</th>
-              <th className="px-2 py-2 text-left w-32">Fecha</th>
-              <th className="px-2 py-2 text-left min-w-[180px]">Categoria</th>
-              <th className="px-2 py-2 text-left min-w-[120px]">UN</th>
-              {canWarehouses && <th className="px-2 py-2 text-left min-w-[140px]">Bodega</th>}
-              <th className="px-2 py-2 text-left min-w-[140px]">Cuenta</th>
-              <th className="px-2 py-2 text-left" style={{ minWidth: 280 }}>Descripcion</th>
-              <th className="px-2 py-2 text-left w-32">Monto</th>
-              <th className="px-2 py-2 text-center w-10"></th>
+              <th colSpan={canWarehouses ? 4 : 3} className="px-2 pb-2 text-left">Descripcion</th>
+              <th className="px-2 pb-2 text-left">Monto</th>
             </tr>
           </thead>
-          <tbody>
-            {rows.map((row, idx) => (
-              <tr
-                key={row._key}
-                className="border-b last:border-b-0 hover:bg-slate-50/50"
-                onKeyDown={(e) => handleKeyDown(e, row._key)}
-              >
-                <td className="px-2 py-1.5 text-center text-slate-400 text-xs">{idx + 1}</td>
+          {rows.map((row, idx) => (
+            <tbody
+              key={row._key}
+              className="border-b last:border-b-0 hover:bg-slate-50/50"
+              onKeyDown={(e) => handleKeyDown(e, row._key)}
+            >
+              <tr>
+                <td rowSpan={2} className="px-2 py-1.5 text-center text-slate-400 text-xs">{idx + 1}</td>
                 <td className="px-2 py-1.5">
                   <Input
                     type="date"
                     value={row.date}
                     onChange={(e) => updateRow(row._key, "date", e.target.value)}
-                    className={`h-8 ${inputCls(row, "date")}`}
+                    className={`h-8 px-2 ${inputCls(row, "date")}`}
                   />
                   {errorMsg(row, "date")}
                 </td>
@@ -517,7 +528,8 @@ export default function BatchExpensesPage() {
                         value={row.warehouse_id}
                         onChange={(v) => updateRow(row._key, "warehouse_id", v)}
                         options={whOptions}
-                        placeholder={GENERAL_WAREHOUSE_LABEL}
+                        // «General (sin bodega)» no cabe en la columna
+                        placeholder="General"
                         loading={whLoading}
                       />
                     </div>
@@ -536,47 +548,51 @@ export default function BatchExpensesPage() {
                   </div>
                   {errorMsg(row, "account_id")}
                 </td>
-                <td className="px-2 py-1.5">
+              </tr>
+              <tr>
+                <td colSpan={canWarehouses ? 4 : 3} className="px-2 pb-2 align-top">
                   <Input
                     value={row.description}
                     onChange={(e) => updateRow(row._key, "description", e.target.value)}
                     placeholder="Descripcion del gasto"
-                    className={`h-8 ${inputCls(row, "description")}`}
+                    title={row.description || undefined}
+                    className={`h-8 max-w-[calc(100vw-5rem)] md:max-w-none ${inputCls(row, "description")}`}
                   />
                   {errorMsg(row, "description")}
                 </td>
-                <td className="px-2 py-1.5">
-                  <MoneyInput
-                    value={row.amount}
-                    onChange={(v) => updateRow(row._key, "amount", v)}
-                    placeholder="0"
-                    className={`h-8 ${inputCls(row, "amount")}`}
-                  />
-                  {errorMsg(row, "amount")}
-                </td>
-                <td className="px-2 py-1.5 text-center">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7 text-slate-400 hover:text-red-500"
-                    onClick={() => removeRow(row._key)}
-                    disabled={rows.length <= 1}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </Button>
+                <td className="px-2 pb-2 align-top">
+                  <div className="flex items-start gap-1">
+                    <div className="flex-1 min-w-0">
+                      <MoneyInput
+                        value={row.amount}
+                        onChange={(v) => updateRow(row._key, "amount", v)}
+                        placeholder="0"
+                        className={`h-8 px-2 ${inputCls(row, "amount")}`}
+                      />
+                      {errorMsg(row, "amount")}
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 shrink-0 mt-0.5 text-slate-400 hover:text-red-500"
+                      onClick={() => removeRow(row._key)}
+                      disabled={rows.length <= 1}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
                 </td>
               </tr>
-            ))}
-          </tbody>
+            </tbody>
+          ))}
           <tfoot>
             <tr className="border-t bg-slate-50">
-              <td colSpan={canWarehouses ? 7 : 6} className="px-2 py-2 text-right font-semibold text-slate-700">
+              <td colSpan={canWarehouses ? 5 : 4} className="px-2 py-2 text-right font-semibold text-slate-700">
                 Total:
               </td>
-              <td className="px-2 py-2 font-semibold text-slate-700">
+              <td className="px-2 py-2 font-semibold text-slate-700 whitespace-nowrap">
                 {formatCurrency(total)}
               </td>
-              <td></td>
             </tr>
           </tfoot>
         </table>
