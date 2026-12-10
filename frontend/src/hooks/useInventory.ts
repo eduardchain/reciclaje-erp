@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { inventoryService } from "@/services/inventory";
 import { normalizeStockParams } from "@/utils/stockView";
+import { fetchAllPages } from "@/utils/fetchAllPages";
 import { getApiErrorMessage } from "@/utils/formatters";
 import { invalidateAfterInventoryChange } from "@/utils/queryInvalidation";
 import type {
@@ -159,6 +160,36 @@ export function useTransformations(filters: {
   return useQuery({
     queryKey: ["inventory", "transformations", "list", filters],
     queryFn: () => inventoryService.getTransformations(filters),
+  });
+}
+
+/**
+ * Trae TODAS las transformaciones confirmadas del periodo (las tarjetas suman sobre ellas).
+ * Se deduplica por id y se exige que lo juntado == `total`: si no, es un error y no una
+ * suma a medias (mismo contrato que `fetchAllFixedAssets`).
+ */
+export async function fetchConfirmedTransformations(date_from?: string, date_to?: string) {
+  let total = 0;
+  const all = await fetchAllPages(
+    async (skip, limit) => {
+      const res = await inventoryService.getTransformations({ skip, limit, status: "confirmed", date_from, date_to });
+      total = res.total;
+      return res;
+    },
+    1000,
+    (_shown, t) => `Hay ${t} transformaciones en el período: demasiadas para totalizarlas en pantalla.`,
+  );
+  const byId = new Map(all.map((t) => [t.id, t]));
+  if (byId.size !== total) {
+    throw new Error(`Lista de transformaciones incompleta: ${byId.size} de ${total}. Recargue la página.`);
+  }
+  return [...byId.values()];
+}
+
+export function useConfirmedTransformations(date_from?: string, date_to?: string) {
+  return useQuery({
+    queryKey: ["inventory", "transformations", "summary", date_from, date_to],
+    queryFn: () => fetchConfirmedTransformations(date_from, date_to),
   });
 }
 
