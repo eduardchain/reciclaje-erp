@@ -466,18 +466,21 @@ export default function BatchExpensesPage() {
 
       {/* Table */}
       <div className="bg-white border rounded-lg overflow-x-auto">
-        {/* Anchos fijos para que la tabla quepa en escritorio y Monto no quede tras el borde:
-            Categoria y Cuenta se reparten el resto y la descripcion va en un segundo renglon. */}
+        {/* Anchos fijos para que la tabla quepa en escritorio: Categoria y Cuenta se reparten el
+            resto, y Descripcion y Monto van en un segundo renglon (el Tab sigue ese orden). */}
         <table className={`w-full min-w-[1000px] md:min-w-[960px] table-fixed text-sm ${SELECTORES_EN_TABLA}`}>
           <thead>
-            <tr className="border-b bg-slate-50 text-slate-600">
-              <th className="px-2 py-2 text-center w-8">#</th>
+            <tr className="bg-slate-50 text-slate-600">
+              <th rowSpan={2} className="px-2 py-2 text-center w-8 border-b">#</th>
               <th className="px-2 py-2 text-left w-[176px] md:w-[156px]">Fecha</th>
               <th className="px-2 py-2 text-left">Categoria</th>
               <th className="px-2 py-2 text-left w-[124px]">UN</th>
               {canWarehouses && <th className="px-2 py-2 text-left w-[148px]">Bodega</th>}
               <th className="px-2 py-2 text-left">Cuenta</th>
-              <th className="px-2 py-2 text-left w-[172px] md:w-40">Monto</th>
+            </tr>
+            <tr className="border-b bg-slate-50 text-slate-600">
+              <th colSpan={canWarehouses ? 4 : 3} className="px-2 pb-2 text-left">Descripcion</th>
+              <th className="px-2 pb-2 text-left">Monto</th>
             </tr>
           </thead>
           {rows.map((row, idx) => (
@@ -545,18 +548,9 @@ export default function BatchExpensesPage() {
                   </div>
                   {errorMsg(row, "account_id")}
                 </td>
-                <td className="px-2 py-1.5">
-                  <MoneyInput
-                    value={row.amount}
-                    onChange={(v) => updateRow(row._key, "amount", v)}
-                    placeholder="0"
-                    className={`h-8 px-2 ${inputCls(row, "amount")}`}
-                  />
-                  {errorMsg(row, "amount")}
-                </td>
               </tr>
               <tr>
-                <td colSpan={canWarehouses ? 5 : 4} className="px-2 pb-2">
+                <td colSpan={canWarehouses ? 4 : 3} className="px-2 pb-2 align-top">
                   <Input
                     value={row.description}
                     onChange={(e) => updateRow(row._key, "description", e.target.value)}
@@ -566,23 +560,34 @@ export default function BatchExpensesPage() {
                   />
                   {errorMsg(row, "description")}
                 </td>
-                <td className="px-2 pb-2 text-right align-top">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7 text-slate-400 hover:text-red-500"
-                    onClick={() => removeRow(row._key)}
-                    disabled={rows.length <= 1}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </Button>
+                <td className="px-2 pb-2 align-top">
+                  <div className="flex items-start gap-1">
+                    <div className="flex-1 min-w-0">
+                      <MoneyInput
+                        value={row.amount}
+                        onChange={(v) => updateRow(row._key, "amount", v)}
+                        placeholder="0"
+                        className={`h-8 px-2 ${inputCls(row, "amount")}`}
+                      />
+                      {errorMsg(row, "amount")}
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 shrink-0 mt-0.5 text-slate-400 hover:text-red-500"
+                      onClick={() => removeRow(row._key)}
+                      disabled={rows.length <= 1}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
                 </td>
               </tr>
             </tbody>
           ))}
           <tfoot>
             <tr className="border-t bg-slate-50">
-              <td colSpan={canWarehouses ? 6 : 5} className="px-2 py-2 text-right font-semibold text-slate-700">
+              <td colSpan={canWarehouses ? 5 : 4} className="px-2 py-2 text-right font-semibold text-slate-700">
                 Total:
               </td>
               <td className="px-2 py-2 font-semibold text-slate-700 whitespace-nowrap">
