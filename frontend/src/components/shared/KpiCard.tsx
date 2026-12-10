@@ -14,6 +14,8 @@ interface KpiCardProps {
   secondaryValue?: string;
   href?: string;
   formatValue?: (n: number) => string;
+  /** Linea corta bajo el valor, visible tambien en movil (p. ej. de que filas sale). */
+  note?: string;
 }
 
 const accentBorderMap: Record<string, string> = {
@@ -45,6 +47,7 @@ export function KpiCard({
   secondaryValue,
   href,
   formatValue,
+  note,
 }: KpiCardProps) {
   const borderClass = accentBorderMap[accentColor] || "border-t-slate-300";
   const iconClass = accentIconMap[accentColor] || "text-slate-600 bg-slate-50";
@@ -96,6 +99,8 @@ export function KpiCard({
             </div>
           )}
         </div>
+
+        {note && <p className="mt-1 text-[10px] sm:text-xs text-slate-400">{note}</p>}
 
         {/* Secondary: oculto en mobile */}
         {secondaryLabel && (

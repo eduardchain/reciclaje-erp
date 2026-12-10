@@ -1,3 +1,5 @@
+import { normZero } from "@/utils/tableSort";
+
 const currencyFormatter = new Intl.NumberFormat("es-CO", {
   style: "currency",
   currency: "COP",
@@ -45,6 +47,14 @@ export function formatNumber(value: number | null | undefined): string {
   return numberFormatter.format(value);
 }
 
+/**
+ * Cantidad con separador de miles y dos decimales («691.400,80»), decision #156.
+ * Se redondea y se normaliza el cero ANTES de formatear: `Intl` deja «-0,00» para
+ * -0,004 y para -0, y un -0 nunca se pinta con signo.
+ */
+const qtyFormatter = new Intl.NumberFormat("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const formatQty2 = (n: number): string => qtyFormatter.format(normZero(Number(n.toFixed(2))));
+
 export function formatWeight(value: number | null | undefined, unit = "kg"): string {
   if (value == null) return `0 ${unit}`;
   return `${numberFormatter.format(value)} ${unit}`;
@@ -69,9 +79,14 @@ export function formatPercentage(value: number | null | undefined): string {
   return `${value.toFixed(1)}%`;
 }
 
+// Una cadena «AAAA-MM-DD» es un dia de calendario, no un instante: `new Date` la
+// lee como medianoche UTC y en Colombia se pintaba el dia anterior. Se lee como
+// mediodia LOCAL; lo que trae hora no se toca.
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
 export function formatDate(dateStr: string | null | undefined): string {
   if (!dateStr) return "-";
-  const date = new Date(dateStr);
+  const date = new Date(DAY_ONLY.test(dateStr) ? `${dateStr}T12:00:00` : dateStr);
   return date.toLocaleDateString("es-CO", {
     day: "2-digit",
     month: "2-digit",

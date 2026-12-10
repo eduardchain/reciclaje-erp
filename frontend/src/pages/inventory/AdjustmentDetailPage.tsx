@@ -12,7 +12,7 @@ import { StatusBadge } from "@/components/shared/StatusBadge";
 import { WarningsList } from "@/components/shared/WarningsList";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { useAdjustment, useAnnulAdjustment } from "@/hooks/useInventory";
-import { formatCurrency, formatDate } from "@/utils/formatters";
+import { formatCurrency, formatDate, formatQty2 } from "@/utils/formatters";
 
 const typeLabels: Record<string, string> = {
   increase: "Aumento",
@@ -74,10 +74,10 @@ export default function AdjustmentDetailPage() {
         <Card className="shadow-sm">
           <CardHeader><CardTitle className="text-sm font-semibold uppercase tracking-wider text-slate-500">Cantidades</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-sm">
-            <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Stock Anterior</span><span className="tabular-nums">{adj.previous_stock.toFixed(2)}</span></div>
-            <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Cantidad</span><span className="font-medium tabular-nums">{adj.quantity >= 0 ? "+" : ""}{adj.quantity.toFixed(2)}</span></div>
-            {adj.counted_quantity !== null && <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Conteo</span><span className="tabular-nums">{adj.counted_quantity.toFixed(2)}</span></div>}
-            <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Stock Nuevo</span><span className="font-bold tabular-nums">{adj.new_stock.toFixed(2)}</span></div>
+            <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Stock Anterior</span><span className="tabular-nums">{formatQty2(adj.previous_stock)}</span></div>
+            <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Cantidad</span><span className="font-medium tabular-nums">{adj.quantity >= 0 ? "+" : ""}{formatQty2(adj.quantity)}</span></div>
+            {adj.counted_quantity !== null && <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Conteo</span><span className="tabular-nums">{formatQty2(adj.counted_quantity)}</span></div>}
+            <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Stock Nuevo</span><span className="font-bold tabular-nums">{formatQty2(adj.new_stock)}</span></div>
             <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Costo Unit.</span><span>{formatCurrency(adj.unit_cost)}</span></div>
             <div className="flex justify-between"><span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Valor Total</span><span className="font-bold">{formatCurrency(adj.total_value)}</span></div>
           </CardContent>
