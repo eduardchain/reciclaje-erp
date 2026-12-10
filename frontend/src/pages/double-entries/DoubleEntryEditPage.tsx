@@ -14,6 +14,8 @@ import { PriceSuggestion } from "@/components/shared/PriceSuggestion";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { FormLineGrid, lineLabelClass } from "@/components/shared/FormLineGrid";
 import { useDoubleEntry, useEditDoubleEntry } from "@/hooks/useDoubleEntries";
+import { useSimilarDoubleEntryGuard } from "@/hooks/useSimilarDoubleEntryGuard";
+import { SimilarDoubleEntryDialog } from "@/components/double-entries/SimilarDoubleEntryDialog";
 import { usePriceSuggestions } from "@/hooks/usePriceSuggestions";
 import { useSuppliers, usePayableProviders, useCustomers, useMaterials } from "@/hooks/useMasterData";
 import { formatCurrency, utcToLocalDateInput } from "@/utils/formatters";
@@ -40,6 +42,7 @@ export default function DoubleEntryEditPage() {
   const navigate = useNavigate();
   const { data: de, isLoading } = useDoubleEntry(id!);
   const edit = useEditDoubleEntry();
+  const similar = useSimilarDoubleEntryGuard();
   const { hasPermission } = usePermissions();
   const canViewProfit = hasPermission("double_entries.view_profit");
 
@@ -152,8 +155,8 @@ export default function DoubleEntryEditPage() {
     dateVal &&
     commissions.every((c) => c.third_party_id && c.concept && c.commission_value > 0);
 
-  const handleSubmit = () => {
-    if (!canSubmit || !id) return;
+  const doEdit = () => {
+    if (!id) return;
     edit.mutate(
       {
         id,
@@ -169,6 +172,22 @@ export default function DoubleEntryEditPage() {
         },
       },
       { onSuccess: () => navigate(`/double-entries/${id}`) },
+    );
+  };
+
+  const handleSubmit = () => {
+    if (!canSubmit || !id) return;
+    similar.guard(
+      {
+        supplier_id: supplierId,
+        customer_id: customerId,
+        date: dateVal,
+        vehicle_plate: vehiclePlate || null,
+        invoice_number: invoiceNumber || null,
+        lines: lines.map((l) => ({ material_id: l.material_id, quantity: l.quantity })),
+        exclude_id: id,
+      },
+      doEdit,
     );
   };
 
@@ -370,11 +389,18 @@ export default function DoubleEntryEditPage() {
       <div className="sticky bottom-0 bg-white/95 backdrop-blur-sm border-t border-slate-100 py-4 -mx-3 px-3 md:-mx-6 md:px-6 mt-6 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="flex flex-col sm:flex-row sm:justify-end gap-2">
           <Button variant="outline" onClick={() => navigate(`/double-entries/${id}`)} className="w-full sm:w-auto">Cancelar</Button>
-          <Button onClick={handleSubmit} disabled={!canSubmit || edit.isPending} className="bg-emerald-600 hover:bg-emerald-700 w-full sm:w-auto">
-            <Save className="h-4 w-4 mr-2" />{edit.isPending ? "Guardando..." : "Guardar Cambios"}
+          <Button onClick={handleSubmit} disabled={!canSubmit || edit.isPending || similar.checking} className="bg-emerald-600 hover:bg-emerald-700 w-full sm:w-auto">
+            <Save className="h-4 w-4 mr-2" />{similar.checking ? "Verificando..." : edit.isPending ? "Guardando..." : "Guardar Cambios"}
           </Button>
         </div>
       </div>
+
+      <SimilarDoubleEntryDialog
+        matches={similar.matches}
+        confirmLabel="Guardar de todas formas"
+        onDismiss={similar.dismiss}
+        onConfirm={similar.confirm}
+      />
     </div>
   );
 }

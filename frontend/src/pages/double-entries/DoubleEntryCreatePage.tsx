@@ -13,6 +13,8 @@ import { EntitySelect } from "@/components/shared/EntitySelect";
 import { PriceSuggestion } from "@/components/shared/PriceSuggestion";
 import { FormLineGrid, lineLabelClass } from "@/components/shared/FormLineGrid";
 import { useCreateDoubleEntry } from "@/hooks/useDoubleEntries";
+import { useSimilarDoubleEntryGuard } from "@/hooks/useSimilarDoubleEntryGuard";
+import { SimilarDoubleEntryDialog } from "@/components/double-entries/SimilarDoubleEntryDialog";
 import { usePriceSuggestions } from "@/hooks/usePriceSuggestions";
 import { useSuppliers, usePayableProviders, useCustomers, useMaterials } from "@/hooks/useMasterData";
 import { MoneyInput } from "@/components/shared/MoneyInput";
@@ -39,6 +41,7 @@ function createEmptyCommission(): CommissionFormData {
 export default function DoubleEntryCreatePage() {
   const navigate = useNavigate();
   const create = useCreateDoubleEntry();
+  const similar = useSimilarDoubleEntryGuard();
   const { hasPermission } = usePermissions();
   const canLiquidate = hasPermission("double_entries.liquidate");
   const canViewProfit = hasPermission("double_entries.view_profit");
@@ -113,8 +116,7 @@ export default function DoubleEntryCreatePage() {
     date &&
     commissions.every((c) => c.third_party_id && c.concept && c.commission_value > 0);
 
-  const handleSubmit = () => {
-    if (!canSubmit) return;
+  const doCreate = () => {
     create.mutate(
       {
         lines: lines.map(({ _key, ...rest }) => rest),
@@ -128,6 +130,21 @@ export default function DoubleEntryCreatePage() {
         auto_liquidate: autoLiquidate,
       },
       { onSuccess: (de) => navigate(`/double-entries/${de.id}`) },
+    );
+  };
+
+  const handleSubmit = () => {
+    if (!canSubmit) return;
+    similar.guard(
+      {
+        supplier_id: supplierId,
+        customer_id: customerId,
+        date,
+        vehicle_plate: vehiclePlate || null,
+        invoice_number: invoiceNumber || null,
+        lines: lines.map((l) => ({ material_id: l.material_id, quantity: l.quantity })),
+      },
+      doCreate,
     );
   };
 
@@ -341,9 +358,16 @@ export default function DoubleEntryCreatePage() {
       <div className="sticky bottom-0 bg-white/95 backdrop-blur-sm border-t border-slate-100 py-4 -mx-3 px-3 md:-mx-6 md:px-6 mt-6 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="flex flex-col sm:flex-row sm:justify-end gap-2">
           <Button variant="outline" onClick={() => navigate(ROUTES.DOUBLE_ENTRIES)} className="w-full sm:w-auto">Cancelar</Button>
-          <Button onClick={handleSubmit} disabled={!canSubmit || create.isPending} className="bg-emerald-600 hover:bg-emerald-700 w-full sm:w-auto">{create.isPending ? "Creando..." : autoLiquidate ? "Crear y Liquidar" : "Crear Doble Partida"}</Button>
+          <Button onClick={handleSubmit} disabled={!canSubmit || create.isPending || similar.checking} className="bg-emerald-600 hover:bg-emerald-700 w-full sm:w-auto">{similar.checking ? "Verificando..." : create.isPending ? "Creando..." : autoLiquidate ? "Crear y Liquidar" : "Crear Doble Partida"}</Button>
         </div>
       </div>
+
+      <SimilarDoubleEntryDialog
+        matches={similar.matches}
+        confirmLabel={autoLiquidate ? "Crear y liquidar de todas formas" : "Crear de todas formas"}
+        onDismiss={similar.dismiss}
+        onConfirm={similar.confirm}
+      />
     </div>
   );
 }
