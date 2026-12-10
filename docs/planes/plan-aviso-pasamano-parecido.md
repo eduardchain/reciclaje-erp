@@ -58,7 +58,8 @@ La medición repite la historia: qué habría avisado la app **al crear** cada D
 - Hasta 3 días la ventana no suma ruido; desde 7 entran los viajes de rutina del mismo camión.
 - Comparar contra las canceladas daría 18 avisos en vez de 3 en la copia de Costa (cancelar y volver a capturar es el camino normal para corregir): por eso la app no las mira.
 - Sin la placa el aviso no sirve: mismo proveedor, cliente, día y material da 123 avisos en Costa.
-- 30~20 y 33~21 (21-mar, 0,4 % de diferencia, las cuatro liquidadas) pueden ser repetidos reales; el Coordinador se los pregunta a Gustavo por Daniel. No cambian el criterio.
+- **Falsos avisos conocidos:** 30~20 (placa TRN 107, 33.280 contra 33.150 kg, 0,39 %) y 33~21 (SRF 447, 33.680 contra 33.540 kg, 0,42 %). Según Gustavo (relato del Coordinador, 10-dic) son proveedores que comparten placa y quedaron con la misma fecha (21-mar) por una liquidación múltiple, con pesos distintos. Los otros dos avisos de Costa (670~667 y 985~935, cantidades idénticas) sí son repetidas.
+- **Decisión de Daniel** (relato del Coordinador, 10-dic), con la cuenta a la vista (±2 %: 4 avisos, 2 falsos; cantidades exactas: 2 avisos, 0 falsos): **se queda ±2 %**. El aviso no bloquea.
 
 ## 3. Dónde avisa
 
