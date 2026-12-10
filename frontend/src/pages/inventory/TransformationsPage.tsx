@@ -22,16 +22,18 @@ import { DateRangePicker } from "@/components/shared/DateRangePicker";
 import { SearchInput } from "@/components/shared/SearchInput";
 import { KpiCard } from "@/components/shared/KpiCard";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
-import { useTransformations, useAnnulTransformation } from "@/hooks/useInventory";
+import { useTransformations, useConfirmedTransformations, useAnnulTransformation } from "@/hooks/useInventory";
 import { inventoryService } from "@/services/inventory";
 import { toast } from "sonner";
 import { formatCurrency, formatDate, formatQty2 } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
+import { transformationTotals } from "@/utils/transformationTotals";
 import type { MaterialTransformationResponse } from "@/types/inventory";
 import type { MetricCard } from "@/types/reports";
 import { usePermissions } from "@/hooks/usePermissions";
 
 const PAGE_SIZE = 20;
+const SUMMARY_NOTE = "confirmadas del período";
 
 function ActionsCell({ transformation, onAnnul }: { transformation: MaterialTransformationResponse; onAnnul: (t: MaterialTransformationResponse) => void }) {
   const navigate = useNavigate();
@@ -121,34 +123,16 @@ export default function TransformationsPage() {
     sort_dir: sortField ? (sortDesc ? "desc" : "asc") : undefined,
   });
 
-  // Fetch separado para KPI "Utilidad/Perdida": SIEMPRE confirmed (mismo filtro
-  // que el P&L), independiente del tab activo. Limit alto para sumar todo el rango.
-  const { data: confirmedData } = useTransformations({
-    skip: 0,
-    limit: 1000,
-    status: "confirmed",
-    date_from: effectiveDateFrom || undefined,
-    date_to: effectiveDateTo || undefined,
-  });
+  // Las 4 tarjetas de valor y kg suman TODAS las confirmadas del periodo (como el
+  // P&L), sin importar el tab, la pagina ni el orden de la lista.
+  const summary = useConfirmedTransformations(effectiveDateFrom || undefined, effectiveDateTo || undefined);
+  const totals = useMemo(() => (summary.data ? transformationTotals(summary.data) : null), [summary.data]);
 
   const pageCount = data ? Math.ceil(data.total / PAGE_SIZE) : 1;
 
-  const kpis = useMemo(() => {
-    const items = data?.items ?? [];
-    const totalValue = items.reduce((sum, t) => sum + t.source_total_value, 0);
-    const count = data?.total ?? 0;
-    const totalWaste = items.reduce((sum, t) => sum + t.waste_quantity, 0);
-    const confirmed = confirmedData?.items ?? [];
-    const profitLoss = confirmed.reduce((sum, t) => sum + (t.value_difference ?? 0), 0);
-    const wasteValue = confirmed.reduce((sum, t) => sum + (t.waste_value ?? 0), 0);
-    return {
-      total: { current_value: totalValue, previous_value: 0, change_percentage: null } as MetricCard,
-      count: { current_value: count, previous_value: 0, change_percentage: null } as MetricCard,
-      waste: { current_value: totalWaste, previous_value: 0, change_percentage: null } as MetricCard,
-      profitLoss: { current_value: profitLoss, previous_value: 0, change_percentage: null } as MetricCard,
-      wasteValue: { current_value: wasteValue, previous_value: 0, change_percentage: null } as MetricCard,
-    };
-  }, [data, confirmedData]);
+  const metric = (current_value: number): MetricCard => ({ current_value, previous_value: 0, change_percentage: null });
+  // Sin totales (error o respuesta incompleta) se pinta «—», nunca un cero ni una suma parcial.
+  const orDash = (format: (n: number) => string) => (n: number) => (totals ? format(n) : "—");
 
   const handleExportAll = async () => {
     const all = await inventoryService.getTransformations({
@@ -202,7 +186,7 @@ export default function TransformationsPage() {
         </div>
       </PageHeader>
 
-      {isLoading ? (
+      {isLoading || summary.isLoading ? (
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
           {Array.from({ length: 5 }).map((_, i) => (
             <Skeleton key={i} className="h-[120px] rounded-lg" />
@@ -212,35 +196,42 @@ export default function TransformationsPage() {
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
           <KpiCard
             label="Valor Transformado"
-            metric={kpis.total}
+            metric={metric(totals?.value ?? 0)}
             icon={<Calculator className="h-4 w-4" />}
             accentColor="sky"
+            formatValue={orDash(formatCurrency)}
+            note={SUMMARY_NOTE}
           />
           <KpiCard
             label="Transformaciones"
-            metric={kpis.count}
+            metric={metric(data?.total ?? 0)}
             icon={<Hash className="h-4 w-4" />}
             accentColor="violet"
             formatValue={(n) => String(n)}
           />
           <KpiCard
             label="Merma Total"
-            metric={kpis.waste}
+            metric={metric(totals?.waste ?? 0)}
             icon={<Puzzle className="h-4 w-4" />}
             accentColor="amber"
-            formatValue={(n) => formatQty2(n) + " kg"}
+            formatValue={orDash((n) => formatQty2(n) + " kg")}
+            note={SUMMARY_NOTE}
           />
           <KpiCard
-            label="Perdida por Merma (Confirmadas)"
-            metric={kpis.wasteValue}
+            label="Perdida por Merma"
+            metric={metric(totals?.wasteValue ?? 0)}
             icon={<Puzzle className="h-4 w-4" />}
             accentColor="rose"
+            formatValue={orDash(formatCurrency)}
+            note={SUMMARY_NOTE}
           />
           <KpiCard
-            label="Utilidad/Perdida (Confirmadas)"
-            metric={kpis.profitLoss}
+            label="Utilidad/Perdida"
+            metric={metric(totals?.profitLoss ?? 0)}
             icon={<TrendingUp className="h-4 w-4" />}
-            accentColor={kpis.profitLoss.current_value >= 0 ? "emerald" : "rose"}
+            accentColor={(totals?.profitLoss ?? 0) >= 0 ? "emerald" : "rose"}
+            formatValue={orDash(formatCurrency)}
+            note={SUMMARY_NOTE}
           />
         </div>
       )}
