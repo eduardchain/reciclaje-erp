@@ -12,7 +12,7 @@ Claves: `T3a` normalizada, `T3b` placa en factura, `T3c` relleno no se muestra �
 |---|---|---|
 | M01 | referencia útil sin exigir dígito | `T6[0000]`, `T6[No aplica]`, `T6[La Union]` |
 | M02 | referencia útil sin largo mínimo | `T6[12]` |
-| M03 | no se exige referencia en común | `T2`, `T6[×9]` |
+| M03 | no se exige referencia en común: se quitan las **dos** condiciones, `if not key.references: return []` y la intersección de referencias | `T2`, `T6[×9]` |
 | M04 | solo la placa (se ignora la factura) | `T3b`, `T3c`, `T8e2` |
 | M05 | referencia sin normalizar | `T3a`, `T3b`, `T3c`, `T8a` |
 | M06 | materiales no se comparan | `T4[2]`, `MM` |
@@ -28,7 +28,7 @@ Claves: `T3a` normalizada, `T3b` placa en factura, `T3c` relleno no se muestra �
 | M16 | «cambió» = vienen las líneas | `T8b`, `T8c`, `T8d` |
 | M17 | al editar, un `null` borra en la comparación | `T8g` |
 | M18 | crear busca **después** del commit (G2) | ≥ `T1`, `T2`, `T3a`, `T3b`, `T3c`, `T4[0..4]`, `B3`, `B4`, `F+3`, `F-3`, `MM`, `CM`, `T5`, `T9`, `T10`, `T12a` |
-| M19 | `check_similar` ignora `exclude_id` (G2) | `T11c` |
+| M19 | `check_similar` deja de **pasar** `exclude_id` a `find_similar` (la búsqueda de la DP que se edita queda intacta) (G2) | `T11c` |
 | M20 | editar no se excluye a sí misma | `T8e0`, `T8e1`, `T8e2`, `T8f`, `T8g` |
 | M21 | crear no inyecta los avisos | ≥ `T1`, `T3a`, `T3b`, `T3c`, `B1`, `B2`, `F+3`, `F-3`, `T9`, `T10`, `T12a`, `T13`, `T8b` |
 | M22 | editar no inyecta los avisos | `T8a`, `T8e0`, `T8e1`, `T8e2`, `T8g` |
@@ -40,6 +40,7 @@ Claves: `T3a` normalizada, `T3b` placa en factura, `T3c` relleno no se muestra �
 | M28 | sin tolerancia (cualquier cantidad) | `B3`, `B4`, `CM`, `T12b` |
 | M29 | basta con que un material cuadre | `CM` |
 | M30 | las parecidas en orden ascendente | `T3b`, `T10` |
+| M31 | `DoubleEntrySimilarRequest` sin `extra="forbid"` | `T11d` |
 
 **Equivalente declarado, no se planta:** quitar solo `if not key.references: return []` (la intersección vacía ya no deja pasar ninguna). **Sin prueba posible aquí:** la fila de dos capturas simultáneas (lock del consecutivo).
 
