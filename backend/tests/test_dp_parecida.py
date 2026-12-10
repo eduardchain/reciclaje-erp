@@ -145,7 +145,15 @@ class TestCrear:
         third = _create(client, org_headers, world, plate="N/A", invoice="SWN565", day=DAY + timedelta(days=1))
         assert _named(third["warnings"]) == [second["double_entry_number"], first["double_entry_number"]]
         assert "SWN 565" in third["warnings"][1]
-        assert "SWN565" in third["warnings"][0]  # la placa de relleno no se muestra: se muestra la factura
+        assert "SWN565" in third["warnings"][0]
+
+    def test_t3_una_placa_de_relleno_no_se_muestra(self, client, org_headers, world):
+        """La anterior tiene «N/A» de placa y el dato util en la factura: el aviso muestra la factura."""
+        first = _create(client, org_headers, world, plate="N/A", invoice="SWN565")
+        warnings = _create(client, org_headers, world)["warnings"]
+        assert _named(warnings) == [first["double_entry_number"]]
+        assert "SWN565" in warnings[0]
+        assert "N/A" not in warnings[0]
 
     @pytest.mark.parametrize("cambio", [
         {"supplier": "supplier2"},
@@ -299,6 +307,14 @@ class TestEditar:
         first = _create(client, org_headers, world)
         twin = _create(client, org_headers, world)
         edited = _edit(client, org_headers, twin, _body(world, **cambio))
+        assert _named(edited["warnings"]) == [first["double_entry_number"]]
+
+    def test_t8_vaciar_la_placa_y_cambiar_la_fecha_sigue_avisando(self, client, org_headers, world):
+        """`edit` no borra con null: se compara contra la placa que de verdad queda guardada."""
+        first = _create(client, org_headers, world)
+        twin = _create(client, org_headers, world)
+        edited = _edit(client, org_headers, twin, _body(world, plate=None, day=DAY + timedelta(days=1)))
+        assert edited["vehicle_plate"] == "SWN 565"
         assert _named(edited["warnings"]) == [first["double_entry_number"]]
 
     def test_t8_sin_gemela_no_avisa_ni_contra_si_misma(self, client, org_headers, world):
