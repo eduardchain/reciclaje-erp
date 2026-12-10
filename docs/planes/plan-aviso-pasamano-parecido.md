@@ -1,6 +1,8 @@
-# Plan — Aviso de pasa mano repetido (v1.1)
+# Plan — Aviso de pasa mano repetido (v1.2)
 
 **Nivel:** lógica · **Base:** develop `33b30db` · **Rama:** `coder-2/aviso-dp-parecida` · **Migración:** no · **Alcance:** todas las orgs
+
+**v1.2:** solo suma los números de producción y los límites de la medición (O7).
 
 **v1.1:** condiciones C1–C5 y observaciones de QA 2 (veredicto `e085bcbc…9f8c`) y tres puntos del Coordinador: control positivo con las canceladas, 20~30 / 21~33 para Gustavo, y los rellenos de placa.
 
@@ -27,7 +29,16 @@ Sin referencia útil no hay aviso, aunque todo lo demás sea idéntico: no hay c
 
 La medición repite la historia: qué habría avisado la app **al crear** cada DP, contra las que en ese momento seguían vivas (así cuentan las que se cancelaron después).
 
-**Producción** (la corre el Coordinador, protocolo §11; `medida_prod_v11.log`). La corrida de la v1.0 dio: Costa 943 DP vivas en 8,6 meses y 3 avisos (30~20, 33~21, 769~768); Meta 56 y 0. **C1, pendiente:** la corrida v1.1 tiene que listar **985~935** y **670~667** (el script imprime `CONTROL POSITIVO`). Sin ese log no hay OK de la pasada 1.
+**Producción** (la corrió el Coordinador, protocolo §11; `medida_prod_v11.log`, sha256 `587cf767…63e2`):
+
+| Org | DP | Avisos al crear | Sin referencia útil |
+|---|---|---|---|
+| Costa | 988 en 8,6 meses (45 canceladas) | 4: 30~20, 33~21, **670~667**, **985~935** | 34 (3,4 %) |
+| Meta | 78 en 5,8 meses (22 canceladas) | 0 | 13 (16,7 %) |
+
+- **Control positivo (C1): 670~667 y 985~935 atrapados.** Contando las canceladas como si siguieran vivas serían 23 avisos en Costa.
+- **Costo de no tener respaldo:** una DP sin referencia útil nunca avisa: 3,4 % de las de Costa y 16,7 % de las de Meta.
+- Límites de la medición: usa los datos de hoy de cada DP (ediciones incluidas) y el control mira la última parecida viva.
 
 **Copia local** (`reciclaje_db`; Costa hasta el 17-sep, Meta hasta el 7-sep; puede traer cambios de pruebas):
 
