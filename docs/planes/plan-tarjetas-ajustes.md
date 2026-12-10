@@ -44,13 +44,15 @@ Los 4.314.887.949 de la tabla de arriba NO son lo que se ve hoy: son el neto **s
 | Ajustes | conteo de la lista, como hoy | tab y filtros |
 | Confirmados | confirmadas dentro de los filtros de la lista, en todas las páginas; en el tab «Anulados», 0 | tab y filtros |
 
-La primera lleva la nota «confirmados del período, sin carga inicial». Verde si es positivo, rojo si es negativo.
+La primera lleva la nota «confirmados del período, sin carga inicial». Verde si el neto es ≥ 0 (el cero incluido, como en Transformaciones), rojo si es negativo.
+
+**Filtros de la lista:** solo tiene el tab, las fechas y la exclusión de carga inicial por URL (`exclude_migration=true`, el drill-down del P&L); no hay filtro de bodega ni de tipo. «Ajustes» y «Confirmados» siguen esos tres; el valor sigue solo las fechas.
 
 **Qué cambia de significado (para el Coordinador y para avisar a los clientes):** la tarjeta pasa de sumar magnitudes a dar el neto, así que un período con alzas y bajas grandes puede mostrar poco. No incluye el `cost_adjustment` de los ajustes, que el P&L pone en otra línea («Ajuste Costo por Sobreventa y Reversiones»).
 
 ## 4. Diseño — sin backend
 
-- Función pura `adjustmentNet(items)` en `utils/adjustmentTotals.ts`.
+- Función pura `adjustmentNet(items)` en `utils/adjustmentTotals.ts`, calco **literal** de la fórmula del P&L (`reports.py`): `quantity > 0 ? +total_value : −total_value`. El signo sale de `quantity`, nunca de `total_value` ni con `abs` (C1 de QA 1). Hoy `total_value` se guarda siempre positivo, así que la regla debe ser la misma por construcción y no por los datos.
 - La exigencia «juntado == `total`» sale a un helper `fetchAllExact` en `utils/fetchAllPages.ts`, que usan Transformaciones y Ajustes (Activos Fijos no se toca). Así no queda una tercera copia.
 - Resumen: `status=confirmed&exclude_migration_seeds=true` + fechas, todas las páginas; clave `["inventory","adjustments","summary", …]`.
 - «Confirmados»: `total` de una consulta `status=confirmed&limit=1` con los filtros de la lista; en el tab «Anulados» es 0 sin consultar.
@@ -58,8 +60,8 @@ La primera lleva la nota «confirmados del período, sin carga inicial». Verde 
 
 ## 5. Casos
 
-- Puros: vacío, alzas y bajas (neto), todo negativo, neto cero sin «-0».
-- e2e 1440/390 (SAC y Costa, solo lectura): E1 la tarjeta = neto calculado aparte contra el API; E2 = `adjustment_net` del P&L del mismo rango (en SAC prueba que la carga inicial queda fuera); E3 tab, página y orden no mueven el valor y «Ajustes»/«Confirmados» siguen al tab; E4 cambiar el rango; E5 resumen en dos páginas; E6 error → «—»; E6b `total` mayor que lo entregado → «—»; E7 la nota entera a los dos anchos; E8 las tarjetas de Transformaciones siguen dando lo mismo (por el helper compartido).
+- Puros: vacío, alzas y bajas (neto), todo negativo, neto cero sin «-0», un recuento con `quantity < 0` (resta) y uno con `quantity == 0` (cae en la rama de restar, como en el P&L).
+- e2e 1440/390 (SAC y Costa, solo lectura): E1 la tarjeta = neto calculado aparte contra el API; E2 = `adjustment_net` del P&L del mismo rango (en SAC prueba que la carga inicial queda fuera); E3 tab, página y orden no mueven el valor y «Ajustes»/«Confirmados» siguen al tab; E4 cambiar el rango; E5 resumen en dos páginas; E6 error → «—»; E6b `total` mayor que lo entregado → «—»; E7 la nota entera a los dos anchos; E8 el e2e **completo** de Transformaciones (sus 27) sobre el árbol nuevo, con los mismos resultados que en `ff17326` (C2 de QA 1: el helper compartido toca código recién integrado). Activos Fijos conserva su copia.
 
 ## 6. Plantado (matriz, antes de plantar)
 
@@ -69,10 +71,11 @@ La primera lleva la nota «confirmados del período, sin carga inicial». Verde 
 | P2 | sumar sin signo (magnitud) | puros, E1, E2 |
 | P3 | no excluir la carga inicial | E1, E2 (SAC) |
 | P4 | sin `status=confirmed` | E1, E2 |
-| P5 | `fetchAllExact` sin comparar con `total` | E6b (y el de Transformaciones) |
+| P5 | `fetchAllExact` sin comparar con `total` | = E6b de Ajustes y E6b de Transformaciones |
 | P6 | una sola request | E5 |
 | P7 | «Confirmados» cuenta la página | E3 |
 | P8 | quitar la nota | E7 |
+| P9 | tomar el signo de `total_value` en vez de `quantity` | casos puros |
 
 ## 7. Gates
 
