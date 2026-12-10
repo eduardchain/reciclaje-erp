@@ -40,6 +40,7 @@ Descartado: `placeholderData` en los 7 hooks. `useMaterials` y `useThirdParties`
 | A2 | en la rama de carga, la barra envuelta en un `div` de más | F1 |
 | A3 | Excel habilitado mientras carga | F3 |
 | A4 | la raíz con una `key` que cambia con `loading` (o raíces distintas en las dos ramas) | F1 |
+| A5 | (adenda, control positivo de F6, C1 de QA 1) en la rama **cargada**, `{toolbarRow && <div>{toolbarRow}</div>}` | F6: distintas las pantallas con barra; iguales las dos tablas sin barra de «En Tránsito» |
 
 ## B. Los buscadores de Ajustes y Transformaciones no filtran
 
