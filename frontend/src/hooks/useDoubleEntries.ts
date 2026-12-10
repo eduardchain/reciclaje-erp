@@ -39,7 +39,7 @@ export function useCreateDoubleEntry() {
     onSuccess: (doubleEntry) => {
       invalidateAfterDoubleEntry(queryClient);
       toast.success("Doble partida registrada exitosamente");
-      doubleEntry.warnings.forEach((w) => toast.warning(w, { duration: 8000 }));
+      doubleEntry.warnings?.forEach((w) => toast.warning(w, { duration: 8000 }));
     },
     onError: (error: unknown) => {
       toast.error(getApiErrorMessage(error, "Error al registrar la doble partida"));
@@ -55,7 +55,7 @@ export function useEditDoubleEntry() {
     onSuccess: (doubleEntry) => {
       invalidateAfterDoubleEntry(queryClient);
       toast.success("Doble partida actualizada exitosamente");
-      doubleEntry.warnings.forEach((w) => toast.warning(w, { duration: 8000 }));
+      doubleEntry.warnings?.forEach((w) => toast.warning(w, { duration: 8000 }));
     },
     onError: (error: unknown) => {
       toast.error(getApiErrorMessage(error, "Error al actualizar la doble partida"));
