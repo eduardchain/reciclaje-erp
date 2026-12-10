@@ -26,7 +26,7 @@ import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { useAdjustments, useAnnulAdjustment } from "@/hooks/useInventory";
 import { inventoryService } from "@/services/inventory";
 import { toast } from "sonner";
-import { formatCurrency, formatDate } from "@/utils/formatters";
+import { formatCurrency, formatDate, formatQty2 } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
 import type { InventoryAdjustmentResponse } from "@/types/inventory";
 import type { MetricCard } from "@/types/reports";
@@ -173,7 +173,7 @@ export default function AdjustmentsPage() {
     { accessorKey: "adjustment_type", header: "Tipo", cell: ({ row }) => <Badge variant="outline" className={typeColors[row.original.adjustment_type] ?? ""}>{typeLabels[row.original.adjustment_type] ?? row.original.adjustment_type}</Badge> },
     { accessorKey: "material_name", header: "Material", cell: ({ row }) => `${row.original.material_code ?? ""} - ${row.original.material_name ?? ""}` },
     { accessorKey: "warehouse_name", header: "Bodega" },
-    { accessorKey: "quantity", header: "Cantidad", enableSorting: true, cell: ({ row }) => <span className="tabular-nums">{row.original.quantity.toFixed(2)}</span> },
+    { accessorKey: "quantity", header: "Cantidad", enableSorting: true, cell: ({ row }) => <span className="tabular-nums">{formatQty2(row.original.quantity)}</span> },
     { accessorKey: "total_value", header: "Valor", enableSorting: true, cell: ({ row }) => formatCurrency(row.original.total_value) },
     { accessorKey: "status", header: "Estado", cell: ({ row }) => <StatusBadge status={row.original.status} /> },
     {
@@ -307,7 +307,7 @@ export default function AdjustmentsPage() {
             extras={
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                 {adj.warehouse_name && <span><span className="text-slate-400">Bodega:</span> {adj.warehouse_name}</span>}
-                <span><span className="text-slate-400">Cant:</span> <span className="tabular-nums">{adj.quantity.toFixed(2)}</span></span>
+                <span><span className="text-slate-400">Cant:</span> <span className="tabular-nums">{formatQty2(adj.quantity)}</span></span>
                 <StatusBadge status={adj.status} />
               </div>
             }

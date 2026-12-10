@@ -25,7 +25,7 @@ import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { useTransformations, useAnnulTransformation } from "@/hooks/useInventory";
 import { inventoryService } from "@/services/inventory";
 import { toast } from "sonner";
-import { formatCurrency, formatDate } from "@/utils/formatters";
+import { formatCurrency, formatDate, formatQty2 } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
 import type { MaterialTransformationResponse } from "@/types/inventory";
 import type { MetricCard } from "@/types/reports";
@@ -168,8 +168,8 @@ export default function TransformationsPage() {
     { accessorKey: "transformation_number", header: "#", cell: ({ row }) => <span className="font-medium">#{row.original.transformation_number}</span> },
     { accessorKey: "date", header: "Fecha", enableSorting: true, cell: ({ row }) => formatDate(row.original.date) },
     { accessorKey: "source_material_name", header: "Material Origen", cell: ({ row }) => `${row.original.source_material_code ?? ""} - ${row.original.source_material_name ?? ""}` },
-    { accessorKey: "source_quantity", header: "Cantidad", enableSorting: true, cell: ({ row }) => <span className="tabular-nums">{row.original.source_quantity.toFixed(2)}</span> },
-    { accessorKey: "waste_quantity", header: "Merma", cell: ({ row }) => <span className="tabular-nums text-orange-600">{row.original.waste_quantity.toFixed(2)}</span> },
+    { accessorKey: "source_quantity", header: "Cantidad", enableSorting: true, cell: ({ row }) => <span className="tabular-nums">{formatQty2(row.original.source_quantity)}</span> },
+    { accessorKey: "waste_quantity", header: "Merma", cell: ({ row }) => <span className="tabular-nums text-orange-600">{formatQty2(row.original.waste_quantity)}</span> },
     { accessorKey: "waste_value", header: "Pérdida Merma", enableSorting: true, cell: ({ row }) => row.original.waste_value > 0 ? <span className="tabular-nums text-red-600">{formatCurrency(row.original.waste_value)}</span> : <span className="text-slate-300">-</span> },
     { accessorKey: "source_total_value", header: "Valor", enableSorting: true, cell: ({ row }) => formatCurrency(row.original.source_total_value) },
     { accessorKey: "value_difference", header: "Ganancia/Pérdida", enableSorting: true, cell: ({ row }) => {
@@ -228,7 +228,7 @@ export default function TransformationsPage() {
             metric={kpis.waste}
             icon={<Puzzle className="h-4 w-4" />}
             accentColor="amber"
-            formatValue={(n) => n.toFixed(2) + " kg"}
+            formatValue={(n) => formatQty2(n) + " kg"}
           />
           <KpiCard
             label="Perdida por Merma (Confirmadas)"
@@ -301,11 +301,11 @@ export default function TransformationsPage() {
               statusBadge={<StatusBadge status={t.status} />}
               cancelled={t.status === "annulled"}
               actions={<ActionsCell transformation={t} onAnnul={(tr) => { setAnnulTarget(tr); setAnnulReason(""); }} />}
-              description={`${t.source_quantity.toFixed(2)} → ${t.lines.length} destino(s)`}
+              description={`${formatQty2(t.source_quantity)} → ${t.lines.length} destino(s)`}
               extras={
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                   {t.waste_quantity > 0 && (
-                    <span><span className="text-slate-400">Merma:</span> <span className="tabular-nums text-orange-600">{t.waste_quantity.toFixed(2)}</span></span>
+                    <span><span className="text-slate-400">Merma:</span> <span className="tabular-nums text-orange-600">{formatQty2(t.waste_quantity)}</span></span>
                   )}
                   {t.waste_value > 0 && (
                     <span><span className="text-slate-400">Perdida:</span> <span className="tabular-nums text-red-600">{formatCurrency(t.waste_value)}</span></span>

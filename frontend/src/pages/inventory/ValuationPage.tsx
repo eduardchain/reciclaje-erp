@@ -9,7 +9,7 @@ import { DataTable } from "@/components/shared/DataTable";
 import { SearchInput } from "@/components/shared/SearchInput";
 import { KpiCard } from "@/components/shared/KpiCard";
 import { useValuation } from "@/hooks/useInventory";
-import { formatCurrency } from "@/utils/formatters";
+import { formatCurrency, formatQty2 } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
 import type { ValuationItem } from "@/types/inventory";
 import type { MetricCard } from "@/types/reports";
@@ -18,7 +18,7 @@ const columns: ColumnDef<ValuationItem, unknown>[] = [
   { accessorKey: "material_code", header: "Codigo", cell: ({ row }) => <span className="font-medium">{row.original.material_code}</span> },
   { accessorKey: "material_name", header: "Material" },
   { accessorKey: "default_unit", header: "Unidad" },
-  { accessorKey: "current_stock_liquidated", header: "Stock Liquidado", cell: ({ row }) => <span className="tabular-nums">{row.original.current_stock_liquidated.toFixed(2)}</span> },
+  { accessorKey: "current_stock_liquidated", header: "Stock Liquidado", cell: ({ row }) => <span className="tabular-nums">{formatQty2(row.original.current_stock_liquidated)}</span> },
   { accessorKey: "current_average_cost", header: "Costo Promedio", cell: ({ row }) => formatCurrency(row.original.current_average_cost) },
   { accessorKey: "total_value", header: "Valor Total", enableSorting: true, cell: ({ row }) => <span className="font-medium">{formatCurrency(row.original.total_value)}</span> },
 ];
@@ -83,7 +83,7 @@ export default function ValuationPage() {
               </div>
             </div>
             <div className="mt-2 flex items-center gap-3 text-xs">
-              <span><span className="text-slate-400">Stock:</span> <span className="tabular-nums">{item.current_stock_liquidated.toFixed(2)} {item.default_unit}</span></span>
+              <span><span className="text-slate-400">Stock:</span> <span className="tabular-nums">{formatQty2(item.current_stock_liquidated)} {item.default_unit}</span></span>
               <span><span className="text-slate-400">Costo:</span> <span className="tabular-nums">{formatCurrency(item.current_average_cost)}</span></span>
             </div>
           </div>
