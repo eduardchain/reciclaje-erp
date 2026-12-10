@@ -1,6 +1,6 @@
 # Plan — Módulo de remisiones de despacho (Reciclajes Nacionales, Costa)
 
-Autor: Eco Coder 2 · 10-dic · base `ecc4d82` · v1.3 · nivel lógica · v1.2 con GO de QA 2 y autorización de Daniel (relevada por el Coordinador, opciones O1–O3 recomendadas); **la adenda §9 espera a QA 2**
+Autor: Eco Coder 2 · 10-dic · base `ecc4d82` · v1.4 · nivel lógica · v1.2 con GO de QA 2 y autorización de Daniel (relevada por el Coordinador, opciones O1–O3 recomendadas); adenda §9 con GO de QA 2 salvo 9.4, que se cambió por su opción A (v1.4, pendiente de su lectura)
 
 Fuente del alcance: `~/sac-evidencia/2026-12-10/remisiones-costa/borrador-requerimiento.md`, sección «Requerimiento para el plan», con las respuestas de Gustavo del 10-dic. Además se leyeron la transcripción del 7-dic y el Excel (con `openpyxl`, sin ejecutar la macro; no se commitea).
 
@@ -136,7 +136,7 @@ En cada fase, `test_sac_recolector_alcance.py` entra en las dirigidas (las rutas
 1. Flete muerto en un pasa mano: ¿a quién se lo cobra, al proveedor de ese viaje? (dijo *«le cobro el valor del flete muerto a mi cliente»*). No frena las fases 1 a 3.
 2. En una compartida, ¿el peso recibido llega separado o es uno solo del camión? Si es uno solo, ¿la diferencia se le carga al proveedor? (en la remisión 6744 parece que sí). No frena la fase 1.
 
-## 9. Adenda v1.3 — Peso recibido y pesaje en las compartidas
+## 9. Adenda (v1.4) — Peso recibido y pesaje en las compartidas
 
 Gustavo, 10-dic (vía Daniel y el Coordinador; texto tal cual):
 1. Flete muerto en un pasa mano, ¿al proveedor del viaje? → *«Si»*. La fase 4 queda igual.
@@ -152,25 +152,26 @@ Lectura nuestra: llega un solo peso recibido por camión; lo de bodega se da por
 
 **9.1 Sin cambio de modelo.** La verdad sigue siendo `received_kg` por renglón. El peso del camión no se guarda: es la suma. Así no hay dos cifras que se contradigan.
 
-**9.2 «Peso recibido del camión» + «Repartir»** (formulario; función pura en `utils/`, precarga editable):
-- compartida con un renglón de proveedor: cada renglón de bodega recibe su despachado; el proveedor recibe `total − Σ bodega` (si llegó más, la sobra también es suya);
+**9.2 «Peso recibido del camión» + «Repartir»** (formulario; función pura en `utils/`, precarga editable).
+
+El **despachado de un renglón** se define una sola vez (`net_kg`): lleno − vacío si están los dos; si no, el campo despachado. Los tres a la vez dan **422** (esquema) y la base lo impide (CHECK). «Repartir», los totales y la diferencia leen ese mismo número. Al crear desde «ventas sin remisión», los renglones de bodega se precargan con los materiales y kilos de la venta.
+
+- compartida con un renglón de proveedor: cada renglón de bodega recibe su despachado; el proveedor recibe `total − Σ bodega`. Si llegó más, la sobra también es suya y su renglón queda con **recibido mayor que despachado** (diferencia positiva; 25 de 62 en el Excel);
 - `total ≤ Σ bodega`, o un renglón de bodega sin despachado: **no llena nada** y dice por qué; se escribe a mano. No bloquea el guardado;
 - compartida con dos o más renglones de proveedor: llena bodega, deja los del proveedor vacíos y muestra «quedan Z kg por repartir». No se inventa un prorrateo;
 - un solo renglón: recibe el total. Varios renglones de un solo origen: no reparte.
 
 **9.3 Totales del documento.** `net_kg` y `received_kg` salen solo si **todos** los renglones tienen el dato; si no, van vacíos. Una suma parcial se leería como el peso del camión.
 
-**9.4 Pesaje de salida de una compartida** (salió al medir; no se había planteado). El camión se pesa una vez (vacío y lleno, 52 de 161) y con renglones separados por origen ese par no tiene dónde ir.
-- «Vacío y lleno del camión» + «Repartir» encadena dos renglones, como las remisiones de varios materiales: bodega `vacío = V`, `lleno = V + kilos de bodega`; proveedor `vacío = ese`, `lleno = L`.
-- Necesita los kilos de bodega y exactamente un renglón de proveedor; si no, o si `L − V ≤ bodega`, no reparte y lo dice.
-- Al crear desde «ventas sin remisión», los renglones de bodega se precargan con los materiales y kilos de la venta.
-- Impreso: el renglón agrupado por descripción muestra vacío y lleno solo si sus renglones forman una cadena continua (o es uno solo); si no, van en blanco. El neto siempre es la suma.
+**9.4 Vacío y lleno: solo lo que se pesó** (v1.4, opción A de QA 2; la v1.3 proponía repartir un pesaje intermedio que nadie hizo). «Repartir» toca **solo el recibido**. El vacío y el lleno se escriben a mano en el renglón donde se pesaron; en una compartida pesada una sola vez, el vacío va en el primer renglón y el lleno en el último, cada uno con su despachado.
+- Impreso, renglón agrupado por descripción: muestra el vacío del primer renglón del grupo y el lleno del último **solo si están los dos y `lleno − vacío = Σ despachado` del grupo**; si no, van en blanco. El neto es la suma, y sale solo si todos los renglones del grupo lo tienen.
+- Guardar el vacío y el lleno del camión en el encabezado (opción B de QA 2) cambia modelo e impreso: queda para Daniel si en la demo lo piden.
 
 **9.5 Cruces con fases siguientes.**
 - Fase 2, venta: la cantidad recibida (#18) de cada material es la Σ recibido de sus renglones de bodega; si a alguno le falta, ese material no se precarga. Con el reparto por defecto es igual a lo despachado.
 - Fase 2, pasa mano: la cantidad se precarga con el recibido del renglón de proveedor; si falta, con el despachado y lo dice.
 - Fase 4: el flete muerto usa el recibido total y **se calcula solo cuando todos los renglones tienen recibido**; con una suma parcial se inventaría un flete.
 
-**9.6 Tests.** Arnés de las dos funciones puras con los números de la 6744 (V 18.310, L 49.600, bodega 7.170 → proveedor 24.120; recibido 30.550 → 23.380), cada rama de «no reparte», y su plantado. Backend: totales vacíos si falta un renglón.
+**9.6 Tests.** Arnés de las funciones puras (reparto del recibido y fila del impreso) con los números de la 6744 (bodega 7.170, recibido 30.550 → proveedor 23.380; V 18.310, L 49.600, neto 31.290), cada rama de «no reparte», el caso en que llega más de lo despachado, el grupo cuyos pesos no cuadran, y su plantado. Backend: totales vacíos si falta un renglón; 422 con los tres pesos; diferencia positiva.
 
 No queda pregunta para Gustavo: no hay compartidas con dos proveedores.
