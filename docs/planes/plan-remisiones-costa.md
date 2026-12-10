@@ -1,6 +1,6 @@
 # Plan — Módulo de remisiones de despacho (Reciclajes Nacionales, Costa)
 
-Autor: Eco Coder 2 · 10-dic · base `ecc4d82` · v1.2 (v1.0 con C1–C5 y O1–O6 de QA 2, más su C6) · nivel lógica · **con GO de QA 2; pendiente de la autorización de Daniel**
+Autor: Eco Coder 2 · 10-dic · base `ecc4d82` · v1.3 · nivel lógica · v1.2 con GO de QA 2 y autorización de Daniel (relevada por el Coordinador, opciones O1–O3 recomendadas); **la adenda §9 espera a QA 2**
 
 Fuente del alcance: `~/sac-evidencia/2026-12-10/remisiones-costa/borrador-requerimiento.md`, sección «Requerimiento para el plan», con las respuestas de Gustavo del 10-dic. Además se leyeron la transcripción del 7-dic y el Excel (con `openpyxl`, sin ejecutar la macro; no se commitea).
 
@@ -131,7 +131,46 @@ En cada fase, `test_sac_recolector_alcance.py` entra en las dirigidas (las rutas
 - **O2. Sin precio de pasa mano:** mostrar kilos y «sin precio» (recomendado) — o usar el último precio de doble partida de ese proveedor y material.
 - **O3. Orden:** fases 1 y 2 juntas en el primer despliegue (recomendado: sola, la fase 1 le pide a logística llenar algo que todavía no ahorra trabajo al liquidar) — o la fase 1 sola.
 
-## 8. Preguntas para Gustavo (solo lo ambiguo)
+## 8. Preguntas para Gustavo (solo lo ambiguo) — respondidas el 10-dic, ver §9
 
 1. Flete muerto en un pasa mano: ¿a quién se lo cobra, al proveedor de ese viaje? (dijo *«le cobro el valor del flete muerto a mi cliente»*). No frena las fases 1 a 3.
 2. En una compartida, ¿el peso recibido llega separado o es uno solo del camión? Si es uno solo, ¿la diferencia se le carga al proveedor? (en la remisión 6744 parece que sí). No frena la fase 1.
+
+## 9. Adenda v1.3 — Peso recibido y pesaje en las compartidas
+
+Gustavo, 10-dic (vía Daniel y el Coordinador; texto tal cual):
+1. Flete muerto en un pasa mano, ¿al proveedor del viaje? → *«Si»*. La fase 4 queda igual.
+2. *«lo normal es, que el peso de nuestro inventario (completo) se le reste al peso del proveedor, ya que nuestro material es prensado y deberia generar rechazos ni mermas, en cambio, el proveedor casi todas las veces carga el material suelto y es mas propenso a recibir descuentos»*
+
+Lectura nuestra: llega un solo peso recibido por camión; lo de bodega se da por recibido completo («deberia generar» se lee «no debería generar»); el descuento cae en el proveedor; «lo normal» es el valor por defecto, que se puede corregir.
+
+**Medido en el Excel** (`remisiones-costa/compartidas.log` y `pesos.log`):
+- 161 compartidas sin anuladas: **0 con dos proveedores**, 7 con dos materiales, 8 con dos o más renglones.
+- De las 62 de un renglón con neto y recibido: llegó menos en 37 (mediana 270 kg, máximo 1.500) y **más en 25**.
+- Remisión 6744, con el cruce de prod: neto 31.290, recibido 30.550, bodega 7.170 (venta 1767), pasa mano 23.380 = 30.550 − 7.170. Es la regla de Gustavo.
+- Varios materiales en un viaje: 71 de 94 remisiones pesan **encadenado** (el lleno de un renglón es el vacío del siguiente).
+
+**9.1 Sin cambio de modelo.** La verdad sigue siendo `received_kg` por renglón. El peso del camión no se guarda: es la suma. Así no hay dos cifras que se contradigan.
+
+**9.2 «Peso recibido del camión» + «Repartir»** (formulario; función pura en `utils/`, precarga editable):
+- compartida con un renglón de proveedor: cada renglón de bodega recibe su despachado; el proveedor recibe `total − Σ bodega` (si llegó más, la sobra también es suya);
+- `total ≤ Σ bodega`, o un renglón de bodega sin despachado: **no llena nada** y dice por qué; se escribe a mano. No bloquea el guardado;
+- compartida con dos o más renglones de proveedor: llena bodega, deja los del proveedor vacíos y muestra «quedan Z kg por repartir». No se inventa un prorrateo;
+- un solo renglón: recibe el total. Varios renglones de un solo origen: no reparte.
+
+**9.3 Totales del documento.** `net_kg` y `received_kg` salen solo si **todos** los renglones tienen el dato; si no, van vacíos. Una suma parcial se leería como el peso del camión.
+
+**9.4 Pesaje de salida de una compartida** (salió al medir; no se había planteado). El camión se pesa una vez (vacío y lleno, 52 de 161) y con renglones separados por origen ese par no tiene dónde ir.
+- «Vacío y lleno del camión» + «Repartir» encadena dos renglones, como las remisiones de varios materiales: bodega `vacío = V`, `lleno = V + kilos de bodega`; proveedor `vacío = ese`, `lleno = L`.
+- Necesita los kilos de bodega y exactamente un renglón de proveedor; si no, o si `L − V ≤ bodega`, no reparte y lo dice.
+- Al crear desde «ventas sin remisión», los renglones de bodega se precargan con los materiales y kilos de la venta.
+- Impreso: el renglón agrupado por descripción muestra vacío y lleno solo si sus renglones forman una cadena continua (o es uno solo); si no, van en blanco. El neto siempre es la suma.
+
+**9.5 Cruces con fases siguientes.**
+- Fase 2, venta: la cantidad recibida (#18) de cada material es la Σ recibido de sus renglones de bodega; si a alguno le falta, ese material no se precarga. Con el reparto por defecto es igual a lo despachado.
+- Fase 2, pasa mano: la cantidad se precarga con el recibido del renglón de proveedor; si falta, con el despachado y lo dice.
+- Fase 4: el flete muerto usa el recibido total y **se calcula solo cuando todos los renglones tienen recibido**; con una suma parcial se inventaría un flete.
+
+**9.6 Tests.** Arnés de las dos funciones puras con los números de la 6744 (V 18.310, L 49.600, bodega 7.170 → proveedor 24.120; recibido 30.550 → 23.380), cada rama de «no reparte», y su plantado. Backend: totales vacíos si falta un renglón.
+
+No queda pregunta para Gustavo: no hay compartidas con dos proveedores.
