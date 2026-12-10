@@ -95,3 +95,10 @@ Filas nuevas:
 | S34 | el `PUT` pide `view` | = {permisos_y_alcance} |
 | S35 | el `DELETE` pide `view` | = {permisos_y_alcance} |
 | S36 | la lista de candidatas trae precios | = {ni_la_lista_ni_el_detalle_llevan_precios} |
+
+Pedidas por QA 2 en la pasada 1 (antes de plantar). S2, S3 y S5 no existen: se descartaron antes del commit porque eran P8b, P10b y P7b.
+
+| S | Defecto | Debe caer |
+|---|---|---|
+| S28b (QA) | el aviso ignora los materiales que solo están en la remisión | = {compara_la_union_de_materiales_y_solo_kilos} |
+| S37 (QA) | «Quitar» cancela la doble partida además de borrar el vínculo (§10.3) | = {quitar_deja_la_doble_partida_viva_y_disponible, cliente_distinto_al_que_se_carga_avisa, permisos_y_alcance} |
