@@ -30,6 +30,29 @@ export interface StockRowView {
 
 const qty4 = (n: number): number => normZero(Number(n.toFixed(4)));
 
+/**
+ * Cantidad con separador de miles y dos decimales («691.400,80»), decision #156.
+ * Se redondea y se normaliza el cero ANTES de formatear: `Intl` deja «-0,00» para
+ * -0,004 y para -0, y un -0 nunca se pinta con signo.
+ */
+const qtyFormatter = new Intl.NumberFormat("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const formatQty2 = (n: number): string => qtyFormatter.format(normZero(Number(n.toFixed(2))));
+
+/**
+ * Parametros de `GET /inventory/stock` normalizados para la clave de cache y la
+ * peticion: ids de bodega ordenados y sin repetir; sin ids no se manda el
+ * parametro (= toda la organizacion).
+ */
+export function normalizeStockParams(
+  p?: { active_only?: boolean; warehouse_id?: string[] },
+): { active_only?: boolean; warehouse_id?: string[] } | undefined {
+  if (!p) return undefined;
+  const { warehouse_id, ...rest } = p;
+  const ids = [...new Set(warehouse_id ?? [])].sort();
+  const out = ids.length ? { ...rest, warehouse_id: ids } : rest;
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function deriveStockRow(item: StockItem, kgLead?: number | null): StockRowView {
   const sales = item.stock_sales_in_transit ?? 0;
   const purchases = item.stock_purchases_in_transit ?? 0;

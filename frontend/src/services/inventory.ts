@@ -66,7 +66,8 @@ async function post<T>(url: string, data?: unknown): Promise<T> {
 
 export const inventoryService = {
   // --- Views ---
-  getStock: (params?: { active_only?: boolean }) =>
+  // `warehouse_id` (lista): cantidades y valores de esas bodegas, sumadas (decision #156).
+  getStock: (params?: { active_only?: boolean; warehouse_id?: string[] }) =>
     get<StockConsolidatedResponse>("/api/v1/inventory/stock", params),
 
   getStockDetail: (materialId: string) =>
