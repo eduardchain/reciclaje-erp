@@ -34,6 +34,7 @@ const typeLabels: Record<string, string> = {
   warehouse_transfer: "Traslado Bodega",
   purchase_reversal: "Rev. Compra",
   sale_reversal: "Rev. Venta",
+  adjustment_reversal: "Rev. Ajuste",
   transformation: "Transformacion",
   // SAC E2: entradas por orden de Recepcion (tipos Willard)
   inbound_receipt: "Recepción Willard",
@@ -48,6 +49,7 @@ const typeColors: Record<string, string> = {
   warehouse_transfer: "bg-purple-100 text-purple-800",
   purchase_reversal: "bg-red-100 text-red-800",
   sale_reversal: "bg-red-100 text-red-800",
+  adjustment_reversal: "bg-red-100 text-red-800",
   transformation: "bg-orange-100 text-orange-800",
   inbound_receipt: "bg-teal-100 text-teal-800",
   inbound_reversal: "bg-red-100 text-red-800",
@@ -159,7 +161,7 @@ export default function MovementHistoryPage() {
           if (movement_type === "transformation") {
             return <TransformationLink id={reference_id}>Ver transformación</TransformationLink>;
           }
-          if (movement_type === "adjustment") {
+          if (movement_type === "adjustment" || movement_type === "adjustment_reversal") {
             return <AdjustmentLink id={reference_id}>Ver ajuste</AdjustmentLink>;
           }
           if (movement_type === "inbound_receipt" || movement_type === "inbound_reversal") {
@@ -248,7 +250,7 @@ export default function MovementHistoryPage() {
             if (m.movement_type === "purchase" || m.movement_type === "purchase_reversal") navigate(`/purchases/${m.reference_id}`);
             else if (m.movement_type === "sale" || m.movement_type === "sale_reversal") navigate(`/sales/${m.reference_id}`);
             else if (m.movement_type === "transformation") navigate(`/inventory/transformations/${m.reference_id}`);
-            else if (m.movement_type === "adjustment") navigate(`/inventory/adjustments/${m.reference_id}`);
+            else if (m.movement_type === "adjustment" || m.movement_type === "adjustment_reversal") navigate(`/inventory/adjustments/${m.reference_id}`);
             else if (m.movement_type === "inbound_receipt" || m.movement_type === "inbound_reversal") navigate(`/inbound/${m.reference_id}`);
           };
           const extras = (
