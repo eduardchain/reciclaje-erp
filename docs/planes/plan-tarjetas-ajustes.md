@@ -46,6 +46,8 @@ Los 4.314.887.949 de la tabla de arriba NO son lo que se ve hoy: son el neto **s
 
 La primera lleva la nota «confirmados del período, sin carga inicial». Verde si el neto es ≥ 0 (el cero incluido, como en Transformaciones), rojo si es negativo.
 
+**Grilla (enmienda, pedido del Coordinador del 10-dic):** `grid-cols-1 sm:grid-cols-2 md:grid-cols-3` en las tarjetas y el esqueleto, para que «Valor Neto Ajustes» se lea entero a 390 (regla de CLAUDE.md para grillas de KPI). Transformaciones no se toca.
+
 **Filtros de la lista:** solo tiene el tab, las fechas y la exclusión de carga inicial por URL (`exclude_migration=true`, el drill-down del P&L); no hay filtro de bodega ni de tipo. «Ajustes» y «Confirmados» siguen esos tres; el valor sigue solo las fechas.
 
 **Qué cambia de significado (para el Coordinador y para avisar a los clientes):** la tarjeta pasa de sumar magnitudes a dar el neto, así que un período con alzas y bajas grandes puede mostrar poco. No incluye el `cost_adjustment` de los ajustes, que el P&L pone en otra línea («Ajuste Costo por Sobreventa y Reversiones»).
@@ -61,7 +63,7 @@ La primera lleva la nota «confirmados del período, sin carga inicial». Verde 
 ## 5. Casos
 
 - Puros: vacío, alzas y bajas (neto), todo negativo, neto cero sin «-0», un recuento con `quantity < 0` (resta) y uno con `quantity == 0` (cae en la rama de restar, como en el P&L).
-- e2e 1440/390 (SAC y Costa, solo lectura): E1 la tarjeta = neto calculado aparte contra el API; E2 = `adjustment_net` del P&L del mismo rango (en SAC prueba que la carga inicial queda fuera); E3 tab, página y orden no mueven el valor y «Ajustes»/«Confirmados» siguen al tab; E4 cambiar el rango; E5 resumen en dos páginas; E6 error → «—»; E6b `total` mayor que lo entregado → «—»; E7 la nota entera a los dos anchos; E8 el e2e **completo** de Transformaciones (sus 27) sobre el árbol nuevo, con los mismos resultados que en `ff17326` (C2 de QA 1: el helper compartido toca código recién integrado). Activos Fijos conserva su copia.
+- e2e 1440/390 (SAC y Costa, solo lectura): E1 la tarjeta = neto calculado aparte contra el API; E2 = `adjustment_net` del P&L del mismo rango (en SAC prueba que la carga inicial queda fuera); E3 tab, página y orden no mueven el valor y «Ajustes»/«Confirmados» siguen al tab; E4 cambiar el rango; E5 resumen en dos páginas; E6 error → «—»; E6b `total` mayor que lo entregado → «—»; E7 la nota entera a los dos anchos; E8 el e2e **completo** de Transformaciones (sus 27) sobre el árbol nuevo, con los mismos resultados que en `ff17326` (C2 de QA 1: el helper compartido toca código recién integrado). Activos Fijos conserva su copia. E9 (enmienda) los 3 rótulos enteros, sin recorte, a 1440 y 390.
 
 ## 6. Plantado (matriz, antes de plantar)
 
@@ -76,6 +78,7 @@ La primera lleva la nota «confirmados del período, sin carga inicial». Verde 
 | P7 | «Confirmados» cuenta la página | E3 |
 | P8 | quitar la nota | E7 |
 | P9 | tomar el signo de `total_value` en vez de `quantity` | casos puros |
+| P10 | volver a `grid-cols-2` en las tarjetas (enmienda) | E9 a 390, y nada a 1440 (a 1440 manda `md:grid-cols-3`) |
 
 ## 7. Gates
 
