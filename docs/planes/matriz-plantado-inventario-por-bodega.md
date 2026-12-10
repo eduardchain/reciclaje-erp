@@ -83,3 +83,13 @@ Al preparar el script de plantado se vio que **F14 no se puede plantar tal como 
 | F13′ | `deriveStockRow`: `inWarehouseQty = item.current_stock_liquidated` (se olvida restar las ventas en tránsito) | ≥ e2e (celda «En bodega» de X en P: 100,00 en vez de 85,00; tarjeta En bodega == Σ(liquidado − ventas)); el node no lo ve |
 
 Nota de lectura para el cierre: **F1 y F12 caen por el mismo conjunto del e2e** (en F1 el cliente sigue filtrando las filas pero con cantidades globales; en F12 no se filtra nada); no se cuentan como cobertura independiente.
+
+## Adenda 2 (tras plantar F1–F13; se commitea ANTES de re-plantar F2 y F14′)
+
+Resultado del plantado frontend y dos predicciones mías que estaban mal; ninguna cayó en la dirección peligrosa del lado del código, pero una era un hueco real del e2e:
+
+- **F2 (sin separador de miles): el e2e NO cae** (37/37) aunque yo había escrito «y las celdas del e2e». Los datos sembrados (E2E-BOD, valores < 1.000) y las celdas de Costa que se comparan no tienen miles, y la tarjeta de SAC se parsea quitando los puntos. Cae solo la capa node (Q1, Q2, Q9, Q10, Q11, Q14). Es el hueco que más importa de O1 («kg con miles» es el pedido de Daniel) y se mide por efecto: el e2e gana dos chequeos nuevos, **«1440 sin filtro: la tarjeta En bodega de Costa lleva separador de miles»** (`/\d{1,3}(\.\d{3})+,\d{2}/` sobre el texto de la tarjeta) y **«SAC: KPI Plomo en Stock con miles»** (`/\d{1,3}(\.\d{3})+,\d{2} kg/`). Predicción de F2 corregida: **= Q1, Q2, Q9, Q10, Q11, Q14 y esos dos chequeos del e2e**. F3 (0 decimales) ya cae en e2e porque las celdas son «85,00».
+- **F4 (sin `normZero`): la predicción «≥ Q4» era falsa.** `(-0).toFixed(2)` da «0.00» (la especificación solo antepone el signo si x < 0) y `Number("0.00")` es +0, de modo que `toFixed` ya normaliza el −0 y Q4 no puede caer; el defecto lo detecta Q5 (−0,004 → «-0,00»), que es lo que cayó. Predicción corregida: **F4 = Q5** (idéntica a F5); no se cuentan como cobertura independiente.
+- **F14′ no se pudo aplicar la primera vez** por un ancla equivocada del script (la línea de dependencias es `}, [showKgLead, formulas, filteredItems]);`), no por el código; el worktree de plantado quedó intacto (6 sha256 verificados). Se re-planta con el ancla correcta.
+
+Resultados F1–F13 (sin F2 y F14′), todos «=» o «≥» como se predijo: F1 y F12 caen por el mismo conjunto de e2e (se declaró); F3 cae en node y e2e; F5 = Q5; F6 = K3; F7 = K4; F8 = «sin filtro: no hay nota» y «limpiar filtros»; F9 = los dos chequeos del texto de la nota (1440 y 390); F10 (clave sin filtro) cae en 12; F11 = solo «ajuste +5 … número NUEVO»; F13 cae en 7.
