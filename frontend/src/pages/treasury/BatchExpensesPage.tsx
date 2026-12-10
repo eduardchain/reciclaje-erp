@@ -30,6 +30,14 @@ interface ExpenseRow {
 
 const MAX_ROWS = 50;
 
+// Dentro de la tabla el nombre elegido se parte en renglones en vez de recortarse: las
+// subcategorias («Vehiculos > CIJ-124») y varias cuentas solo se distinguen al final.
+const SELECTORES_EN_TABLA = [
+  "[&_[role=combobox]]:h-auto [&_[role=combobox]]:min-h-10 [&_[role=combobox]]:gap-0 [&_[role=combobox]]:px-1.5 [&_[role=combobox]]:py-1",
+  "[&_[role=combobox]]:text-left [&_[role=combobox]]:leading-tight",
+  "[&_[role=combobox]>span]:whitespace-normal [&_[role=combobox]>span]:break-words [&_[role=combobox]>svg]:ml-1",
+].join(" ");
+
 let keyCounter = 0;
 function nextKey() {
   return ++keyCounter;
@@ -459,17 +467,17 @@ export default function BatchExpensesPage() {
       {/* Table */}
       <div className="bg-white border rounded-lg overflow-x-auto">
         {/* Anchos fijos para que la tabla quepa en escritorio y Monto no quede tras el borde:
-            los selectores se recortan y la descripcion va en un segundo renglon. */}
-        <table className="w-full min-w-[960px] table-fixed text-sm">
+            Categoria y Cuenta se reparten el resto y la descripcion va en un segundo renglon. */}
+        <table className={`w-full min-w-[1000px] md:min-w-[960px] table-fixed text-sm ${SELECTORES_EN_TABLA}`}>
           <thead>
             <tr className="border-b bg-slate-50 text-slate-600">
               <th className="px-2 py-2 text-center w-8">#</th>
-              <th className="px-2 py-2 text-left w-[184px] md:w-[168px]">Fecha</th>
+              <th className="px-2 py-2 text-left w-[176px] md:w-[156px]">Fecha</th>
               <th className="px-2 py-2 text-left">Categoria</th>
-              <th className="px-2 py-2 text-left">UN</th>
-              {canWarehouses && <th className="px-2 py-2 text-left">Bodega</th>}
+              <th className="px-2 py-2 text-left w-[124px]">UN</th>
+              {canWarehouses && <th className="px-2 py-2 text-left w-[148px]">Bodega</th>}
               <th className="px-2 py-2 text-left">Cuenta</th>
-              <th className="px-2 py-2 text-left w-48">Monto</th>
+              <th className="px-2 py-2 text-left w-[172px] md:w-40">Monto</th>
             </tr>
           </thead>
           {rows.map((row, idx) => (
@@ -485,7 +493,7 @@ export default function BatchExpensesPage() {
                     type="date"
                     value={row.date}
                     onChange={(e) => updateRow(row._key, "date", e.target.value)}
-                    className={`h-8 ${inputCls(row, "date")}`}
+                    className={`h-8 px-2 ${inputCls(row, "date")}`}
                   />
                   {errorMsg(row, "date")}
                 </td>
@@ -542,7 +550,7 @@ export default function BatchExpensesPage() {
                     value={row.amount}
                     onChange={(v) => updateRow(row._key, "amount", v)}
                     placeholder="0"
-                    className={`h-8 ${inputCls(row, "amount")}`}
+                    className={`h-8 px-2 ${inputCls(row, "amount")}`}
                   />
                   {errorMsg(row, "amount")}
                 </td>
