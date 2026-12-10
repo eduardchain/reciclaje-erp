@@ -18,14 +18,16 @@ Medido en mi copia de dev (réplica de prod con datos de prueba encima), todo el
 
 **Backend** (`inventory_views.list_movements`): el conteo actual pasa a traer tres números de la **misma** subconsulta filtrada, antes de paginar y en un solo viaje: `count(*)`, `count(*) FILTER (WHERE quantity > 0)` y `count(*) FILTER (WHERE quantity < 0)`. `PaginatedMovementResponse` suma `entries_count` y `exits_count` (aditivos). Filtros, permisos, orden, filas, balance y costo no cambian.
 
-**Pantalla:** las dos tarjetas leen esos campos. Si no hay respuesta (error), las tres tarjetas muestran «—» en vez de 0, como en Ajustes y Transformaciones.
+**Pantalla:** las dos tarjetas leen esos campos. Las tres pintan el conteo con separador de miles («6.117»), como las cantidades de Inventario desde #158: con el arreglo pasan de tener como máximo 20 a miles (O1 de QA 1).
+
+**Cuándo sale «—» (O2 de QA 1):** mientras carga se ven los esqueletos de hoy (las tarjetas no se pintan). Con la carga terminada y **sin respuesta** (`!isLoading && !data`: la petición falló, o quedó en pausa sin red) las tres muestran «—» en vez de 0, como en Ajustes y Transformaciones.
 
 ## 3. Lo que NO cambia (declarado)
 
 - El significado: son **conteos** de las filas que lista la pantalla, con sus mismos filtros (tipo, material, bodega, fechas).
 - Las reversas cuentan por su signo. Un traslado entre bodegas cuenta una entrada y una salida; con material y sin bodega, los traslados salen de la lista y de los conteos, como hoy.
 - Un movimiento en 0 cuenta en «Movimientos» y en ninguna de las otras dos (hoy en mi copia hay 0 así).
-- El formato de los números, el Excel, las columnas y las pestañas.
+- El Excel, las columnas y las pestañas.
 
 ## 4. Tests (`tests/test_movement_counts.py`, filas por ORM)
 
@@ -38,11 +40,11 @@ Medido en mi copia de dev (réplica de prod con datos de prueba encima), todo el
 
 ## 5. e2e (1440 y 390, solo lectura)
 
-- E1: Costa y SAC, rango con más de 20 filas: las tarjetas coinciden con un conteo propio sobre **todas** las páginas del API, y ese número es distinto del de la página.
+- E1: Costa y SAC, rango con más de 20 filas: las tarjetas coinciden con un conteo propio sobre **todas** las páginas del API, escrito con separador de miles cuando pasa de 999, y ese número es distinto del de la página.
 - E2: pasar de página no cambia las tarjetas.
 - E3: pestaña Ventas → «Entradas» 0 y «Salidas» = «Movimientos»; pestaña Compras → «Salidas» 0.
 - E4: filtro de material y de bodega: las tarjetas los siguen.
-- E5: con el listado fallando (petición abortada) las tres muestran «—».
+- E5: con la respuesta demorada se ven los esqueletos y ningún número; con la petición fallida las tres muestran «—».
 
 ## 6. Plantado
 
@@ -55,6 +57,7 @@ Medido en mi copia de dev (réplica de prod con datos de prueba encima), todo el
 | P5 | la pantalla sigue contando la página | E1, E2 |
 | P6 | la pantalla cruza entradas y salidas | E1, E3 |
 | P7 | con error se muestra 0 | E5 |
+| P8 | el conteo sin separador de miles | E1 |
 
 ## 7. Gates
 
