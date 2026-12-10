@@ -458,28 +458,28 @@ export default function BatchExpensesPage() {
 
       {/* Table */}
       <div className="bg-white border rounded-lg overflow-x-auto">
-        <table className="w-full text-sm">
+        {/* Anchos fijos para que la tabla quepa en escritorio y Monto no quede tras el borde:
+            los selectores se recortan y la descripcion va en un segundo renglon. */}
+        <table className="w-full min-w-[960px] table-fixed text-sm">
           <thead>
             <tr className="border-b bg-slate-50 text-slate-600">
               <th className="px-2 py-2 text-center w-8">#</th>
-              <th className="px-2 py-2 text-left w-32">Fecha</th>
-              <th className="px-2 py-2 text-left min-w-[180px]">Categoria</th>
-              <th className="px-2 py-2 text-left min-w-[120px]">UN</th>
-              {canWarehouses && <th className="px-2 py-2 text-left min-w-[140px]">Bodega</th>}
-              <th className="px-2 py-2 text-left min-w-[140px]">Cuenta</th>
-              <th className="px-2 py-2 text-left" style={{ minWidth: 280 }}>Descripcion</th>
-              <th className="px-2 py-2 text-left w-32">Monto</th>
-              <th className="px-2 py-2 text-center w-10"></th>
+              <th className="px-2 py-2 text-left w-[184px] md:w-[168px]">Fecha</th>
+              <th className="px-2 py-2 text-left">Categoria</th>
+              <th className="px-2 py-2 text-left">UN</th>
+              {canWarehouses && <th className="px-2 py-2 text-left">Bodega</th>}
+              <th className="px-2 py-2 text-left">Cuenta</th>
+              <th className="px-2 py-2 text-left w-48">Monto</th>
             </tr>
           </thead>
-          <tbody>
-            {rows.map((row, idx) => (
-              <tr
-                key={row._key}
-                className="border-b last:border-b-0 hover:bg-slate-50/50"
-                onKeyDown={(e) => handleKeyDown(e, row._key)}
-              >
-                <td className="px-2 py-1.5 text-center text-slate-400 text-xs">{idx + 1}</td>
+          {rows.map((row, idx) => (
+            <tbody
+              key={row._key}
+              className="border-b last:border-b-0 hover:bg-slate-50/50"
+              onKeyDown={(e) => handleKeyDown(e, row._key)}
+            >
+              <tr>
+                <td rowSpan={2} className="px-2 py-1.5 text-center text-slate-400 text-xs">{idx + 1}</td>
                 <td className="px-2 py-1.5">
                   <Input
                     type="date"
@@ -517,7 +517,8 @@ export default function BatchExpensesPage() {
                         value={row.warehouse_id}
                         onChange={(v) => updateRow(row._key, "warehouse_id", v)}
                         options={whOptions}
-                        placeholder={GENERAL_WAREHOUSE_LABEL}
+                        // «General (sin bodega)» no cabe en la columna
+                        placeholder="General"
                         loading={whLoading}
                       />
                     </div>
@@ -537,15 +538,6 @@ export default function BatchExpensesPage() {
                   {errorMsg(row, "account_id")}
                 </td>
                 <td className="px-2 py-1.5">
-                  <Input
-                    value={row.description}
-                    onChange={(e) => updateRow(row._key, "description", e.target.value)}
-                    placeholder="Descripcion del gasto"
-                    className={`h-8 ${inputCls(row, "description")}`}
-                  />
-                  {errorMsg(row, "description")}
-                </td>
-                <td className="px-2 py-1.5">
                   <MoneyInput
                     value={row.amount}
                     onChange={(v) => updateRow(row._key, "amount", v)}
@@ -554,7 +546,19 @@ export default function BatchExpensesPage() {
                   />
                   {errorMsg(row, "amount")}
                 </td>
-                <td className="px-2 py-1.5 text-center">
+              </tr>
+              <tr>
+                <td colSpan={canWarehouses ? 5 : 4} className="px-2 pb-2">
+                  <Input
+                    value={row.description}
+                    onChange={(e) => updateRow(row._key, "description", e.target.value)}
+                    placeholder="Descripcion del gasto"
+                    title={row.description || undefined}
+                    className={`h-8 max-w-[calc(100vw-5rem)] md:max-w-none ${inputCls(row, "description")}`}
+                  />
+                  {errorMsg(row, "description")}
+                </td>
+                <td className="px-2 pb-2 text-right align-top">
                   <Button
                     variant="ghost"
                     size="icon"
@@ -566,17 +570,16 @@ export default function BatchExpensesPage() {
                   </Button>
                 </td>
               </tr>
-            ))}
-          </tbody>
+            </tbody>
+          ))}
           <tfoot>
             <tr className="border-t bg-slate-50">
-              <td colSpan={canWarehouses ? 7 : 6} className="px-2 py-2 text-right font-semibold text-slate-700">
+              <td colSpan={canWarehouses ? 6 : 5} className="px-2 py-2 text-right font-semibold text-slate-700">
                 Total:
               </td>
-              <td className="px-2 py-2 font-semibold text-slate-700">
+              <td className="px-2 py-2 font-semibold text-slate-700 whitespace-nowrap">
                 {formatCurrency(total)}
               </td>
-              <td></td>
             </tr>
           </tfoot>
         </table>
