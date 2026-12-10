@@ -37,3 +37,28 @@ export async function fetchAllPages<T>(
   }
   return all;
 }
+
+/**
+ * Como `fetchAllPages`, pero para TOTALIZAR en pantalla: deduplica por id y exige que lo
+ * juntado sea exactamente `total`. Si no, es un error y no una suma a medias.
+ */
+export async function fetchAllExact<T extends { id: string }>(
+  fetchPage: (skip: number, limit: number) => Promise<{ items: T[]; total: number }>,
+  messages: { cap: (total: number) => string; incomplete: (got: number, total: number) => string },
+): Promise<T[]> {
+  let total = 0;
+  const all = await fetchAllPages(
+    async (skip, limit) => {
+      const res = await fetchPage(skip, limit);
+      total = res.total;
+      return res;
+    },
+    PAGE_LIMIT,
+    (_shown, t) => messages.cap(t),
+  );
+  const byId = new Map(all.map((item) => [item.id, item]));
+  if (byId.size !== total) {
+    throw new Error(messages.incomplete(byId.size, total));
+  }
+  return [...byId.values()];
+}
