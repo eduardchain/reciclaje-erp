@@ -1,6 +1,6 @@
 # Plan — Módulo de remisiones de despacho (Reciclajes Nacionales, Costa)
 
-Autor: Eco Coder 2 · 10-dic · base `ecc4d82` · v1.1 (C1–C5 y O1–O6 de QA 2 sobre la v1.0) · nivel lógica · **pendiente de releer QA 2 y de la autorización de Daniel**
+Autor: Eco Coder 2 · 10-dic · base `ecc4d82` · v1.2 (v1.0 con C1–C5 y O1–O6 de QA 2, más su C6) · nivel lógica · **con GO de QA 2; pendiente de la autorización de Daniel**
 
 Fuente del alcance: `~/sac-evidencia/2026-12-10/remisiones-costa/borrador-requerimiento.md`, sección «Requerimiento para el plan», con las respuestas de Gustavo del 10-dic. Además se leyeron la transcripción del 7-dic y el Excel (con `openpyxl`, sin ejecutar la macro; no se commitea).
 
@@ -31,7 +31,7 @@ Código (en `ecc4d82`):
 
 La casilla «tercero al que se carga» **exige `sales.edit`** (la elige el liquidador; logística no la toca). Con venta amarrada y registrada, escribe `sale.customer_id` **por `sale.update`**, nunca por ORM desde el módulo; sin venta, se guarda en la remisión y precarga la doble partida. Fuente única: `CHECK (sale_id IS NULL OR third_party_id IS NULL)`. Con venta amarrada, el tercero se lee de la venta.
 
-La falta del chequeo de activo se arregla **dentro de `sale.update`** (un solo validador): editar una venta hacia un cliente inactivo pasa a dar el mismo 400 que crearla. Es un cambio en código compartido; las pantallas solo ofrecen clientes activos.
+La falta del chequeo de activo se arregla **dentro de `sale.update`** (un solo validador): editar una venta hacia un cliente inactivo pasa a dar el mismo 400 que crearla. El chequeo va **dentro del bloque de cambio de cliente** (`if obj_in.customer_id and obj_in.customer_id != old_customer_id`), nunca sobre el cliente actual: un cliente se puede desactivar con ventas registradas y la pantalla de editar manda el cliente siempre, así que mirar el actual dejaría esas ventas sin poder editarse en todas las organizaciones. Es un cambio en código compartido; las pantallas solo ofrecen clientes activos.
 
 **(b) Qué se reusa.** Bandera nueva `remissions_enabled`; no se enciende nada de SAC.
 - Conductores: se reusa el catálogo (nombre, CC, celular) con una dependencia nueva «cualquiera de las dos banderas» **solo en el router de conductores**. **Vehículos sigue solo SAC.** Costa da de alta y corrige el conductor desde el formulario de la remisión (alta rápida, patrón de la Entrada); la pantalla de flota no cambia. Placa, tipo de vehículo y origen van como texto.
@@ -110,7 +110,8 @@ Un solo movimiento vivo por remisión; si se anula en Tesorería, vuelve a «pen
 
 Fase 1:
 - camino feliz; 422 de validaciones (regla de flete incompleta, renglón de proveedor sin proveedor, pesos negativos);
-- tercero al que se carga: logística sin `sales.edit` → **403** en ese campo y **200** en el resto de la remisión (control positivo); tercero que no es cliente → el mismo 400 de ventas; cliente inactivo → 400 desde la remisión y desde Ventas;
+- tercero al que se carga: logística sin `sales.edit` → **403** en ese campo y **200** en el resto de la remisión (control positivo); tercero que no es cliente → el mismo 400 de ventas; cambiar a un cliente inactivo → 400 desde la remisión y desde Ventas;
+- desde Ventas, editar una venta registrada con el **mismo** cliente, ya inactivo → **200** (fila de plantado: «chequeo fuera del bloque de cambio»);
 - un test por cada una de las cuatro ramas del amarre con tercero guardado, y el `CHECK`;
 - ventas elegibles: no salen ni se amarran canceladas, internas de DP ni derivadas; segunda remisión sobre la misma venta → rechazo (también insertando por fuera del servicio: lo para el índice); venta cancelada → aviso y reamarre;
 - conductores en **par**: organización con `remissions_enabled` → `/drivers` 200 y `/vehicles` 403; sin ninguna bandera → 403 en las dos; SAC → 200 en las dos;
