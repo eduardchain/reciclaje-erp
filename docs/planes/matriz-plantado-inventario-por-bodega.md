@@ -93,3 +93,17 @@ Resultado del plantado frontend y dos predicciones mías que estaban mal; ningun
 - **F14′ no se pudo aplicar la primera vez** por un ancla equivocada del script (la línea de dependencias es `}, [showKgLead, formulas, filteredItems]);`), no por el código; el worktree de plantado quedó intacto (6 sha256 verificados). Se re-planta con el ancla correcta.
 
 Resultados F1–F13 (sin F2 y F14′), todos «=» o «≥» como se predijo: F1 y F12 caen por el mismo conjunto de e2e (se declaró); F3 cae en node y e2e; F5 = Q5; F6 = K3; F7 = K4; F8 = «sin filtro: no hay nota» y «limpiar filtros»; F9 = los dos chequeos del texto de la nota (1440 y 390); F10 (clave sin filtro) cae en 12; F11 = solo «ajuste +5 … número NUEVO»; F13 cae en 7.
+
+## Adenda 3 (cierre del plantado; las filas commiteadas NO se reescriben)
+
+Resultado completo, medido por el autor sobre el worktree aparte `coder-1-plant` (6 sha256 de la pasada 1 verificados al cierre de CADA fila; control base 12/12 antes y después, e2e base 39/39) y reproducido por QA 1 en copias propias (B1–B13 y F2–F7).
+
+**Backend B1–B14: las 14 filas caen; ninguna sin caer.** Tres filas tenían un miembro de su «≥» que NO cayó; el defecto cae igual por otros casos, así que no es un hueco, pero la predicción de la fila estaba mal y queda escrito:
+- **B2** (compras por la cabecera): predecía ≥ T2, T3, T4; cayeron **T2, T3, T6, T7**. T4 no cae: con la compra filtrada por cabecera todas las bodegas dan compras 0 y «varias = suma de las individuales» es consistente.
+- **B7** (sumar el tránsito): predecía ≥ T2, T3, T4; cayeron **T2, T3**. Mismo motivo que B2 para T4.
+- **B11** (valor del físico): predecía ≥ T2, T3, T8; cayeron **T2, T3**. T8 mide el costo promedio de la organización, no el valor.
+Las demás: B1 = T1, T2, T3, T6, T7; B3 = T2, T3, T4, T6, T7, T9; B4 = T2, T3, T4, T6, T7; B5 = T9; B6 = T11; B8 = T4; B9 = T6, T9, T10; B10 = T5; B12 = T1, T3; B13 = T5; B14 = T3b (el aserto de «≥ 2 bodegas» se neutraliza y el control del fixture salta, como se predijo en la adenda 1).
+
+**Frontend:** F2 = Q1, Q2, Q9, Q10, Q11, Q14 y los dos chequeos de miles del e2e; F3 = los 14 de node y 12 del e2e; F4 = F5 = Q5; F6 = K3; F7 = K4; F8 = 2 del e2e; F9 = 2; F10 = F12 = 12; F11 = 1; F13 = 7; F14′ = «SAC Σ de 7 bodegas == global del KPI»; F1 = 9. F1 y F12 siguen sin contarse como cobertura independiente.
+
+**Lección que deja el ciclo (se aplicó dentro del mismo ciclo):** una predicción de «cae el e2e» tiene que salir de preguntarse qué número ve el e2e, no de la regla que viola el defecto. Los datos sembrados (< 1.000) no podían distinguir el separador de miles, y la tarjeta de SAC se parseaba quitando los puntos: el chequeo existía pero no medía el efecto que pedía O1.
