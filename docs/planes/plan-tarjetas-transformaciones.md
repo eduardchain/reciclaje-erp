@@ -45,6 +45,7 @@ Por qué: es lo que ya hacen las dos tarjetas de plata y lo que cuenta el P&L; a
 
 - Función pura `transformationTotals(items)` en `utils/transformationTotals.ts`: `{ value, waste, wasteValue, profitLoss }`.
 - Hook `useConfirmedTransformations(dateFrom, dateTo)` que trae **todas** las páginas con `fetchAllPages` (1000 por request, el tope del endpoint) y reemplaza la consulta de `limit: 1000`, que hoy cortaría en silencio. Aviso propio si llega al tope de seguridad (el de `fetchAllPages` habla de Excel).
+- **Nunca una suma parcial** (C1 de QA 1, el contrato de `fetchAllFixedAssets`, #154): el hook deduplica por id y exige que lo juntado == `total`; si no, es un error y las 4 tarjetas muestran «—».
 - Clave de caché `["inventory","transformations","summary", dateFrom, dateTo]`: cae bajo `["inventory"]`, que `invalidateAfterInventoryChange` ya invalida.
 - Las tarjetas muestran el esqueleto hasta que cargan las dos consultas; si la del resumen falla, «—» y no un cero.
 - La lista, su paginación, el orden y el Excel no se tocan.
@@ -65,6 +66,7 @@ Las cuatro tarjetas la usan; «Transformaciones» no. Los rótulos «Perdida por
   - E4 cambiar el rango mueve las 5;
   - E5 con la respuesta interceptada en dos páginas, la suma incluye la segunda;
   - E6 con el resumen en error, las 4 muestran «—»;
+  - E6b con la respuesta interceptada que declara un `total` mayor que las filas entregadas (la página siguiente llega vacía), las 4 muestran «—», no la suma de lo que llegó;
   - E7 las 4 muestran «confirmadas del período» entera (sin recorte: `scrollWidth <= clientWidth`) a 1440 y a 390, también con el tab «Anulados»; «Transformaciones» no la lleva;
   - E8 diferencial de la tarjeta sin `note`: el HTML de las tarjetas de Inventario (Stock) es idéntico al de `518db0d`.
 
@@ -81,6 +83,7 @@ Las cuatro tarjetas la usan; «Transformaciones» no. Los rótulos «Perdida por
 | P7 | pintar 0 cuando el resumen falla | E6 |
 | P8 | una de las 4 tarjetas sin la nota | E7 |
 | P9 | `KpiCard` pinta el nodo de la nota aunque no haya `note` | E8 |
+| P10 | aceptar lo juntado sin compararlo con `total` | E6b |
 
 ## 6. Gates
 
