@@ -72,3 +72,14 @@ Los nombres: backend `~/…/backend/tests/test_api_inventory_views.py::TestStock
 ## Lo que se espera de las filas «no deben caer»
 
 Ninguna fila anterior queda sin una capa que la tumbe; si alguna no cae, se agrega una adenda con su prueba (antes de volver a plantar, como en los ciclos anteriores).
+
+## Adenda 1 (antes de plantar; las filas commiteadas arriba NO se reescriben, esta las reemplaza donde dice)
+
+Al preparar el script de plantado se vio que **F14 no se puede plantar tal como está escrita** y que, si se plantara «kg de `current_stock_liquidated` en vez de `current_stock_total`», el e2e no la distingue (Σ de las bodegas y el KPI global usan la misma función, así que las dos igualdades siguen valiendo): sería un mutante equivalente para este e2e. Reemplazo:
+
+| # | Defecto | Predicción |
+|---|---|---|
+| F14′ | los kg del mapa de plomo salen del consolidado **sin filtro** (un `useStock()` aparte; `estimateKgLead` lee `all.items` por id y no `filteredItems`), o sea que con filtro cada material trae el stock global | = e2e SAC «Σ de 7 bodegas == global del KPI» (cada bodega contaría el global de sus materiales); «KPI == Σ columna» sigue verde porque las dos salen del mismo mapa (se declara: ese check mide coherencia interna, no que el kg sea el correcto; el correcto lo respalda la suma de bodegas, observación 1 de QA 1) |
+| F13′ | `deriveStockRow`: `inWarehouseQty = item.current_stock_liquidated` (se olvida restar las ventas en tránsito) | ≥ e2e (celda «En bodega» de X en P: 100,00 en vez de 85,00; tarjeta En bodega == Σ(liquidado − ventas)); el node no lo ve |
+
+Nota de lectura para el cierre: **F1 y F12 caen por el mismo conjunto del e2e** (en F1 el cliente sigue filtrando las filas pero con cantidades globales; en F12 no se filtra nada); no se cuentan como cobertura independiente.
