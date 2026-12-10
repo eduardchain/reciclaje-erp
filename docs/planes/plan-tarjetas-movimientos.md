@@ -43,7 +43,7 @@ Medido en mi copia de dev (réplica de prod con datos de prueba encima), todo el
 - E1: Costa y SAC, rango con más de 20 filas: las tarjetas coinciden con un conteo propio sobre **todas** las páginas del API, escrito con separador de miles cuando pasa de 999, y ese número es distinto del de la página.
 - E2: pasar de página no cambia las tarjetas.
 - E3: pestaña Ventas → «Entradas» 0 y «Salidas» = «Movimientos»; pestaña Compras → «Salidas» 0.
-- E4: filtro de material y de bodega: las tarjetas los siguen.
+- E4: filtro de material y filtro de bodega, cada uno solo: las tarjetas lo siguen y el número es distinto del de sin filtro (la bodega sin material: C1 de QA 1).
 - E5: con la respuesta demorada se ven los esqueletos y ningún número; con la petición fallida las tres muestran «—».
 
 ## 6. Plantado
@@ -58,6 +58,7 @@ Medido en mi copia de dev (réplica de prod con datos de prueba encima), todo el
 | P6 | la pantalla cruza entradas y salidas | E1, E3 |
 | P7 | con error se muestra 0 | E5 |
 | P8 | el conteo sin separador de miles | E1 |
+| P9 | (C1 de QA 1, adenda) la pantalla no manda `warehouse_id` | E4-bodega |
 
 ## 7. Gates
 
