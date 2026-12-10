@@ -27,7 +27,7 @@ Cambiar de página o de orden cambia hoy las dos primeras tarjetas.
 
 ## 2. Decisión D1 — qué muestran con un filtro activo
 
-**Recomendada (A):** las cuatro tarjetas de valor y kilos suman las **confirmadas de todo el rango de fechas**, sin importar el tab, la página ni el orden. «Transformaciones» sigue siendo el conteo del tab activo (es el de la lista). «Valor Transformado» y «Merma Total» ganan «(Confirmadas)» en el rótulo.
+**Decidida por el Coordinador (10-dic), opción A:** las cuatro tarjetas de valor y kilos suman las **confirmadas de todo el rango de fechas**, sin importar el tab, la página ni el orden. «Transformaciones» sigue siendo el conteo del tab activo (es el de la lista). Cada tarjeta que no sigue el tab **lo dice en pantalla** con la nota «confirmadas del período»: si no, quien filtre por «Anulados» ve números que no cambian y no entiende por qué.
 
 | Filtro | Las 4 de valor y kg | Transformaciones |
 |---|---|---|
@@ -39,7 +39,7 @@ Cambiar de página o de orden cambia hoy las dos primeras tarjetas.
 
 Por qué: es lo que ya hacen las dos tarjetas de plata y lo que cuenta el P&L; así Merma (kg) y Pérdida por Merma ($) hablan de las mismas filas, y una anulada no suma en ninguna parte.
 
-**Alternativa (B):** las cuatro siguen al tab. En «Todos» incluiría las anuladas y las dos de plata dejarían de coincidir con el P&L. No la recomiendo.
+**Descartada (B):** las cuatro siguen al tab. En «Todos» incluiría las anuladas y las dos de plata dejarían de coincidir con el P&L.
 
 ## 3. Diseño — sin backend
 
@@ -48,6 +48,12 @@ Por qué: es lo que ya hacen las dos tarjetas de plata y lo que cuenta el P&L; a
 - Clave de caché `["inventory","transformations","summary", dateFrom, dateTo]`: cae bajo `["inventory"]`, que `invalidateAfterInventoryChange` ya invalida.
 - Las tarjetas muestran el esqueleto hasta que cargan las dos consultas; si la del resumen falla, «—» y no un cero.
 - La lista, su paginación, el orden y el Excel no se tocan.
+
+### La nota
+
+`KpiCard` es compartida (13 páginas) y hoy no tiene dónde ponerla: el rótulo se trunca (a 1440 «(Confirmadas)» ya no se ve: «PERDIDA POR MER…») y `secondaryLabel` se oculta en móvil. Gana una prop **opcional** `note?: string`: una línea chica bajo el valor, visible a 1440 y a 390, sin truncar. Sin la prop, la tarjeta no agrega ningún nodo.
+
+Las cuatro tarjetas la usan; «Transformaciones» no. Los rótulos «Perdida por Merma (Confirmadas)» y «Utilidad/Perdida (Confirmadas)» pierden el sufijo, que ahora lo dice la nota.
 
 ## 4. Casos
 
@@ -58,7 +64,9 @@ Por qué: es lo que ya hacen las dos tarjetas de plata y lo que cuenta el P&L; a
   - E3 cambiar de tab, de página y de orden no mueve las 4; «Transformaciones» sí sigue al tab;
   - E4 cambiar el rango mueve las 5;
   - E5 con la respuesta interceptada en dos páginas, la suma incluye la segunda;
-  - E6 con el resumen en error, las 4 muestran «—».
+  - E6 con el resumen en error, las 4 muestran «—»;
+  - E7 las 4 muestran «confirmadas del período» entera (sin recorte: `scrollWidth <= clientWidth`) a 1440 y a 390, también con el tab «Anulados»; «Transformaciones» no la lleva;
+  - E8 diferencial de la tarjeta sin `note`: el HTML de las tarjetas de Inventario (Stock) es idéntico al de `518db0d`.
 
 ## 5. Plantado (matriz, antes de plantar)
 
@@ -71,6 +79,8 @@ Por qué: es lo que ya hacen las dos tarjetas de plata y lo que cuenta el P&L; a
 | P5 | «Transformaciones» sale del resumen | E3 |
 | P6 | cruzar `waste_quantity` con `waste_value` | casos puros, E1 |
 | P7 | pintar 0 cuando el resumen falla | E6 |
+| P8 | una de las 4 tarjetas sin la nota | E7 |
+| P9 | `KpiCard` pinta el nodo de la nota aunque no haya `note` | E8 |
 
 ## 6. Gates
 
