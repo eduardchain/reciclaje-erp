@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Annotated, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_serializer, field_validator, model_validator
 
 from app.schemas.remission import RemissionStr
 from app.utils.dates import BusinessDate
@@ -261,9 +261,42 @@ class SaleSummary(BaseModel):
     lines: list[SaleLineSummary]
 
 
+NoRemissionReason = Literal["puerta", "consumo_interno"]
+
+
+class NoRemissionMarkRequest(BaseModel):
+    """Marcar una venta como «no lleva remision». Nada mas: no toca la venta."""
+    model_config = ConfigDict(extra="forbid")
+
+    reason: NoRemissionReason
+    note: Optional[_text(300)] = None
+
+    @field_validator("note")
+    @classmethod
+    def _empty_note_is_none(cls, value):
+        return value or None
+
+
+class NoRemissionInfo(BaseModel):
+    """La marca viva de una venta: motivo, nota, quien y cuando."""
+    sale_id: UUID
+    reason: NoRemissionReason
+    reason_label: str
+    note: Optional[str] = None
+    marked_by_name: Optional[str] = None
+    marked_at: datetime
+
+
+class PendingSaleItem(SaleSummary):
+    """Una venta de la lista; en el filtro «No llevan remision» trae su marca."""
+    no_remission: Optional[NoRemissionInfo] = None
+
+
 class PendingSalesResponse(BaseModel):
-    items: list[SaleSummary]
+    items: list[PendingSaleItem]
     total: int
+    # Las marcadas vivas: sin busqueda ni fechas, como el contador de la pestana.
+    exempt_total: int = 0
 
 
 class DoubleEntryMismatch(BaseModel):

@@ -242,3 +242,47 @@ class DispatchRemissionDoubleEntry(Base, OrganizationMixin, TimestampMixin):
     )
 
     double_entry: Mapped["DoubleEntry"] = relationship("DoubleEntry")
+
+
+EXEMPT_REASONS = ("puerta", "consumo_interno")
+EXEMPT_REASON_LABELS = {"puerta": "Venta en puerta", "consumo_interno": "Consumo interno"}
+
+
+class DispatchRemissionExemptSale(Base, OrganizationMixin, TimestampMixin):
+    """Venta que logistica marco como «no lleva remision» (venta en puerta o consumo
+    interno). Tabla propia del modulo: marcar NO toca la venta.
+
+    Quitar la marca no borra la fila: estampa `released_at/released_by` (rastro de
+    quien saco la venta de pendientes y quien la devolvio). La unicidad es del
+    estado vivo: un indice unico PARCIAL por venta mientras `released_at IS NULL`;
+    marcar otra vez despues de quitar crea otra fila.
+
+    Plan: docs/planes/plan-remisiones-no-lleva-remision.md.
+    """
+
+    __tablename__ = "dispatch_remission_exempt_sales"
+    __table_args__ = (
+        CheckConstraint("reason IN ('puerta', 'consumo_interno')", name="ck_dispatch_remission_exempt_sales_reason"),
+        Index(
+            "uq_dispatch_remission_exempt_sales_live",
+            "sale_id",
+            unique=True,
+            postgresql_where=text("released_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(GUID(), primary_key=True, default=uuid4)
+    sale_id: Mapped[UUID] = mapped_column(
+        GUID(), ForeignKey("sales.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    reason: Mapped[str] = mapped_column(String(20), nullable=False)
+    note: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    created_by: Mapped[Optional[UUID]] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    released_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    released_by: Mapped[Optional[UUID]] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    sale: Mapped["Sale"] = relationship("Sale", foreign_keys=[sale_id])
