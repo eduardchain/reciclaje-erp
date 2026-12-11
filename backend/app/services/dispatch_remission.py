@@ -966,6 +966,34 @@ class DispatchRemissionService:
         """Un precio <= 0 es «sin precio»: lo ultimo que se pacto es el dato, y no se retrocede."""
         return value if value is not None and value > 0 else None
 
+    def pair_price_list(self, db: Session, organization_id: UUID, supplier_id: UUID, customer_id: UUID) -> list[dict]:
+        """Los precios del par para el formulario de «Nueva doble partida» (fase 3a, entrega B).
+
+        Usa `pair_prices` (la misma regla que el valor en camino). Un lado con precio <= 0 sale en None
+        y no retrocede; el material sin ningun lado con precio no sale. Orden estable por numero de
+        doble partida y material, para que la respuesta sea reproducible.
+        """
+        found = self.pair_prices(db, organization_id, {(supplier_id, customer_id)})
+        today = business_today()
+        items = []
+        for (_, _, material_id), row in found.items():
+            purchase = self.price_or_none(row.purchase)
+            sale = self.price_or_none(row.sale)
+            if purchase is None and sale is None:
+                continue
+            day = row.date.date() if isinstance(row.date, datetime) else row.date
+            items.append({
+                "material_id": material_id,
+                "purchase_unit_price": purchase,
+                "sale_unit_price": sale,
+                "double_entry_id": row.double_entry_id,
+                "double_entry_number": row.number,
+                "date": day,
+                "days_ago": max((today - day).days, 0),
+            })
+        items.sort(key=lambda i: (i["double_entry_number"], str(i["material_id"])))
+        return items
+
     def in_transit(
         self, db: Session, organization_id: UUID, *, supplier_id: Optional[UUID] = None, with_values: bool = False,
     ) -> dict:

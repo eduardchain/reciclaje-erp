@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useOrgSettings } from "@/hooks/useOrgSettings";
@@ -12,6 +13,7 @@ import type {
   BillingCompanyInput,
   DeliveryDestinationInput,
   NoRemissionReason,
+  PairPrice,
   Remission,
   RemissionCreate,
   RemissionUpdate,
@@ -108,6 +110,41 @@ export function useInTransit(supplierId?: string | null, extraEnabled = true) {
     enabled,
   });
   return { ...query, enabled };
+}
+
+/**
+ * Último precio del par proveedor × cliente (fase 3a, entrega B), para «Nueva doble partida» y «Crear pasa mano».
+ * El endpoint pide `double_entries.create` y `double_entries.view` (no `view_values`) y vive en el router de
+ * remisiones: solo se consulta con la bandera, esos dos permisos y SIN alcance de recolector, y con proveedor
+ * y cliente elegidos. Sin eso, cero llamadas (patrón #98 D10, #147). Una sugerencia no vale un reintento:
+ * `retry: false` hace que, si falla, el relleno desde la remisión siga con la lista sin esperar (O3 de QA 2).
+ * `settling` es «hay consulta en curso o por salir»: el relleno espera mientras sea true.
+ */
+export function usePairPrices(supplierId?: string | null, customerId?: string | null) {
+  const { flagEnabled } = useOrgSettings();
+  const { hasPermission, collectorScope } = usePermissions();
+  const enabled = flagEnabled("remissions_enabled") && hasPermission("double_entries.create")
+    && hasPermission("double_entries.view") && !collectorScope && !!supplierId && !!customerId;
+  const query = useQuery({
+    queryKey: [KEY, "pair-prices", supplierId ?? null, customerId ?? null],
+    queryFn: () => dispatchRemissionService.pairPrices(supplierId as string, customerId as string),
+    enabled,
+    retry: false,
+    staleTime: 60 * 1000,
+  });
+  // El backend serializa los precios como número; se coerciona en la frontera igual (bloqueante (b) de #93).
+  const byMaterial = useMemo(() => {
+    const map = new Map<string, PairPrice>();
+    for (const item of query.data?.items ?? []) {
+      map.set(item.material_id, {
+        ...item,
+        purchase_unit_price: item.purchase_unit_price == null ? null : Number(item.purchase_unit_price) || null,
+        sale_unit_price: item.sale_unit_price == null ? null : Number(item.sale_unit_price) || null,
+      });
+    }
+    return map;
+  }, [query.data]);
+  return { byMaterial, enabled, settling: enabled && query.isPending };
 }
 
 /**

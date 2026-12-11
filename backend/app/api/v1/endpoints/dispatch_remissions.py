@@ -38,6 +38,7 @@ from app.schemas.dispatch_remission import (
     LinkedDoubleEntry,
     NoRemissionInfo,
     NoRemissionMarkRequest,
+    PairPricesResponse,
     PendingSaleItem,
     PendingSalesResponse,
     RemissionAnnulRequest,
@@ -246,6 +247,23 @@ def get_in_transit(
     if not with_values:
         totals.pop("value")
     return InTransitResponse(suppliers=suppliers, totals=InTransitTotals(**totals))
+
+
+@router.get("/pair-prices", response_model=PairPricesResponse)
+def get_pair_prices(
+    supplier_id: UUID = Query(...),
+    customer_id: UUID = Query(...),
+    db: Session = Depends(get_db),
+    context=Depends(require_permission("double_entries.create", "double_entries.view")),
+):
+    """Ultimo precio pactado por material para el par proveedor x cliente (fase 3a, entrega B).
+
+    Solo lo piden el formulario de «Nueva doble partida» y «Crear pasa mano» desde una remision:
+    exige los permisos de quien teclea los precios (`create` y `view`), NO `view_values` (que es ver
+    utilidades y margenes). Es una sugerencia de solo lectura; nada se guarda como «precio del par».
+    """
+    items = service.pair_price_list(db, context["organization_id"], supplier_id, customer_id)
+    return PairPricesResponse(items=items)
 
 
 @router.get("/pending-sales", response_model=PendingSalesResponse)

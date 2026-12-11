@@ -462,3 +462,28 @@ class InTransitTotals(BaseModel):
 class InTransitResponse(BaseModel):
     suppliers: list[InTransitSupplier]
     totals: InTransitTotals
+
+
+# ----------------------------------------------------------------------------- fase 3a entrega B: precios del par
+
+class PairPrice(BaseModel):
+    """El ultimo precio pactado de un material para el par proveedor x cliente (de la doble partida mas reciente).
+
+    Un lado con precio <= 0 viene en null y NO retrocede a una doble partida mas vieja. Un material
+    sin ningun lado con precio no viene.
+    """
+    material_id: UUID
+    purchase_unit_price: Optional[Decimal] = None
+    sale_unit_price: Optional[Decimal] = None
+    double_entry_id: UUID
+    double_entry_number: int
+    date: CalendarDate
+    days_ago: int
+
+    @field_serializer("purchase_unit_price", "sale_unit_price")
+    def _price(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class PairPricesResponse(BaseModel):
+    items: list[PairPrice]
