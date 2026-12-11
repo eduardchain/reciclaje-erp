@@ -6,8 +6,10 @@ liquidaban por la API lo que `PATCH /{id}/liquidate` niega.
 from dataclasses import dataclass
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import delete, select
 
+from app.api.deps import ensure_can_auto_liquidate
 from app.core.security import create_access_token, get_password_hash
 from app.models.base import Base
 from app.models.permission import Permission
@@ -192,6 +194,8 @@ def test_t5_de_contado_sin_permiso_no_mueve_la_caja(m, ruta):
 
 @pytest.mark.parametrize("ruta", RUTAS)
 def test_t6_el_admin_liquida_aunque_su_rol_no_tenga_la_fila(m, org_headers, ruta):
+    # De punta a punta. NO mide el bypass del helper: al rol admin se le dan todos
+    # los codigos aunque no tenga las filas (role.get_user_permissions). Ver T7.
     admin = m.db.execute(
         select(Role).where(Role.organization_id == m.org_id, Role.name == "admin")
     ).scalar_one()
@@ -203,3 +207,12 @@ def test_t6_el_admin_liquida_aunque_su_rol_no_tenga_la_fila(m, org_headers, ruta
     r = m.crear(ruta, org_headers, auto_liquidate=True)
     assert r.status_code == 201, r.text
     assert r.json()["status"] == "liquidated"
+
+
+def test_t7_el_bypass_de_admin_no_depende_de_la_lista():
+    sin_nada = {"is_admin": False, "user_permissions": set()}
+    with pytest.raises(HTTPException) as err:
+        ensure_can_auto_liquidate(sin_nada, True, "purchases.liquidate")
+    assert err.value.status_code == 403
+
+    ensure_can_auto_liquidate({**sin_nada, "is_admin": True}, True, "purchases.liquidate")
