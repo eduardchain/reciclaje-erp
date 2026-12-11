@@ -209,10 +209,17 @@ def test_t6_el_admin_liquida_aunque_su_rol_no_tenga_la_fila(m, org_headers, ruta
     assert r.json()["status"] == "liquidated"
 
 
-def test_t7_el_bypass_de_admin_no_depende_de_la_lista():
+def test_t7_el_helper_flag_permiso_y_bypass_de_admin():
+    permiso = "purchases.liquidate"
     sin_nada = {"is_admin": False, "user_permissions": set()}
-    with pytest.raises(HTTPException) as err:
-        ensure_can_auto_liquidate(sin_nada, True, "purchases.liquidate")
-    assert err.value.status_code == 403
 
-    ensure_can_auto_liquidate({**sin_nada, "is_admin": True}, True, "purchases.liquidate")
+    # Sin el flag no mira nada.
+    ensure_can_auto_liquidate(sin_nada, False, permiso)
+
+    # Con el flag y sin el permiso: 403 con el mensaje exacto.
+    with pytest.raises(HTTPException) as err:
+        ensure_can_auto_liquidate(sin_nada, True, permiso)
+    assert (err.value.status_code, err.value.detail) == (403, _mensaje(permiso))
+
+    # Admin con la lista vacia: pasa. Solo aqui se nota si falta el bypass.
+    ensure_can_auto_liquidate({**sin_nada, "is_admin": True}, True, permiso)
