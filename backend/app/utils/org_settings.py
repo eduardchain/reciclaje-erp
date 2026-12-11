@@ -25,6 +25,8 @@ from app.models.organization import Organization
 # (useOrgSettings) espeja estos mismos valores — mantener sincronizados.
 SETTING_DEFAULTS: dict = {
     "kg_ledger_enabled": False,
+    # Remisiones de despacho (Costa): modulo propio, no enciende nada de SAC.
+    "remissions_enabled": False,
     "two_step_transfers_enabled": False,
     "internal_maquila_enabled": False,
     "transfer_tolerance_pct": 0.05,

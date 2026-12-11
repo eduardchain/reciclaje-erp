@@ -105,6 +105,10 @@ const ServiceInvoicesPage = lazy(() => import("@/pages/service-invoices/ServiceI
 const ServiceInvoiceCreatePage = lazy(() => import("@/pages/service-invoices/ServiceInvoiceCreatePage"));
 const ServiceInvoiceDetailPage = lazy(() => import("@/pages/service-invoices/ServiceInvoiceDetailPage"));
 const RemissionBookPage = lazy(() => import("@/pages/control-dispatches/RemissionBookPage"));
+const DispatchRemissionsPage = lazy(() => import("@/pages/dispatch-remissions/RemissionsPage"));
+const DispatchRemissionFormPage = lazy(() => import("@/pages/dispatch-remissions/RemissionFormPage"));
+const DispatchRemissionDetailPage = lazy(() => import("@/pages/dispatch-remissions/RemissionDetailPage"));
+const DispatchRemissionCatalogsPage = lazy(() => import("@/pages/dispatch-remissions/RemissionCatalogsPage"));
 const TransfersPage = lazy(() => import("@/pages/transfers/TransfersPage"));
 const TransferCreatePage = lazy(() => import("@/pages/transfers/TransferCreatePage"));
 const TransferDetailPage = lazy(() => import("@/pages/transfers/TransferDetailPage"));
@@ -191,6 +195,11 @@ function App() {
               <Route path={ROUTES.SERVICE_INVOICES} element={<FP flag="kg_ledger_enabled" permission="sales.view"><ServiceInvoicesPage /></FP>} />
               <Route path={ROUTES.SERVICE_INVOICE_NEW} element={<FP flag="kg_ledger_enabled" permission="sales.create"><ServiceInvoiceCreatePage /></FP>} />
               <Route path={ROUTES.SERVICE_INVOICE_DETAIL} element={<FP flag="kg_ledger_enabled" permission="sales.view"><ServiceInvoiceDetailPage /></FP>} />
+              <Route path={ROUTES.DISPATCH_REMISSIONS} element={<FP flag="remissions_enabled" permission="dispatch_remissions.view"><DispatchRemissionsPage /></FP>} />
+              <Route path={ROUTES.DISPATCH_REMISSION_NEW} element={<FP flag="remissions_enabled" permission="dispatch_remissions.manage"><DispatchRemissionFormPage /></FP>} />
+              <Route path={ROUTES.DISPATCH_REMISSION_CATALOGS} element={<FP flag="remissions_enabled" permission="dispatch_remissions.configure"><DispatchRemissionCatalogsPage /></FP>} />
+              <Route path={ROUTES.DISPATCH_REMISSION_DETAIL} element={<FP flag="remissions_enabled" permission="dispatch_remissions.view"><DispatchRemissionDetailPage /></FP>} />
+              <Route path={ROUTES.DISPATCH_REMISSION_EDIT} element={<FP flag="remissions_enabled" permission="dispatch_remissions.manage"><DispatchRemissionFormPage /></FP>} />
               <Route path={ROUTES.CONTROL_DISPATCHES} element={<FP flag="kg_ledger_enabled" permission="sales.view"><ControlDispatchesPage /></FP>} />
               <Route path={ROUTES.CONTROL_DISPATCH_NEW} element={<FP flag="kg_ledger_enabled" permission="sales.create"><ControlDispatchFormPage /></FP>} />
               <Route path={ROUTES.CONTROL_DISPATCH_DETAIL} element={<FP flag="kg_ledger_enabled" permission="sales.view"><ControlDispatchDetailPage /></FP>} />

@@ -1,0 +1,309 @@
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { Plus, Settings, Truck } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Card, CardContent } from "@/components/ui/card";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} from "@/components/ui/table";
+import { PageHeader } from "@/components/shared/PageHeader";
+import { EmptyState } from "@/components/shared/EmptyState";
+import { SearchInput } from "@/components/shared/SearchInput";
+import { EntitySelect } from "@/components/shared/EntitySelect";
+import { usePermissions } from "@/hooks/usePermissions";
+import { useScrollRestoration, saveScroll } from "@/hooks/useScrollRestoration";
+import {
+  useDestinations,
+  usePendingRemissionSales,
+  useRemissionOptions,
+  useRemissions,
+} from "@/hooks/useDispatchRemissions";
+import { buildRoute, ROUTES } from "@/utils/constants";
+import { formatDate, formatWeight } from "@/utils/formatters";
+import type { Remission, RemissionStatus, SaleSummary } from "@/types/dispatch-remission";
+import { RemissionStatusBadge } from "./RemissionStatusBadge";
+
+const STATUS_TABS = [
+  { value: "all", label: "Todas" },
+  { value: "cargue", label: "En cargue" },
+  { value: "viaje", label: "En viaje" },
+  { value: "facturada", label: "Facturadas" },
+  { value: "anulada", label: "Anuladas" },
+] as const;
+
+const PAGE_SIZE = 50;
+
+/** Proveedores de la remisión, sin repetir; «Bodega» si lleva material propio. */
+function origins(r: Remission): string {
+  const names = r.lines.map((l) => (l.source === "bodega" ? "Bodega" : (l.supplier_name ?? "Proveedor")));
+  return [...new Set(names)].join(" + ");
+}
+
+const materials = (r: Remission) =>
+  [...new Set(r.lines.map((l) => l.print_description || l.material_name || "?"))].join(" · ");
+
+/** Peso recibido si está completo; si no, el despachado. */
+function weight(r: Remission): string {
+  if (r.received_kg !== null) return `${formatWeight(r.received_kg)} recibidos`;
+  return r.net_kg !== null ? `${formatWeight(r.net_kg)} despachados` : "—";
+}
+
+const saleLines = (s: SaleSummary) =>
+  s.lines.map((l) => `${l.material_name ?? "?"} ${formatWeight(l.quantity, l.unit)}`).join(" · ");
+
+export default function RemissionsPage() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { hasPermission } = usePermissions();
+  const canManage = hasPermission("dispatch_remissions.manage");
+
+  const view = searchParams.get("view") === "pending" ? "pending" : "list";
+  const status = searchParams.get("status") ?? "all";
+  const search = searchParams.get("q") ?? "";
+  const destinationId = searchParams.get("destination") ?? "";
+  const supplierId = searchParams.get("supplier") ?? "";
+  const dateFrom = searchParams.get("from") ?? "";
+  const dateTo = searchParams.get("to") ?? "";
+  const page = Math.max(0, Number(searchParams.get("page") ?? 0) || 0);
+
+  const { data, isLoading } = useRemissions(
+    {
+      status: status === "all" ? undefined : (status as RemissionStatus),
+      search: search || undefined,
+      destination_id: destinationId || undefined,
+      supplier_id: supplierId || undefined,
+      date_from: dateFrom || undefined,
+      date_to: dateTo || undefined,
+      skip: page * PAGE_SIZE,
+      limit: PAGE_SIZE,
+    },
+    view === "list",
+  );
+  const pending = usePendingRemissionSales({ search: search || undefined, date_from: dateFrom || undefined });
+  const { data: destinations } = useDestinations(true);
+  const { data: options } = useRemissionOptions();
+
+  // El hook de scroll va ANTES de cualquier return condicional (#93 bloqueante a)
+  useScrollRestoration(view === "list" ? !isLoading : !pending.isLoading);
+
+  const setParam = (key: string, value: string) =>
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (!value || value === "all" || value === "list") next.delete(key);
+      else next.set(key, value);
+      if (key !== "page") next.delete("page");
+      return next;
+    });
+
+  const items = data?.items ?? [];
+  const total = data?.total ?? 0;
+  const sales = pending.data?.items ?? [];
+
+  const open = (r: Remission) => {
+    saveScroll(window.location.pathname + window.location.search);
+    navigate(buildRoute(ROUTES.DISPATCH_REMISSION_DETAIL, { id: r.id }));
+  };
+  const createFromSale = (s: SaleSummary) => navigate(`${ROUTES.DISPATCH_REMISSION_NEW}?sale=${s.id}`);
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Remisiones de despacho"
+        description="El documento de cada viaje. No mueve inventario ni plata."
+      >
+        <div className="flex flex-col sm:flex-row flex-wrap gap-2 w-full sm:w-auto">
+          {hasPermission("dispatch_remissions.configure") && (
+            <Button variant="outline" onClick={() => navigate(ROUTES.DISPATCH_REMISSION_CATALOGS)} className="w-full sm:w-auto">
+              <Settings className="h-4 w-4 mr-2" /> Destinos y empresas
+            </Button>
+          )}
+          {canManage && (
+            <Button onClick={() => navigate(ROUTES.DISPATCH_REMISSION_NEW)} className="w-full sm:w-auto">
+              <Plus className="h-4 w-4 mr-2" /> Nueva remisión
+            </Button>
+          )}
+        </div>
+      </PageHeader>
+
+      <Tabs value={view} onValueChange={(v) => setParam("view", v)}>
+        <TabsList>
+          <TabsTrigger value="list">Remisiones</TabsTrigger>
+          <TabsTrigger value="pending">
+            Ventas sin remisión{pending.data ? ` (${pending.data.total})` : ""}
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
+
+      <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:items-center">
+        <div className="w-full sm:w-72">
+          <SearchInput
+            value={search}
+            onChange={(v) => setParam("q", v.trim())}
+            placeholder={view === "list" ? "Número, placa, factura o conductor…" : "Venta, cliente, placa o factura…"}
+          />
+        </div>
+        {view === "list" && (
+          <>
+            <div className="w-full sm:w-52">
+              <EntitySelect
+                value={destinationId}
+                onChange={(v) => setParam("destination", v)}
+                options={(destinations ?? []).map((d) => ({ id: d.id, label: d.short_name }))}
+                placeholder="Destino"
+              />
+            </div>
+            <div className="w-full sm:w-52">
+              <EntitySelect
+                value={supplierId}
+                onChange={(v) => setParam("supplier", v)}
+                options={(options?.suppliers ?? []).map((s) => ({ id: s.id, label: s.name }))}
+                placeholder="Proveedor"
+              />
+            </div>
+            <Input type="date" aria-label="Desde" value={dateFrom} onChange={(e) => setParam("from", e.target.value)} className="w-full sm:w-40" />
+            <Input type="date" aria-label="Hasta" value={dateTo} onChange={(e) => setParam("to", e.target.value)} className="w-full sm:w-40" />
+          </>
+        )}
+      </div>
+
+      {view === "list" ? (
+        <>
+          <div className="overflow-x-auto -mx-3 px-3 sm:mx-0 sm:px-0">
+            <Tabs value={status} onValueChange={(v) => setParam("status", v)}>
+              <TabsList className="inline-flex w-max sm:w-auto sm:flex-wrap">
+                {STATUS_TABS.map((t) => (
+                  <TabsTrigger key={t.value} value={t.value}>{t.label}</TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+          </div>
+
+          {isLoading ? (
+            <Card><CardContent className="p-8 text-center text-slate-500">Cargando…</CardContent></Card>
+          ) : items.length === 0 ? (
+            <EmptyState
+              icon={<Truck className="h-10 w-10 text-slate-300" />}
+              title="Sin remisiones"
+              description="No hay remisiones con esos filtros."
+            />
+          ) : (
+            <>
+              <Card className="hidden md:block">
+                <CardContent className="p-0 overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Remisión</TableHead>
+                        <TableHead>Fecha</TableHead>
+                        <TableHead>Destino</TableHead>
+                        <TableHead>Se carga a</TableHead>
+                        <TableHead>Origen</TableHead>
+                        <TableHead>Material</TableHead>
+                        <TableHead>Placa</TableHead>
+                        <TableHead className="text-right">Peso</TableHead>
+                        <TableHead>Estado</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {items.map((r) => (
+                        <TableRow key={r.id} className="cursor-pointer" onClick={() => open(r)}>
+                          <TableCell className="font-medium whitespace-nowrap">{r.doc_type} {r.number}</TableCell>
+                          <TableCell className="whitespace-nowrap">{formatDate(r.date)}</TableCell>
+                          <TableCell>{r.destination.short_name}</TableCell>
+                          <TableCell>{r.third_party_name ?? "—"}</TableCell>
+                          <TableCell>{origins(r)}</TableCell>
+                          <TableCell className="text-slate-600">{materials(r)}</TableCell>
+                          <TableCell className="whitespace-nowrap">{r.plate ?? "—"}</TableCell>
+                          <TableCell className="text-right whitespace-nowrap">{weight(r)}</TableCell>
+                          <TableCell><RemissionStatusBadge status={r.status} /></TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+
+              <div className="md:hidden space-y-2">
+                {items.map((r) => (
+                  <Card key={r.id} className="cursor-pointer" onClick={() => open(r)}>
+                    <CardContent className="p-3 space-y-1 text-sm">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold">{r.doc_type} {r.number}</span>
+                        <RemissionStatusBadge status={r.status} />
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <span className="text-slate-500">{formatDate(r.date)}</span>
+                        <span>{r.destination.short_name}</span>
+                      </div>
+                      <p>{origins(r)}</p>
+                      <p className="text-slate-600">{materials(r)}</p>
+                      <div className="flex justify-between gap-3">
+                        <span className="text-slate-500">{r.plate ?? "Sin placa"}</span>
+                        <span>{weight(r)}</span>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+
+              {total > PAGE_SIZE && (
+                <div className="flex items-center justify-between gap-2 text-sm text-slate-500">
+                  <span>{page * PAGE_SIZE + 1}–{page * PAGE_SIZE + items.length} de {total}</span>
+                  <div className="flex gap-2">
+                    <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setParam("page", String(page - 1))}>
+                      Anterior
+                    </Button>
+                    <Button variant="outline" size="sm" disabled={(page + 1) * PAGE_SIZE >= total} onClick={() => setParam("page", String(page + 1))}>
+                      Siguiente
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </>
+      ) : pending.isLoading ? (
+        <Card><CardContent className="p-8 text-center text-slate-500">Cargando…</CardContent></Card>
+      ) : sales.length === 0 ? (
+        <EmptyState
+          title="Todas las ventas tienen remisión"
+          description="Aquí salen las ventas registradas y las liquidadas de los últimos 30 días que no tienen remisión."
+        />
+      ) : (
+        <div className="space-y-2">
+          <p className="text-xs text-slate-500">
+            Ventas registradas y liquidadas de los últimos 30 días sin remisión.
+          </p>
+          {sales.map((s) => (
+            <Card key={s.id}>
+              <CardContent className="p-3 flex flex-col sm:flex-row sm:items-center gap-2 text-sm">
+                <div className="flex-1 min-w-0">
+                  <p className="font-semibold">
+                    Venta #{s.sale_number} · {s.customer_name ?? "—"}
+                  </p>
+                  <p className="text-slate-600">
+                    {formatDate(s.date)} · {s.status === "registered" ? "Registrada" : "Liquidada"}
+                    {s.vehicle_plate ? ` · ${s.vehicle_plate}` : ""}
+                    {s.warehouse_name ? ` · ${s.warehouse_name}` : ""}
+                  </p>
+                  <p className="text-slate-500">{saleLines(s)}</p>
+                </div>
+                {canManage && (
+                  <Button variant="outline" size="sm" onClick={() => createFromSale(s)} className="w-full sm:w-auto">
+                    Crear remisión
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+          ))}
+          {pending.data && pending.data.total > sales.length && (
+            <p className="text-xs text-slate-500">
+              Se muestran {sales.length} de {pending.data.total}. Use la búsqueda para encontrar las demás.
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
