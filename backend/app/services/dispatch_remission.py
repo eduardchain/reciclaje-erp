@@ -421,6 +421,16 @@ class DispatchRemissionService:
             for link in remission.double_entry_links
             if link.double_entry.status != "cancelled"
         ]
+        # Fase 4: tampoco anula el flete muerto aprobado. Sin el monto: quien anula
+        # puede ser logistica y no ve pesos; el numero del movimiento no es dinero.
+        from app.services.dispatch_remission_dead_freight import live_primary
+
+        freight = live_primary(db, organization_id, remission.id)
+        if freight is not None:
+            warnings.append(
+                f"El flete muerto aprobado (movimiento #{freight.movement_number}) sigue vigente: "
+                "si el viaje no salio, anulelo en Tesoreria."
+            )
         self._commit(db)
         return self.get(db, remission.id, organization_id), warnings
 

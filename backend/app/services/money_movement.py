@@ -1066,6 +1066,13 @@ class CRUDMoneyMovement:
         data: "ThirdPartyTransferCreate",
         organization_id: UUID,
         user_id: Optional[UUID] = None,
+        # Remisiones fase 4 (aditivo, patron #20/#75/#83): el que llama compone
+        # su propia transaccion (`commit=False`: flush sin refresh, el caller
+        # hace UN commit) y estampa la firma en las dos patas. Ningun llamador
+        # previo los pasa -> byte a byte el de siempre.
+        commit: bool = True,
+        source_type: Optional[str] = None,
+        source_id: Optional[UUID] = None,
     ) -> MoneyMovement:
         """
         Transferencia entre terceros — cruce de cuentas sin mover dinero.
@@ -1140,6 +1147,8 @@ class CRUDMoneyMovement:
             reference_number=reference,
             notes=data.notes,
             user_id=user_id,
+            source_type=source_type,
+            source_id=source_id,
         )
 
         # Crear movimiento de entrada (destination — se le cobra)
@@ -1155,6 +1164,8 @@ class CRUDMoneyMovement:
             reference_number=reference,
             notes=data.notes,
             user_id=user_id,
+            source_type=source_type,
+            source_id=source_id,
         )
 
         # Vincular el par
@@ -1185,6 +1196,9 @@ class CRUDMoneyMovement:
                 reference=reference,
             ))
 
+        if not commit:
+            db.flush()
+            return movement_out
         db.commit()
         db.refresh(movement_out)
         return movement_out
@@ -1287,6 +1301,10 @@ class CRUDMoneyMovement:
         data: "ThirdPartyAdjustmentCreate",
         organization_id: UUID,
         user_id: Optional[UUID] = None,
+        # Remisiones fase 4: mismos kwargs aditivos que `create_tp_transfer`.
+        commit: bool = True,
+        source_type: Optional[str] = None,
+        source_id: Optional[UUID] = None,
     ) -> MoneyMovement:
         """Ajuste debito: saldo baja. Flexible — puede acercar o alejar de cero."""
         tp = self._validate_third_party(db, data.third_party_id, organization_id)
@@ -1296,10 +1314,14 @@ class CRUDMoneyMovement:
             movement_type="tp_adjustment_debit", amount=data.amount,
             account_id=None, date=data.date, description=data.description,
             third_party_id=data.third_party_id, notes=data.notes, user_id=user_id,
+            source_type=source_type, source_id=source_id,
         )
         movement.adjustment_class = data.adjustment_class
 
         tp.current_balance -= data.amount
+        if not commit:
+            db.flush()
+            return movement
         db.commit()
         db.refresh(movement)
         return movement

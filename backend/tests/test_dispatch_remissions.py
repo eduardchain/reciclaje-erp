@@ -66,8 +66,9 @@ LOGISTICS = [
     "dispatch_remissions.view", "dispatch_remissions.manage",
     "config.view_fleet", "config.manage_fleet",
 ]
-# Ninguna clave de plata en las respuestas del modulo.
-PRICE_KEYS = ("price", "amount", "cost", "profit", "balance", "total_value", "commission")
+# Ninguna clave de plata en las respuestas del modulo. `rate` entra en la fase 4:
+# la tarifa por kg del flete muerto es un precio (C1 de QA 2).
+PRICE_KEYS = ("price", "amount", "cost", "profit", "balance", "total_value", "commission", "rate")
 
 
 # --------------------------------------------------------------- fixtures ---
