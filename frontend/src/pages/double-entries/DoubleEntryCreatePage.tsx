@@ -1,5 +1,5 @@
-import { useState, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useMemo, useEffect } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,13 +13,15 @@ import { EntitySelect } from "@/components/shared/EntitySelect";
 import { PriceSuggestion } from "@/components/shared/PriceSuggestion";
 import { FormLineGrid, lineLabelClass } from "@/components/shared/FormLineGrid";
 import { useCreateDoubleEntry } from "@/hooks/useDoubleEntries";
+import { useCreateRemissionDoubleEntry, useRemission } from "@/hooks/useDispatchRemissions";
+import { prefillDoubleEntry } from "@/utils/remissionLiquidation";
 import { useSimilarDoubleEntryGuard } from "@/hooks/useSimilarDoubleEntryGuard";
 import { SimilarDoubleEntryDialog } from "@/components/double-entries/SimilarDoubleEntryDialog";
 import { usePriceSuggestions } from "@/hooks/usePriceSuggestions";
 import { useSuppliers, usePayableProviders, useCustomers, useMaterials } from "@/hooks/useMasterData";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { formatCurrency, toLocalDateInput } from "@/utils/formatters";
-import { ROUTES } from "@/utils/constants";
+import { buildRoute, ROUTES } from "@/utils/constants";
 import { usePermissions } from "@/hooks/usePermissions";
 import { cn } from "@/utils";
 import type { DoubleEntryLineCreate } from "@/types/double-entry";
@@ -60,7 +62,7 @@ export default function DoubleEntryCreatePage() {
     const u = materials.find((m) => m.id === materialId)?.default_unit;
     return u ? ` (${u})` : "";
   };
-  const { getSuggestedPrice } = usePriceSuggestions();
+  const { getSuggestedPrice, priceMap } = usePriceSuggestions();
 
   const [lines, setLines] = useState<LineFormData[]>([createEmptyLine()]);
   const [supplierId, setSupplierId] = useState("");
@@ -71,6 +73,54 @@ export default function DoubleEntryCreatePage() {
   const [notes, setNotes] = useState("");
   const [commissions, setCommissions] = useState<CommissionFormData[]>([]);
   const [autoLiquidate, setAutoLiquidate] = useState(false);
+
+  // Desde una remisión de despacho (`?remission=&supplier=`): se precarga y se
+  // guarda por el módulo, que amarra la doble partida en la misma transacción.
+  // Sin el parámetro no se pide nada nuevo.
+  const [searchParams] = useSearchParams();
+  const remissionId = searchParams.get("remission");
+  const remissionSupplier = searchParams.get("supplier") ?? "";
+  const { data: remission, isError: remissionError } = useRemission(remissionId ?? undefined);
+  const createLinked = useCreateRemissionDoubleEntry();
+  const [prefill, setPrefill] = useState<{ usedDispatched: string[]; missing: string[] } | null>(null);
+  const [pricesPending, setPricesPending] = useState(false);
+
+  useEffect(() => {
+    if (!remission || prefill || !materialsData || !customersData) return;
+    const result = prefillDoubleEntry(
+      remission.lines,
+      remissionSupplier,
+      (materialId) => materialsData.items.find((m) => m.id === materialId)?.default_unit,
+    );
+    if (result.lines.length > 0) {
+      setLines(result.lines.map((l) => ({ ...createEmptyLine(), ...l })));
+      setPricesPending(true);
+    }
+    setSupplierId(remissionSupplier);
+    if (customersData.items.some((c) => c.id === remission.third_party_id)) {
+      setCustomerId(remission.third_party_id ?? "");
+    }
+    setDate(remission.date.slice(0, 10));
+    setVehiclePlate(remission.plate ?? "");
+    setInvoiceNumber(remission.invoice_number ?? "");
+    setNotes(`Remisión ${remission.doc_type} ${remission.number}`);
+    setPrefill(result);
+  }, [remission, prefill, materialsData, customersData, remissionSupplier]);
+
+  // Los precios de lista pueden llegar después que la remisión.
+  useEffect(() => {
+    if (!pricesPending || Object.keys(priceMap).length === 0) return;
+    setLines((prev) => prev.map((l) => ({
+      ...l,
+      purchase_unit_price: l.purchase_unit_price || getSuggestedPrice(l.material_id, "purchase") || 0,
+      sale_unit_price: l.sale_unit_price || getSuggestedPrice(l.material_id, "sale") || 0,
+    })));
+    setPricesPending(false);
+  }, [pricesPending, priceMap, getSuggestedPrice]);
+
+  const backRoute = remissionId
+    ? buildRoute(ROUTES.DISPATCH_REMISSION_DETAIL, { id: remissionId })
+    : ROUTES.DOUBLE_ENTRIES;
 
   const updateLine = (key: number, field: keyof DoubleEntryLineCreate, value: string | number) => {
     setLines((prev) => prev.map((l) => l._key === key ? { ...l, [field]: value } : l));
@@ -114,24 +164,28 @@ export default function DoubleEntryCreatePage() {
     customerId &&
     supplierId !== customerId &&
     date &&
-    commissions.every((c) => c.third_party_id && c.concept && c.commission_value > 0);
+    commissions.every((c) => c.third_party_id && c.concept && c.commission_value > 0) &&
+    (!remissionId || !!prefill);
 
   const doCreate = () => {
-    create.mutate(
-      {
-        lines: lines.map(({ _key, ...rest }) => rest),
-        supplier_id: supplierId,
-        customer_id: customerId,
-        date,
-        invoice_number: invoiceNumber || null,
-        vehicle_plate: vehiclePlate || null,
-        notes: notes || null,
-        commissions: commissions.map(({ _key, ...rest }) => rest),
-        auto_liquidate: autoLiquidate,
-      },
-      { onSuccess: (de) => navigate(`/double-entries/${de.id}`) },
-    );
+    const data = {
+      lines: lines.map(({ _key, ...rest }) => rest),
+      supplier_id: supplierId,
+      customer_id: customerId,
+      date,
+      invoice_number: invoiceNumber || null,
+      vehicle_plate: vehiclePlate || null,
+      notes: notes || null,
+      commissions: commissions.map(({ _key, ...rest }) => rest),
+      auto_liquidate: autoLiquidate,
+    };
+    if (remissionId) {
+      createLinked.mutate({ id: remissionId, data }, { onSuccess: () => navigate(backRoute) });
+      return;
+    }
+    create.mutate(data, { onSuccess: (de) => navigate(`/double-entries/${de.id}`) });
   };
+  const saving = create.isPending || createLinked.isPending;
 
   const handleSubmit = () => {
     if (!canSubmit) return;
@@ -151,8 +205,31 @@ export default function DoubleEntryCreatePage() {
   return (
     <div className="space-y-6">
       <PageHeader title="Nueva Doble Partida" description="Operacion Pasa Mano (compra + venta simultanea)">
-        <Button variant="outline" onClick={() => navigate(ROUTES.DOUBLE_ENTRIES)}><ArrowLeft className="h-4 w-4 mr-2" />Volver</Button>
+        <Button variant="outline" onClick={() => navigate(backRoute)}><ArrowLeft className="h-4 w-4 mr-2" />Volver</Button>
       </PageHeader>
+
+      {remissionId && (
+        <div className="rounded-md border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900 space-y-1">
+          {remissionError ? (
+            <p className="text-red-700">No se pudo leer la remisión. Vuelva a abrir «Crear pasa mano» desde ella.</p>
+          ) : !prefill ? (
+            <p>Cargando la remisión…</p>
+          ) : (
+            <>
+              <p>
+                Desde la remisión {remission?.doc_type} {remission?.number}: el proveedor queda fijo y el pasa mano
+                queda amarrado a ella. Revise cantidades y precios.
+              </p>
+              {prefill.usedDispatched.length > 0 && (
+                <p className="text-amber-800">Sin peso recibido, se puso lo despachado: {prefill.usedDispatched.join(", ")}.</p>
+              )}
+              {prefill.missing.length > 0 && (
+                <p className="text-amber-800">Escriba la cantidad de: {prefill.missing.join(", ")}.</p>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {/* Datos Generales */}
       <Card className="shadow-sm">
@@ -161,7 +238,7 @@ export default function DoubleEntryCreatePage() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Proveedor *</Label>
-              <EntitySelect value={supplierId} onChange={setSupplierId} options={suppliers.map((s) => ({ id: s.id, label: s.name }))} placeholder="Seleccionar proveedor..." />
+              <EntitySelect value={supplierId} onChange={setSupplierId} options={suppliers.map((s) => ({ id: s.id, label: s.name }))} placeholder="Seleccionar proveedor..." disabled={!!remissionId} />
             </div>
             <div>
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Cliente *</Label>
@@ -357,8 +434,8 @@ export default function DoubleEntryCreatePage() {
 
       <div className="sticky bottom-0 bg-white/95 backdrop-blur-sm border-t border-slate-100 py-4 -mx-3 px-3 md:-mx-6 md:px-6 mt-6 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="flex flex-col sm:flex-row sm:justify-end gap-2">
-          <Button variant="outline" onClick={() => navigate(ROUTES.DOUBLE_ENTRIES)} className="w-full sm:w-auto">Cancelar</Button>
-          <Button onClick={handleSubmit} disabled={!canSubmit || create.isPending || similar.checking} className="bg-emerald-600 hover:bg-emerald-700 w-full sm:w-auto">{similar.checking ? "Verificando..." : create.isPending ? "Creando..." : autoLiquidate ? "Crear y Liquidar" : "Crear Doble Partida"}</Button>
+          <Button variant="outline" onClick={() => navigate(backRoute)} className="w-full sm:w-auto">Cancelar</Button>
+          <Button onClick={handleSubmit} disabled={!canSubmit || saving || similar.checking} className="bg-emerald-600 hover:bg-emerald-700 w-full sm:w-auto">{similar.checking ? "Verificando..." : saving ? "Creando..." : autoLiquidate ? "Crear y Liquidar" : "Crear Doble Partida"}</Button>
         </div>
       </div>
 

@@ -1,6 +1,6 @@
 # Plan — Módulo de remisiones de despacho (Reciclajes Nacionales, Costa)
 
-Autor: Eco Coder 2 · 10-dic · base `ecc4d82` · v1.4 · nivel lógica · v1.2 con GO de QA 2 y autorización de Daniel (relevada por el Coordinador, opciones O1–O3 recomendadas); adenda §9 con GO de QA 2 salvo 9.4, que se cambió por su opción A (v1.4, pendiente de su lectura)
+Autor: Eco Coder 2 · 10-dic · base `ecc4d82` · v1.4 · nivel lógica · v1.2 con GO de QA 2 y autorización de Daniel (relevada por el Coordinador, opciones O1–O3 recomendadas); adenda §9 con GO de QA 2 salvo 9.4, que se cambió por su opción A (v1.4, pendiente de su lectura). v1.5: adenda §10, amarrar un pasa mano existente (decisión de Daniel del 10-dic, relevada por el Coordinador), pendiente de QA 2; no se construye sin su GO
 
 Fuente del alcance: `~/sac-evidencia/2026-12-10/remisiones-costa/borrador-requerimiento.md`, sección «Requerimiento para el plan», con las respuestas de Gustavo del 10-dic. Además se leyeron la transcripción del 7-dic y el Excel (con `openpyxl`, sin ejecutar la macro; no se commitea).
 
@@ -175,3 +175,50 @@ El **despachado de un renglón** se define una sola vez (`net_kg`): lleno − va
 **9.6 Tests.** Arnés de las funciones puras (reparto del recibido y fila del impreso) con los números de la 6744 (bodega 7.170, recibido 30.550 → proveedor 23.380; V 18.310, L 49.600, neto 31.290), cada rama de «no reparte», el caso en que llega más de lo despachado, el grupo cuyos pesos no cuadran, y su plantado. Backend: totales vacíos si falta un renglón; 422 con los tres pesos; diferencia positiva.
 
 No queda pregunta para Gustavo: no hay compartidas con dos proveedores.
+
+## 10. Adenda (v1.5) — Amarrar un pasa mano existente
+
+Daniel, 10-dic (relevado por el Coordinador): opción (a), como «Amarrar venta», **dentro de la fase 2**. Caso: el viaje 6744 ya tiene su doble partida registrada (la 935) y hoy la remisión solo permite crear una nueva.
+
+**10.1 La lista.** En la tarjeta «Pasa mano», por cada proveedor de la remisión sin pasa mano vivo: «Amarrar existente», junto a «Crear pasa mano». Ofrece:
+- dobles partidas de la organización, **de ese proveedor**, no canceladas (registradas y liquidadas), que no estén en otra remisión no anulada;
+- por defecto, con fecha a **±15 días** de la fecha de la remisión (6744: remisión 25-nov, DP 935 27-nov). Las fechas se pueden cambiar; **al buscar por número o factura la ventana no aplica**;
+- orden: primero las de la **misma placa** (comparada en mayúsculas, sin espacios ni guiones: «SWN 565» = «SWN-565»), después la fecha más cercana y el número;
+- **sin filtro por material**: se avisa (10.2), no se esconde;
+- columnas: número, fecha, cliente, placa, factura, estado, materiales y kg. **Sin precios** (lectura propia del módulo, como «ventas sin remisión»). Máximo 50 filas y el total.
+
+**10.2 Si no cuadra: avisa, no bloquea.** Bloquea solo lo que haría falso el vínculo:
+- 404: la doble partida o la remisión no son de la organización;
+- 400: remisión anulada; doble partida cancelada; su proveedor no tiene renglones en la remisión;
+- 409: la remisión ya tiene un pasa mano vivo de ese proveedor; la doble partida está en otra remisión no anulada (la nombra).
+
+Avisos:
+- **kilos** (persistente en el detalle, como el de bodega contra la venta, y en la respuesta): por material, los renglones de ese proveedor (recibido; si falta, despachado — la regla que precarga «Crear pasa mano») contra la cantidad de la doble partida. Solo materiales en kg; si a un renglón le faltan los dos pesos, ese material no se compara. Vale para toda doble partida viva amarrada, venga de «Crear» o de «Amarrar»;
+- **cliente** (en la respuesta): si la remisión tiene tercero al que se carga y la doble partida es de otro cliente, los nombra a los dos.
+
+Amarrar **no escribe nada** en la doble partida, en sus compra y venta internas, en saldos ni en inventario: solo crea la fila del vínculo.
+
+**10.3 Desamarrar: sí**, con «Quitar» en cada pasa mano amarrado y confirmación. Borra solo el vínculo; la doble partida no se toca ni se cancela, y queda disponible para otra remisión. También vale para las creadas desde la remisión. En una remisión anulada, 400.
+
+**Permiso:** amarrar, desamarrar y ver la lista piden **`dispatch_remissions.manage`**, sin `double_entries.*`, igual que amarrar una venta no pide `sales.*`. La lista no lleva precios.
+
+**10.4 Una doble partida, una remisión.** Ya existe `UNIQUE (double_entry_id)` en la tabla del vínculo (migración `f4b6d8e0a2c5`): **sin cambio de modelo**. El servicio responde 409 nombrando la otra remisión; si el vínculo viejo es de una remisión **anulada**, se mueve (se borra ese y se crea el nuevo en la misma transacción), como una venta vuelve a quedar libre al anular su remisión. Consecuencia declarada: la anulada deja de mostrar ese pasa mano. Se bloquea la fila de la remisión (`FOR UPDATE`), como en «Crear pasa mano»; dos amarres simultáneos de la misma doble partida los para la UNIQUE y se traducen a 409.
+
+**10.5 Valor en camino (fase 3).** La regla de §4 no cambia: en camino = renglones de proveedor de remisiones no anuladas **sin pasa mano vivo de ese proveedor**, venga de «Crear» o de «Amarrar». Amarrar saca de «en camino» todos los renglones de ese proveedor en esa remisión, aunque los kilos no cuadren (queda el aviso en el detalle); quitar el vínculo o cancelar la doble partida los devuelve. Una doble partida sin remisión no está en «en camino», porque ese valor sale de las remisiones.
+
+**10.6 API.**
+- `GET /dispatch-remissions/{id}/double-entry-candidates?supplier_id=&date_from=&date_to=&search=`
+- `PUT /dispatch-remissions/{id}/double-entries/{double_entry_id}` → la remisión, con `warnings`
+- `DELETE /dispatch-remissions/{id}/double-entries/{double_entry_id}` → la remisión
+- Cada pasa mano de la respuesta gana `mismatch` (lista por material; vacía si cuadra o está cancelada).
+
+**10.7 Tests y gates.**
+- amarrar una registrada y una liquidada; saldos, stock y movimientos iguales antes y después, y la doble partida igual;
+- la lista: no salen canceladas, de otro proveedor, de otra organización ni las de otra remisión viva; sí la de una remisión anulada; la ventana de ±15 días y la búsqueda fuera de ella; la misma placa primero con «SWN 565» contra «SWN-565»;
+- cada 404, 400 y 409; la UNIQUE insertando por fuera del servicio;
+- aviso de kilos (cuadra, no cuadra, falta el peso, material por unidad) y de cliente, leídos de la respuesta HTTP;
+- quitar deja la doble partida viva y disponible; permisos (con `manage` sí, solo con `view` no, con control positivo);
+- ninguna clave de precio en la lista ni en el detalle; rutas nuevas fuera del alcance de recolector;
+- matriz de plantado commiteada antes de plantar; dirigidas; golden medido; capturas a 1440 y 390 con la 6744. Sin migración nueva.
+
+**10.8 Para la demo.** En la lista de la 6744 sale la DP **935** (liquidada). La **985**, igual a ella, quedó cancelada el 10-dic a las 12:32 (`coder2-dp-repetida/estado_dp_prod.log`, 12:46), así que no sale con un dump posterior.

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   dispatchRemissionService,
+  type DoubleEntryCandidateFilters,
   type PendingSalesFilters,
   type RemissionFilters,
 } from "@/services/dispatchRemissions";
@@ -13,7 +14,8 @@ import type {
   RemissionUpdate,
 } from "@/types/dispatch-remission";
 import { getApiErrorMessage } from "@/utils/formatters";
-import { invalidateAfterDispatchRemission } from "@/utils/queryInvalidation";
+import { invalidateAfterDispatchRemission, invalidateAfterDoubleEntry } from "@/utils/queryInvalidation";
+import type { DoubleEntryCreate } from "@/types/double-entry";
 
 const KEY = "dispatch-remissions";
 
@@ -137,6 +139,32 @@ export function useSetRemissionThirdParty() {
   );
 }
 
+export function useRemissionDoubleEntryCandidates(id: string, filters: DoubleEntryCandidateFilters) {
+  return useQuery({
+    queryKey: [KEY, "double-entry-candidates", id, filters],
+    queryFn: () => dispatchRemissionService.doubleEntryCandidates(id, filters),
+    retry: false,
+  });
+}
+
+export function useAttachRemissionDoubleEntry() {
+  return useRemissionMutation(
+    ({ id, doubleEntryId }: { id: string; doubleEntryId: string }) =>
+      dispatchRemissionService.attachDoubleEntry(id, doubleEntryId),
+    () => "Pasa mano amarrado",
+    "Error al amarrar el pasa mano",
+  );
+}
+
+export function useDetachRemissionDoubleEntry() {
+  return useRemissionMutation(
+    ({ id, doubleEntryId }: { id: string; doubleEntryId: string }) =>
+      dispatchRemissionService.detachDoubleEntry(id, doubleEntryId),
+    () => "Pasa mano quitado de la remisión",
+    "Error al quitar el pasa mano",
+  );
+}
+
 function useCatalogMutation<V>(mutationFn: (vars: V) => Promise<unknown>, message: string) {
   const qc = useQueryClient();
   return useMutation({
@@ -167,4 +195,23 @@ export function useSaveDestination() {
         : dispatchRemissionService.createDestination(data as DeliveryDestinationInput),
     "Destino guardado",
   );
+}
+
+/** El pasa mano de un proveedor de la remisión (una sola transacción en el servidor). */
+export function useCreateRemissionDoubleEntry() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, data }: { id: string; data: DoubleEntryCreate }) =>
+      dispatchRemissionService.createDoubleEntry(id, data),
+    onSuccess: (r) => {
+      invalidateAfterDoubleEntry(qc);
+      toast.success(
+        `Pasa mano #${r.double_entry_number} ${r.status === "liquidated" ? "creado y liquidado" : "registrado"}`,
+      );
+      r.warnings.forEach((w) => toast.warning(w, { duration: 8000 }));
+    },
+    onError: (error: unknown) => {
+      toast.error(getApiErrorMessage(error, "Error al registrar el pasa mano"));
+    },
+  });
 }

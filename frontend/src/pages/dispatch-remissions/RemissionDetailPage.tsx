@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { AlertTriangle, ArrowLeft, FileDown, Link2, Pencil, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowLeft, FileDown, Link2, Pencil, Plus, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -19,6 +19,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import {
   useAnnulRemission,
   useAttachRemissionSale,
+  useDetachRemissionDoubleEntry,
   useDetachRemissionSale,
   usePendingRemissionSales,
   useRemission,
@@ -30,9 +31,11 @@ import { buildRoute, ROUTES } from "@/utils/constants";
 import { formatDate, formatDateTime, formatWeight } from "@/utils/formatters";
 import { exportRemissionPDF } from "@/utils/remissionPdf";
 import { LINE_SOURCE_LABELS, type Remission } from "@/types/dispatch-remission";
+import { AttachDoubleEntryDialog } from "./AttachDoubleEntryDialog";
 import { RemissionStatusBadge } from "./RemissionStatusBadge";
 
 const SALE_STATUS = { registered: "Registrada", liquidated: "Liquidada", cancelled: "Cancelada" } as const;
+const ENTRY_STATUS = { registered: "Registrado", liquidated: "Liquidado", cancelled: "Cancelado" } as const;
 const kg = (v: number | null) => (v === null ? "—" : formatWeight(v));
 const diff = (v: number | null) =>
   v === null ? "—" : `${v > 0 ? "+" : ""}${formatWeight(v)}`;
@@ -93,10 +96,13 @@ export default function RemissionDetailPage() {
   const annul = useAnnulRemission();
   const detach = useDetachRemissionSale();
   const setThirdParty = useSetRemissionThirdParty();
+  const detachEntry = useDetachRemissionDoubleEntry();
 
   const [annulOpen, setAnnulOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [attachOpen, setAttachOpen] = useState(false);
+  const [attachSupplier, setAttachSupplier] = useState<{ id: string; name: string } | null>(null);
+  const [removeEntry, setRemoveEntry] = useState<{ id: string; number: number } | null>(null);
   // null = sin editar; "" o un id mientras se elige.
   const [chosen, setChosen] = useState<string | null>(null);
 
@@ -114,6 +120,13 @@ export default function RemissionDetailPage() {
     customerOptions.push({ id: remission.third_party_id, label: remission.third_party_name ?? "" });
   }
   const orgName = organizations.find((o) => o.id === organizationId)?.name ?? "";
+  // Proveedores de la carga sin un pasa mano vigente (uno por proveedor).
+  const suppliers = new Map(
+    remission.lines.filter((l) => l.supplier_id).map((l) => [l.supplier_id as string, l.supplier_name ?? ""]),
+  );
+  const pendingSuppliers = [...suppliers].filter(
+    ([supplierId]) => !remission.double_entries.some((d) => d.supplier_id === supplierId && d.status !== "cancelled"),
+  );
 
   return (
     <div className="space-y-4">
@@ -243,6 +256,24 @@ export default function RemissionDetailPage() {
                       <li key={l.material_id}>{l.material_name}: {formatWeight(l.quantity, l.unit)}</li>
                     ))}
                   </ul>
+                  {remission.sale_mismatch.map((m) => (
+                    <p key={m.material_id} className="flex items-start gap-1.5 text-amber-700">
+                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                      {m.material_name}: de bodega salen {formatWeight(m.remission_kg)} y la venta tiene{" "}
+                      {formatWeight(m.sale_quantity)}.
+                    </p>
+                  ))}
+                  {open && sale.status === "registered" && hasPermission("sales.liquidate") && (
+                    <Button
+                      size="sm"
+                      className="bg-emerald-600 hover:bg-emerald-700 w-full sm:w-auto sm:mr-2"
+                      onClick={() =>
+                        navigate(`${buildRoute(ROUTES.SALE_LIQUIDATE, { id: sale.id })}?remission=${remission.id}`)
+                      }
+                    >
+                      Liquidar venta
+                    </Button>
+                  )}
                   {canManage && (
                     <Button size="sm" variant="outline" disabled={detach.isPending} onClick={() => detach.mutate(remission.id)}>
                       Quitar venta
@@ -261,6 +292,82 @@ export default function RemissionDetailPage() {
           </Card>
         </div>
       </div>
+
+      {(suppliers.size > 0 || remission.double_entries.length > 0) && (
+        <Card>
+          <CardHeader><CardTitle className="text-base">Pasa mano</CardTitle></CardHeader>
+          <CardContent className="space-y-2 text-sm">
+            {remission.double_entries.map((d) => (
+              <div
+                key={d.id}
+                className={`rounded-md border border-slate-200 p-2 ${d.status === "cancelled" ? "text-slate-400" : ""}`}
+              >
+                <p className="font-medium">
+                  {hasPermission("double_entries.view") ? (
+                    <Link
+                      className={d.status === "cancelled" ? "hover:underline" : "text-emerald-700 hover:underline"}
+                      to={buildRoute(ROUTES.DOUBLE_ENTRY_DETAIL, { id: d.id })}
+                    >
+                      Pasa mano #{d.double_entry_number}
+                    </Link>
+                  ) : (
+                    `Pasa mano #${d.double_entry_number}`
+                  )}
+                  {" · "}{ENTRY_STATUS[d.status]} · {formatDate(d.date)}
+                </p>
+                <p className="break-words">{d.supplier_name} → {d.customer_name}</p>
+                <p>{d.lines.map((l) => `${l.material_name} ${formatWeight(l.quantity, l.unit)}`).join(" · ")}</p>
+                {d.mismatch.map((m) => (
+                  <p key={m.material_id} className="flex items-start gap-1.5 text-amber-700">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    {m.material_name}: la remisión dice {formatWeight(m.remission_kg)} y el pasa mano tiene{" "}
+                    {formatWeight(m.double_entry_quantity)}.
+                  </p>
+                ))}
+                {canManage && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="mt-2 w-full sm:w-auto"
+                    onClick={() => setRemoveEntry({ id: d.id, number: d.double_entry_number })}
+                  >
+                    Quitar
+                  </Button>
+                )}
+              </div>
+            ))}
+            {pendingSuppliers.map(([supplierId, name]) => (
+              <div key={supplierId} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <span className="text-slate-600">{name}: sin pasa mano.</span>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  {canManage && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="w-full sm:w-auto"
+                      onClick={() => setAttachSupplier({ id: supplierId, name })}
+                    >
+                      <Link2 className="h-4 w-4 mr-2" /> Amarrar existente
+                    </Button>
+                  )}
+                  {open && hasPermission("double_entries.create") && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="w-full sm:w-auto"
+                      onClick={() =>
+                        navigate(`${ROUTES.DOUBLE_ENTRIES_NEW}?remission=${remission.id}&supplier=${supplierId}`)
+                      }
+                    >
+                      <Plus className="h-4 w-4 mr-2" /> Crear pasa mano
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader><CardTitle className="text-base">Carga</CardTitle></CardHeader>
@@ -330,6 +437,29 @@ export default function RemissionDetailPage() {
       </Card>
 
       {attachOpen && <AttachSaleDialog remission={remission} onClose={() => setAttachOpen(false)} />}
+      {attachSupplier && (
+        <AttachDoubleEntryDialog
+          remission={remission}
+          supplierId={attachSupplier.id}
+          supplierName={attachSupplier.name}
+          onClose={() => setAttachSupplier(null)}
+        />
+      )}
+      <ConfirmDialog
+        open={removeEntry !== null}
+        onOpenChange={(isOpen) => !isOpen && setRemoveEntry(null)}
+        title={`Quitar el pasa mano #${removeEntry?.number}`}
+        description="Solo se quita de la remisión: el pasa mano no se toca ni se cancela."
+        confirmLabel="Quitar"
+        loading={detachEntry.isPending}
+        onConfirm={() =>
+          removeEntry &&
+          detachEntry.mutate(
+            { id: remission.id, doubleEntryId: removeEntry.id },
+            { onSuccess: () => setRemoveEntry(null) },
+          )
+        }
+      />
 
       <ConfirmDialog
         open={annulOpen}

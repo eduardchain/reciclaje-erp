@@ -1,10 +1,12 @@
 """Servicio de las remisiones de despacho (Costa).
 
-Plan: docs/planes/plan-remisiones-costa.md §2.
+Plan: docs/planes/plan-remisiones-costa.md §2 y §10.
 
-La remision NO mueve inventario, saldos ni utilidad. Lo unico que escribe fuera
-de sus tablas es el CLIENTE de una venta registrada, y siempre por
-`sale.update` (que no mueve plata hasta liquidar).
+La remision no mueve inventario. Fuera de sus tablas escribe dos cosas, siempre
+por los servicios de siempre: el CLIENTE de una venta registrada (`sale.update`,
+que no mueve plata hasta liquidar) y la doble partida que se registra desde ella
+(`double_entry.create`, con sus reglas). Amarrar una que ya existe solo crea el
+vinculo.
 """
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from decimal import Decimal
@@ -20,8 +22,10 @@ from app.models.dispatch_remission import (
     BillingCompany,
     DeliveryDestination,
     DispatchRemission,
+    DispatchRemissionDoubleEntry,
     DispatchRemissionLine,
 )
+from app.models.double_entry import DoubleEntry, DoubleEntryLine
 from app.models.fleet import Driver
 from app.models.material import Material
 from app.models.sale import Sale, SaleLine
@@ -37,7 +41,9 @@ from app.schemas.dispatch_remission import (
     RemissionUpdate,
     _check_dead_freight,
 )
+from app.schemas.double_entry import DoubleEntryCreate
 from app.schemas.sale import SaleFullUpdate
+from app.services.double_entry import double_entry as double_entry_service
 from app.services.remission_book import remission_key, remission_order
 from app.services.retention_entities import normalize_entity_name
 from app.services.sale import crud_sale as sale_service
@@ -45,8 +51,12 @@ from app.services.third_party import third_party as third_party_service
 from app.utils.dates import business_today
 
 LIVE_SALE_INDEX = "uq_dispatch_remissions_live_sale"
+LINK_UNIQUE = "uq_dispatch_remission_double_entries_entry"
 # «Ventas sin remision»: las liquidadas de estos ultimos dias (las registradas, todas).
 PENDING_LIQUIDATED_DAYS = 30
+# Candidatas a amarrar: dobles partidas a estos dias de la fecha de la remision.
+CANDIDATE_WINDOW_DAYS = 15
+CANDIDATE_LIMIT = 50
 # Textos del encabezado que se pueden borrar mandando null.
 OPTIONAL_TEXTS = (
     "driver_name", "driver_document", "driver_phone", "plate", "vehicle_type", "origin",
@@ -69,6 +79,107 @@ def _day_end(d: date) -> datetime:
 
 def _label(r: DispatchRemission) -> str:
     return f"{r.doc_type} {r.number}"
+
+
+def charged_third_party(remission: DispatchRemission):
+    """Tercero al que se carga el despacho: el cliente de la venta, o el guardado."""
+    return remission.sale.customer if remission.sale is not None else remission.third_party
+
+
+def live_double_entry_of(remission: DispatchRemission, supplier_id: UUID) -> Optional[DoubleEntry]:
+    """El pasa mano VIVO (no cancelado) de ese proveedor en la remision.
+
+    Es la UNICA definicion: la usan «Crear», «Amarrar», la lista de candidatas y,
+    en la fase 3, el valor en camino.
+    """
+    return next(
+        (
+            link.double_entry
+            for link in remission.double_entry_links
+            if link.double_entry.supplier_id == supplier_id and link.double_entry.status != "cancelled"
+        ),
+        None,
+    )
+
+
+def _kg_differences(materials: dict, weighed: dict, other: dict, unknown: set) -> list[tuple]:
+    """Materiales en kg cuyo peso en la remision no es la cantidad del otro lado.
+
+    Recorre la UNION de los dos lados: un material que esta en uno solo sale con
+    0 en el otro. Los de peso incompleto no se comparan: una suma parcial acusaria
+    una diferencia que no es.
+    """
+    rows = []
+    for material_id, material in materials.items():
+        if material_id in unknown or ((material.default_unit if material else None) or "kg") != "kg":
+            continue
+        remission_kg = weighed.get(material_id, Decimal("0"))
+        quantity = other.get(material_id, Decimal("0"))
+        if remission_kg != quantity:
+            rows.append((material_id, material.name if material else None, remission_kg, quantity))
+    return sorted(rows, key=lambda row: (row[1] or "", str(row[0])))
+
+
+def sale_mismatch(remission: DispatchRemission) -> list[dict]:
+    """Materiales cuyos kilos de BODEGA no son los de la venta amarrada."""
+    sale = remission.sale
+    if sale is None or sale.status == "cancelled":
+        return []
+    materials, weighed, sold, unknown = {}, {}, {}, set()
+    for line in remission.lines:
+        if line.source != "bodega":
+            continue
+        materials[line.material_id] = line.material
+        if line.net_kg is None:
+            unknown.add(line.material_id)
+        else:
+            weighed[line.material_id] = weighed.get(line.material_id, Decimal("0")) + line.net_kg
+    for line in sale.lines:
+        materials[line.material_id] = line.material
+        sold[line.material_id] = sold.get(line.material_id, Decimal("0")) + line.quantity
+    return [
+        {"material_id": material_id, "material_name": name,
+         "remission_kg": float(remission_kg), "sale_quantity": float(quantity)}
+        for material_id, name, remission_kg, quantity in _kg_differences(materials, weighed, sold, unknown)
+    ]
+
+
+def double_entry_mismatch(remission: DispatchRemission, entry: DoubleEntry) -> list[dict]:
+    """Materiales cuyos kilos del proveedor en la remision no son los del pasa mano.
+
+    El peso de cada renglon es el mismo que precarga «Crear pasa mano»
+    (`prefillDoubleEntry`): el recibido; si falta, el despachado.
+    """
+    if entry.status == "cancelled":
+        return []
+    materials, weighed, billed, unknown = {}, {}, {}, set()
+    for line in remission.lines:
+        if line.source != "proveedor" or line.supplier_id != entry.supplier_id:
+            continue
+        materials[line.material_id] = line.material
+        weight = line.received_kg if line.received_kg is not None else line.net_kg
+        if weight is None:
+            unknown.add(line.material_id)
+        else:
+            weighed[line.material_id] = weighed.get(line.material_id, Decimal("0")) + weight
+    for line in entry.lines:
+        materials[line.material_id] = line.material
+        billed[line.material_id] = billed.get(line.material_id, Decimal("0")) + line.quantity
+    return [
+        {"material_id": material_id, "material_name": name,
+         "remission_kg": float(remission_kg), "double_entry_quantity": float(quantity)}
+        for material_id, name, remission_kg, quantity in _kg_differences(materials, weighed, billed, unknown)
+    ]
+
+
+def _kg(value: float) -> str:
+    """Kilos como se leen aca: 23380.5 -> «23.380,5»."""
+    text = f"{value:,.3f}".rstrip("0").rstrip(".")
+    return text.translate(str.maketrans(",.", ".,"))
+
+
+def _plate(value: Optional[str]) -> str:
+    return "".join(ch for ch in (value or "").upper() if ch not in " -")
 
 
 class DispatchRemissionService:
@@ -186,6 +297,16 @@ class DispatchRemissionService:
                 selectinload(DispatchRemission.sale).selectinload(Sale.warehouse),
                 selectinload(DispatchRemission.lines).selectinload(DispatchRemissionLine.material),
                 selectinload(DispatchRemission.lines).selectinload(DispatchRemissionLine.supplier),
+                *(
+                    selectinload(DispatchRemission.double_entry_links)
+                    .selectinload(DispatchRemissionDoubleEntry.double_entry)
+                    .selectinload(loader)
+                    for loader in (DoubleEntry.supplier, DoubleEntry.customer)
+                ),
+                selectinload(DispatchRemission.double_entry_links)
+                .selectinload(DispatchRemissionDoubleEntry.double_entry)
+                .selectinload(DoubleEntry.lines)
+                .selectinload(DoubleEntryLine.material),
             )
         )
 
@@ -286,15 +407,22 @@ class DispatchRemissionService:
 
     def annul(
         self, db: Session, remission_id: UUID, reason: str, organization_id: UUID, user_id: UUID
-    ) -> DispatchRemission:
+    ) -> tuple[DispatchRemission, list[str]]:
         remission = self.get(db, remission_id, organization_id)
         self._require_open(remission)
         remission.status = "anulada"
         remission.annulled_reason = reason
         remission.annulled_at = datetime.now(timezone.utc)
         remission.annulled_by = user_id
+        # Anular la remision no cancela sus pasa mano: se avisa.
+        warnings = [
+            f"El pasa mano #{link.double_entry.double_entry_number} de la remision sigue vigente: "
+            "si el viaje no salio, cancelelo en Pasa Mano."
+            for link in remission.double_entry_links
+            if link.double_entry.status != "cancelled"
+        ]
         self._commit(db)
-        return self.get(db, remission.id, organization_id)
+        return self.get(db, remission.id, organization_id), warnings
 
     # ------------------------------------------------------- venta y tercero
 
@@ -410,6 +538,172 @@ class DispatchRemissionService:
         remission.sale = sale
         return warnings
 
+    # ------------------------------------------------------------ pasa mano
+
+    def create_double_entry(
+        self, db: Session, remission_id: UUID, obj_in: DoubleEntryCreate, organization_id: UUID,
+        user_id: UUID, *, warnings_out: list[str],
+    ) -> DoubleEntry:
+        """La doble partida de un proveedor de la remision (y su liquidacion, si
+        se pide) y el amarre, en UNA transaccion.
+
+        La fila de la remision queda bloqueada hasta el commit: dos registros
+        simultaneos para el mismo proveedor se ven.
+        """
+        remission = self._lock(db, remission_id, organization_id)
+        self._require_open(remission)
+        suppliers = self._line_suppliers(remission)
+        if obj_in.supplier_id not in suppliers:
+            raise _err(
+                f"El proveedor del pasa mano no tiene renglones en la remision {_label(remission)}",
+                status.HTTP_400_BAD_REQUEST,
+            )
+        self._require_no_live_double_entry(remission, obj_in.supplier_id)
+        try:
+            double_entry = double_entry_service.create(
+                db, obj_in, organization_id, user_id, warnings_out=warnings_out, commit=False
+            )
+            self._add_double_entry_link(db, organization_id, remission_id, double_entry.id)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        db.refresh(double_entry)
+        return double_entry
+
+    def _add_double_entry_link(
+        self, db: Session, organization_id: UUID, remission_id: UUID, double_entry_id: UUID
+    ) -> None:
+        db.add(DispatchRemissionDoubleEntry(
+            organization_id=organization_id, remission_id=remission_id, double_entry_id=double_entry_id
+        ))
+        db.flush()
+
+    def attach_double_entry(
+        self, db: Session, remission_id: UUID, double_entry_id: UUID, organization_id: UUID
+    ) -> tuple[DispatchRemission, list[str]]:
+        """Amarra una doble partida que ya existe. Solo crea el vinculo: no escribe
+        en la doble partida ni mueve nada. Lo que no cuadra se avisa."""
+        remission = self._lock(db, remission_id, organization_id)
+        self._require_open(remission)
+        entry = db.get(DoubleEntry, double_entry_id)
+        if entry is None or entry.organization_id != organization_id:
+            raise _err("Pasa mano no encontrado", status.HTTP_404_NOT_FOUND)
+        number = entry.double_entry_number
+        if entry.status == "cancelled":
+            raise _err(f"El pasa mano #{number} esta cancelado: no se amarra", status.HTTP_400_BAD_REQUEST)
+        if entry.supplier_id not in self._line_suppliers(remission):
+            raise _err(
+                f"El proveedor del pasa mano #{number} no tiene renglones en la remision {_label(remission)}",
+                status.HTTP_400_BAD_REQUEST,
+            )
+        warnings = self._double_entry_warnings(remission, entry)
+        if any(link.double_entry_id == entry.id for link in remission.double_entry_links):
+            return remission, warnings
+        self._require_no_live_double_entry(remission, entry.supplier_id)
+        previous = db.execute(
+            select(DispatchRemissionDoubleEntry).where(DispatchRemissionDoubleEntry.double_entry_id == entry.id)
+        ).scalar_one_or_none()
+        if previous is not None:
+            holder = db.get(DispatchRemission, previous.remission_id)
+            if holder.status != "anulada":
+                raise _err(
+                    f"El pasa mano #{number} ya esta en la remision {_label(holder)}", status.HTTP_409_CONFLICT
+                )
+            # Se mueve desde la anulada: borrar ANTES de insertar, con flush entre
+            # los dos (en un solo flush el INSERT iria primero y chocaria con la UNIQUE).
+            db.delete(previous)
+            db.flush()
+        try:
+            self._add_double_entry_link(db, organization_id, remission.id, entry.id)
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            if LINK_UNIQUE in str(exc.orig):
+                raise _err("Ese pasa mano ya quedo en otra remision", status.HTTP_409_CONFLICT)
+            raise
+        return self.get(db, remission_id, organization_id), warnings
+
+    def detach_double_entry(
+        self, db: Session, remission_id: UUID, double_entry_id: UUID, organization_id: UUID
+    ) -> DispatchRemission:
+        """Quita solo el vinculo: la doble partida no se toca."""
+        remission = self._lock(db, remission_id, organization_id)
+        self._require_open(remission)
+        link = next(
+            (ln for ln in remission.double_entry_links if ln.double_entry_id == double_entry_id), None
+        )
+        if link is None:
+            raise _err("Ese pasa mano no esta amarrado a la remision", status.HTTP_404_NOT_FOUND)
+        db.delete(link)
+        db.commit()
+        db.expire_all()
+        return self.get(db, remission_id, organization_id)
+
+    def double_entry_candidates(
+        self, db: Session, remission_id: UUID, organization_id: UUID, *, supplier_id: UUID,
+        date_from: Optional[date], date_to: Optional[date], search: Optional[str],
+    ) -> tuple[list[tuple[DoubleEntry, bool]], int]:
+        """Dobles partidas que se pueden amarrar: vivas, de ese proveedor y sin otra
+        remision viva. Primero las de la misma placa, despues la fecha mas cercana."""
+        remission = self.get(db, remission_id, organization_id)
+        self._require_open(remission)
+        if supplier_id not in self._line_suppliers(remission):
+            raise _err(
+                f"Ese proveedor no tiene renglones en la remision {_label(remission)}",
+                status.HTTP_400_BAD_REQUEST,
+            )
+        self._require_no_live_double_entry(remission, supplier_id)
+        taken = (
+            select(DispatchRemissionDoubleEntry.double_entry_id)
+            .join(DispatchRemission, DispatchRemission.id == DispatchRemissionDoubleEntry.remission_id)
+            .where(DispatchRemission.organization_id == organization_id, DispatchRemission.status != "anulada")
+        )
+        filters = [
+            DoubleEntry.organization_id == organization_id,
+            DoubleEntry.supplier_id == supplier_id,
+            DoubleEntry.status != "cancelled",
+            DoubleEntry.id.not_in(taken),
+        ]
+        day = remission.date.date()
+        term = (search or "").strip()
+        if term:
+            # Buscando por numero o factura las fechas no aplican.
+            filters.append(or_(
+                cast(DoubleEntry.double_entry_number, String) == term.lstrip("#"),
+                DoubleEntry.invoice_number.ilike(f"%{term}%"),
+            ))
+        else:
+            window = timedelta(days=CANDIDATE_WINDOW_DAYS)
+            filters.append(DoubleEntry.date >= (date_from or day - window))
+            filters.append(DoubleEntry.date <= (date_to or day + window))
+        entries = db.execute(
+            select(DoubleEntry)
+            .where(*filters)
+            .options(
+                selectinload(DoubleEntry.customer),
+                selectinload(DoubleEntry.lines).selectinload(DoubleEntryLine.material),
+            )
+        ).scalars().all()
+        plate = _plate(remission.plate)
+        rows = [(entry, bool(plate) and _plate(entry.vehicle_plate) == plate) for entry in entries]
+        rows.sort(key=lambda row: (not row[1], abs((row[0].date - day).days), -row[0].double_entry_number))
+        return rows[:CANDIDATE_LIMIT], len(rows)
+
+    def _double_entry_warnings(self, remission: DispatchRemission, entry: DoubleEntry) -> list[str]:
+        number = entry.double_entry_number
+        warnings = [
+            f"{row['material_name']}: la remision dice {_kg(row['remission_kg'])} kg y el pasa mano "
+            f"#{number} tiene {_kg(row['double_entry_quantity'])} kg."
+            for row in double_entry_mismatch(remission, entry)
+        ]
+        third = charged_third_party(remission)
+        if third is not None and third.id != entry.customer_id:
+            warnings.append(
+                f"El pasa mano #{number} es de «{entry.customer.name}» y la remision se carga a «{third.name}»."
+            )
+        return warnings
+
     # ------------------------------------------------------------ lecturas
 
     def pending_sales(
@@ -503,6 +797,31 @@ class DispatchRemissionService:
     def _require_open(self, remission: DispatchRemission) -> None:
         if remission.status == "anulada":
             raise _err("La remision esta anulada", status.HTTP_400_BAD_REQUEST)
+
+    def _lock(self, db: Session, remission_id: UUID, organization_id: UUID) -> DispatchRemission:
+        """La remision con su fila bloqueada hasta el commit: lo que dos usuarios
+        amarren o registren para el mismo proveedor se ve."""
+        locked = db.execute(
+            select(DispatchRemission.id)
+            .where(DispatchRemission.id == remission_id, DispatchRemission.organization_id == organization_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if locked is None:
+            raise _err("Remision no encontrada", status.HTTP_404_NOT_FOUND)
+        return self.get(db, remission_id, organization_id)
+
+    def _line_suppliers(self, remission: DispatchRemission) -> dict:
+        return {ln.supplier_id: ln.supplier.name for ln in remission.lines if ln.supplier_id}
+
+    def _require_no_live_double_entry(self, remission: DispatchRemission, supplier_id: UUID) -> None:
+        other = live_double_entry_of(remission, supplier_id)
+        if other is not None:
+            raise _err(
+                f"La remision ya tiene el pasa mano #{other.double_entry_number} de "
+                f"«{self._line_suppliers(remission)[supplier_id]}»: para registrar o amarrar otro, "
+                "cancele ese o quitelo primero.",
+                status.HTTP_409_CONFLICT,
+            )
 
     def _validate_not_future(self, value: datetime) -> None:
         if value.date() > business_today():

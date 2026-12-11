@@ -3,7 +3,7 @@
 Plan: docs/planes/plan-remisiones-costa.md. Ninguna respuesta de este modulo
 lleva precios: logistica no los ve (tampoco los de la venta amarrada).
 """
-from datetime import datetime
+from datetime import date as CalendarDate, datetime
 from decimal import Decimal
 from typing import Annotated, Literal, Optional
 from uuid import UUID
@@ -266,6 +266,60 @@ class PendingSalesResponse(BaseModel):
     total: int
 
 
+class DoubleEntryMismatch(BaseModel):
+    """Material cuyos kilos del proveedor en la remision no son los del pasa mano."""
+    material_id: UUID
+    material_name: Optional[str] = None
+    remission_kg: float
+    double_entry_quantity: float
+
+
+class LinkedDoubleEntry(BaseModel):
+    """Doble partida amarrada a la remision, SIN precios."""
+    id: UUID
+    double_entry_number: int
+    status: str
+    date: CalendarDate
+    supplier_id: UUID
+    supplier_name: Optional[str] = None
+    customer_name: Optional[str] = None
+    lines: list[SaleLineSummary]
+    mismatch: list[DoubleEntryMismatch] = []
+
+
+class DoubleEntryCandidate(BaseModel):
+    """Doble partida que se puede amarrar, SIN precios."""
+    id: UUID
+    double_entry_number: int
+    status: str
+    date: CalendarDate
+    customer_name: Optional[str] = None
+    vehicle_plate: Optional[str] = None
+    invoice_number: Optional[str] = None
+    same_plate: bool
+    lines: list[SaleLineSummary]
+
+
+class DoubleEntryCandidatesResponse(BaseModel):
+    items: list[DoubleEntryCandidate]
+    total: int
+
+
+class SaleMismatch(BaseModel):
+    """Material cuyos kilos de bodega no son los de la venta amarrada."""
+    material_id: UUID
+    material_name: Optional[str] = None
+    remission_kg: float
+    sale_quantity: float
+
+
+class RemissionDoubleEntryResponse(BaseModel):
+    id: UUID
+    double_entry_number: int
+    status: str
+    warnings: list[str] = []
+
+
 class RemissionLineResponse(BaseModel):
     id: UUID
     position: int
@@ -321,6 +375,8 @@ class RemissionResponse(BaseModel):
     annulled_by_name: Optional[str] = None
     created_at: datetime
     created_by_name: Optional[str] = None
+    double_entries: list[LinkedDoubleEntry] = []
+    sale_mismatch: list[SaleMismatch] = []
     warnings: list[str] = []
 
 
