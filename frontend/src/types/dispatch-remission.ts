@@ -1,0 +1,241 @@
+// Remisiones de despacho (Costa). Ninguna respuesta del módulo trae precios.
+
+export type RemissionStatus = "cargue" | "viaje" | "facturada" | "anulada";
+export type OpenRemissionStatus = Exclude<RemissionStatus, "anulada">;
+export type LineSource = "bodega" | "proveedor";
+
+export const REMISSION_STATUS_LABELS: Record<RemissionStatus, string> = {
+  cargue: "En cargue",
+  viaje: "En viaje",
+  facturada: "Facturada",
+  anulada: "Anulada",
+};
+
+export const LINE_SOURCE_LABELS: Record<LineSource, string> = {
+  bodega: "Bodega",
+  proveedor: "Proveedor",
+};
+
+/** Los de la hoja BDATA de Costa. El campo es texto libre en el servidor. */
+export const VEHICLE_TYPES = ["MULA", "SENCILLO", "PATINETA", "AMPLIROLL", "PLANCHA", "DOBLETROQUE"];
+
+export interface BillingCompany {
+  id: string;
+  name: string;
+  nit: string | null;
+  site: string | null;
+  is_active: boolean;
+}
+
+export interface BillingCompanyInput {
+  name: string;
+  nit: string | null;
+  site: string | null;
+  is_active?: boolean;
+}
+
+export interface DeliveryDestination {
+  id: string;
+  short_name: string;
+  legal_name: string;
+  nit: string | null;
+  dv: string | null;
+  address: string | null;
+  city: string | null;
+  df_base_kg: number | null;
+  df_threshold_kg: number | null;
+  df_rate_per_kg: number | null;
+  is_active: boolean;
+}
+
+export type DeliveryDestinationInput = Omit<DeliveryDestination, "id" | "is_active"> & {
+  is_active?: boolean;
+};
+
+export interface RemissionLine {
+  id: string;
+  position: number;
+  source: LineSource;
+  supplier_id: string | null;
+  supplier_name: string | null;
+  material_id: string;
+  material_code: string | null;
+  material_name: string | null;
+  print_description: string | null;
+  bales: number | null;
+  tare_kg: number | null;
+  gross_kg: number | null;
+  dispatched_kg: number | null;
+  received_kg: number | null;
+  /** Despachado del renglón: lleno − vacío, o el campo despachado. */
+  net_kg: number | null;
+  /** Recibido − despachado (negativo = llegó menos). */
+  difference_kg: number | null;
+}
+
+export interface RemissionLineInput {
+  source: LineSource;
+  supplier_id?: string;
+  material_id: string;
+  print_description?: string;
+  bales?: number;
+  tare_kg?: string;
+  gross_kg?: string;
+  dispatched_kg?: string;
+  received_kg?: string;
+}
+
+export interface SaleSummaryLine {
+  material_id: string;
+  material_name: string | null;
+  unit: string;
+  quantity: number;
+}
+
+export interface SaleSummary {
+  id: string;
+  sale_number: number;
+  status: "registered" | "liquidated" | "cancelled";
+  date: string;
+  customer_id: string;
+  customer_name: string | null;
+  warehouse_name: string | null;
+  vehicle_plate: string | null;
+  invoice_number: string | null;
+  lines: SaleSummaryLine[];
+}
+
+/** Doble partida registrada desde la remisión (sin precios). */
+export interface LinkedDoubleEntry {
+  id: string;
+  double_entry_number: number;
+  status: "registered" | "liquidated" | "cancelled";
+  date: string;
+  supplier_id: string;
+  supplier_name: string | null;
+  customer_name: string | null;
+  lines: SaleSummaryLine[];
+  mismatch: DoubleEntryMismatch[];
+}
+
+/** Material cuyos kilos del proveedor en la remisión no son los del pasa mano. */
+export interface DoubleEntryMismatch {
+  material_id: string;
+  material_name: string | null;
+  remission_kg: number;
+  double_entry_quantity: number;
+}
+
+/** Pasa mano que se puede amarrar a la remisión (sin precios). */
+export interface DoubleEntryCandidate {
+  id: string;
+  double_entry_number: number;
+  status: "registered" | "liquidated";
+  date: string;
+  customer_name: string | null;
+  vehicle_plate: string | null;
+  invoice_number: string | null;
+  same_plate: boolean;
+  lines: SaleSummaryLine[];
+}
+
+/** Material cuyos kilos de bodega no son los de la venta amarrada. */
+export interface SaleMismatch {
+  material_id: string;
+  material_name: string | null;
+  remission_kg: number;
+  sale_quantity: number;
+}
+
+export interface RemissionDoubleEntryResult {
+  id: string;
+  double_entry_number: number;
+  status: "registered" | "liquidated";
+  warnings: string[];
+}
+
+export interface Remission {
+  id: string;
+  number: string;
+  doc_type: string;
+  date: string;
+  status: RemissionStatus;
+  destination_id: string;
+  destination: DeliveryDestination;
+  billing_company_id: string | null;
+  billing_company: BillingCompany | null;
+  third_party_id: string | null;
+  third_party_name: string | null;
+  sale: SaleSummary | null;
+  driver_id: string | null;
+  driver_name: string | null;
+  driver_document: string | null;
+  driver_phone: string | null;
+  plate: string | null;
+  vehicle_type: string | null;
+  origin: string | null;
+  contract_ref: string | null;
+  invoice_number: string | null;
+  fulfilment_ref: string | null;
+  notes: string | null;
+  lines: RemissionLine[];
+  /** Solo si TODOS los renglones tienen el dato. */
+  net_kg: number | null;
+  received_kg: number | null;
+  annulled_reason: string | null;
+  annulled_at: string | null;
+  annulled_by_name: string | null;
+  created_at: string;
+  created_by_name: string | null;
+  double_entries: LinkedDoubleEntry[];
+  sale_mismatch: SaleMismatch[];
+  warnings: string[];
+}
+
+export interface RemissionListResponse {
+  items: Remission[];
+  total: number;
+}
+
+export interface RemissionHeaderInput {
+  number: string;
+  doc_type: string;
+  date: string;
+  status: OpenRemissionStatus;
+  destination_id: string;
+  billing_company_id: string | null;
+  driver_id: string | null;
+  driver_name: string | null;
+  driver_document: string | null;
+  driver_phone: string | null;
+  plate: string | null;
+  vehicle_type: string | null;
+  origin: string | null;
+  contract_ref: string | null;
+  invoice_number: string | null;
+  fulfilment_ref: string | null;
+  notes: string | null;
+}
+
+export type RemissionCreate = RemissionHeaderInput & {
+  sale_id?: string;
+  lines: RemissionLineInput[];
+};
+
+export type RemissionUpdate = Partial<RemissionHeaderInput> & { lines?: RemissionLineInput[] };
+
+export interface NamedOption {
+  id: string;
+  name: string;
+}
+
+export interface MaterialOption extends NamedOption {
+  code: string | null;
+  unit: string;
+}
+
+export interface RemissionOptions {
+  materials: MaterialOption[];
+  suppliers: NamedOption[];
+  customers: NamedOption[];
+}

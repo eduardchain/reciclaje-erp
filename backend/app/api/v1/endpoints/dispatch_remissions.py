@@ -1,0 +1,473 @@
+"""Endpoints de las remisiones de despacho (Costa).
+
+Plan: docs/planes/plan-remisiones-costa.md §3.
+
+Router gated por `remissions_enabled` (403 tambien para admins). NO entra a
+`SCOPED_ENDPOINTS` (#129): un usuario con alcance de recolector recibe 403.
+Ninguna respuesta lleva precios: logistica no tiene `sales.view`.
+"""
+from datetime import date
+from typing import Optional
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_db, require_org_flag, require_permission
+from app.models.dispatch_remission import DispatchRemission
+from app.models.double_entry import DoubleEntry
+from app.models.sale import Sale
+from app.models.user import User
+from app.schemas.dispatch_remission import (
+    AttachSaleRequest,
+    BillingCompanyCreate,
+    BillingCompanyResponse,
+    BillingCompanyUpdate,
+    ChargeToRequest,
+    DestinationCreate,
+    DestinationResponse,
+    DestinationUpdate,
+    DoubleEntryCandidate,
+    DoubleEntryCandidatesResponse,
+    DoubleEntryMismatch,
+    NextNumberResponse,
+    LinkedDoubleEntry,
+    PendingSalesResponse,
+    RemissionAnnulRequest,
+    RemissionCreate,
+    RemissionDoubleEntryResponse,
+    RemissionLineResponse,
+    RemissionListResponse,
+    RemissionOptions,
+    RemissionResponse,
+    RemissionUpdate,
+    SaleLineSummary,
+    SaleMismatch,
+    SaleSummary,
+)
+from app.schemas.double_entry import DoubleEntryCreate
+from app.services.dispatch_remission import (
+    charged_third_party,
+    double_entry_mismatch,
+    sale_mismatch,
+)
+from app.services.dispatch_remission import dispatch_remission_service as service
+
+router = APIRouter(dependencies=[Depends(require_org_flag("remissions_enabled"))])
+
+VIEW = "dispatch_remissions.view"
+MANAGE = "dispatch_remissions.manage"
+ANNUL = "dispatch_remissions.annul"
+CONFIGURE = "dispatch_remissions.configure"
+
+
+def _names(db: Session, rows: list[DispatchRemission]) -> dict:
+    ids = {u for r in rows for u in (r.created_by, r.annulled_by)} - {None}
+    if not ids:
+        return {}
+    return {r[0]: r[1] for r in db.execute(select(User.id, User.full_name).where(User.id.in_(ids))).all()}
+
+
+def _sale_summary(sale: Sale) -> SaleSummary:
+    # Campo por campo y sin precios (no reutilizar el schema de ventas).
+    return SaleSummary(
+        id=sale.id,
+        sale_number=sale.sale_number,
+        status=sale.status,
+        date=sale.date,
+        customer_id=sale.customer_id,
+        customer_name=sale.customer.name if sale.customer else None,
+        warehouse_name=sale.warehouse.name if sale.warehouse else None,
+        vehicle_plate=sale.vehicle_plate,
+        invoice_number=sale.invoice_number,
+        lines=[
+            SaleLineSummary(
+                material_id=ln.material_id,
+                material_name=ln.material.name if ln.material else None,
+                unit=(ln.material.default_unit if ln.material else None) or "kg",
+                quantity=ln.quantity,
+            )
+            for ln in sale.lines
+        ],
+    )
+
+
+def _double_entry_lines(entry: DoubleEntry) -> list[SaleLineSummary]:
+    return [
+        SaleLineSummary(
+            material_id=ln.material_id,
+            material_name=ln.material.name if ln.material else None,
+            unit=(ln.material.default_unit if ln.material else None) or "kg",
+            quantity=ln.quantity,
+        )
+        for ln in entry.lines
+    ]
+
+
+def _linked_double_entry(r: DispatchRemission, entry: DoubleEntry) -> LinkedDoubleEntry:
+    # Sin precios: logistica no los ve.
+    return LinkedDoubleEntry(
+        id=entry.id,
+        double_entry_number=entry.double_entry_number,
+        status=entry.status,
+        date=entry.date,
+        supplier_id=entry.supplier_id,
+        supplier_name=entry.supplier.name if entry.supplier else None,
+        customer_name=entry.customer.name if entry.customer else None,
+        lines=_double_entry_lines(entry),
+        mismatch=[DoubleEntryMismatch(**row) for row in double_entry_mismatch(r, entry)],
+    )
+
+
+def _full_total(values: list) -> Optional[float]:
+    """El total del documento sale solo si TODOS los renglones tienen el dato: una
+    suma parcial se leeria como el peso del camion."""
+    if not values or any(v is None for v in values):
+        return None
+    return float(sum(values))
+
+
+def _enrich(r: DispatchRemission, names: dict, warnings: Optional[list[str]] = None) -> RemissionResponse:
+    # Campo por campo (trampa #95): un campo nuevo del schema se agrega ACA.
+    third_party = charged_third_party(r)
+    lines = []
+    for ln in r.lines:
+        net = ln.net_kg
+        lines.append(RemissionLineResponse(
+            id=ln.id,
+            position=ln.position,
+            source=ln.source,
+            supplier_id=ln.supplier_id,
+            supplier_name=ln.supplier.name if ln.supplier else None,
+            material_id=ln.material_id,
+            material_code=ln.material.code if ln.material else None,
+            material_name=ln.material.name if ln.material else None,
+            print_description=ln.print_description,
+            bales=ln.bales,
+            tare_kg=ln.tare_kg,
+            gross_kg=ln.gross_kg,
+            dispatched_kg=ln.dispatched_kg,
+            received_kg=ln.received_kg,
+            net_kg=net,
+            # Recibido menos despachado: negativo = llego menos.
+            difference_kg=None if net is None or ln.received_kg is None else ln.received_kg - net,
+        ))
+    return RemissionResponse(
+        id=r.id,
+        number=r.number,
+        doc_type=r.doc_type,
+        date=r.date,
+        status=r.status,
+        destination_id=r.destination_id,
+        destination=DestinationResponse.model_validate(r.destination),
+        billing_company_id=r.billing_company_id,
+        billing_company=(
+            BillingCompanyResponse.model_validate(r.billing_company) if r.billing_company else None
+        ),
+        third_party_id=third_party.id if third_party else None,
+        third_party_name=third_party.name if third_party else None,
+        sale=_sale_summary(r.sale) if r.sale is not None else None,
+        driver_id=r.driver_id,
+        driver_name=r.driver_name,
+        driver_document=r.driver_document,
+        driver_phone=r.driver_phone,
+        plate=r.plate,
+        vehicle_type=r.vehicle_type,
+        origin=r.origin,
+        contract_ref=r.contract_ref,
+        invoice_number=r.invoice_number,
+        fulfilment_ref=r.fulfilment_ref,
+        notes=r.notes,
+        lines=lines,
+        net_kg=_full_total([ln.net_kg for ln in r.lines]),
+        received_kg=_full_total([ln.received_kg for ln in r.lines]),
+        annulled_reason=r.annulled_reason,
+        annulled_at=r.annulled_at,
+        annulled_by_name=names.get(r.annulled_by),
+        created_at=r.created_at,
+        created_by_name=names.get(r.created_by),
+        double_entries=[_linked_double_entry(r, link.double_entry) for link in r.double_entry_links],
+        sale_mismatch=[SaleMismatch(**row) for row in sale_mismatch(r)],
+        warnings=warnings or [],
+    )
+
+
+def _one(db: Session, r: DispatchRemission, warnings: Optional[list[str]] = None) -> RemissionResponse:
+    return _enrich(r, _names(db, [r]), warnings)
+
+
+def _can_edit_sales(context: dict) -> bool:
+    return bool(context["is_admin"]) or "sales.edit" in context["user_permissions"]
+
+
+# ------------------------------------------------- rutas fijas (antes de /{id})
+
+@router.get("/options", response_model=RemissionOptions)
+def get_options(db: Session = Depends(get_db), context=Depends(require_permission(VIEW))):
+    return service.options(db, context["organization_id"], include_customers=_can_edit_sales(context))
+
+
+@router.get("/next-number", response_model=NextNumberResponse)
+def get_next_number(db: Session = Depends(get_db), context=Depends(require_permission(VIEW))):
+    return NextNumberResponse(next_number=service.next_number(db, context["organization_id"]))
+
+
+@router.get("/pending-sales", response_model=PendingSalesResponse)
+def list_pending_sales(
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW)),
+    date_from: Optional[date] = Query(None),
+    date_to: Optional[date] = Query(None),
+    search: Optional[str] = Query(None, max_length=100),
+    limit: int = Query(200, ge=1, le=500),
+):
+    rows, total = service.pending_sales(
+        db, context["organization_id"], date_from=date_from, date_to=date_to, search=search, limit=limit
+    )
+    return PendingSalesResponse(items=[_sale_summary(s) for s in rows], total=total)
+
+
+@router.get("/billing-companies", response_model=list[BillingCompanyResponse])
+def list_billing_companies(
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW)),
+    include_inactive: bool = Query(False),
+):
+    return service.list_companies(db, context["organization_id"], include_inactive)
+
+
+@router.post("/billing-companies", response_model=BillingCompanyResponse, status_code=status.HTTP_201_CREATED)
+def create_billing_company(
+    payload: BillingCompanyCreate,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(CONFIGURE)),
+):
+    return service.create_company(db, context["organization_id"], payload)
+
+
+@router.patch("/billing-companies/{company_id}", response_model=BillingCompanyResponse)
+def update_billing_company(
+    company_id: UUID,
+    payload: BillingCompanyUpdate,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(CONFIGURE)),
+):
+    return service.update_company(db, context["organization_id"], company_id, payload)
+
+
+@router.get("/destinations", response_model=list[DestinationResponse])
+def list_destinations(
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW)),
+    include_inactive: bool = Query(False),
+):
+    return service.list_destinations(db, context["organization_id"], include_inactive)
+
+
+@router.post("/destinations", response_model=DestinationResponse, status_code=status.HTTP_201_CREATED)
+def create_destination(
+    payload: DestinationCreate,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(CONFIGURE)),
+):
+    return service.create_destination(db, context["organization_id"], payload)
+
+
+@router.patch("/destinations/{destination_id}", response_model=DestinationResponse)
+def update_destination(
+    destination_id: UUID,
+    payload: DestinationUpdate,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(CONFIGURE)),
+):
+    return service.update_destination(db, context["organization_id"], destination_id, payload)
+
+
+# ------------------------------------------------------------------ remisiones
+
+@router.get("", response_model=RemissionListResponse)
+def list_remissions(
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW)),
+    status_filter: Optional[str] = Query(None, alias="status", pattern="^(cargue|viaje|facturada|anulada)$"),
+    destination_id: Optional[UUID] = Query(None),
+    supplier_id: Optional[UUID] = Query(None),
+    search: Optional[str] = Query(None, max_length=100),
+    date_from: Optional[date] = Query(None),
+    date_to: Optional[date] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+):
+    rows, total = service.get_multi(
+        db, context["organization_id"], status_filter=status_filter, destination_id=destination_id,
+        supplier_id=supplier_id, search=search, date_from=date_from, date_to=date_to, skip=skip, limit=limit,
+    )
+    names = _names(db, rows)
+    return RemissionListResponse(items=[_enrich(r, names) for r in rows], total=total)
+
+
+@router.post("", response_model=RemissionResponse, status_code=status.HTTP_201_CREATED)
+def create_remission(
+    payload: RemissionCreate,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    r, warnings = service.create(db, payload, context["organization_id"], context["user"].id)
+    return _one(db, r, warnings)
+
+
+@router.get("/{remission_id}", response_model=RemissionResponse)
+def get_remission(
+    remission_id: UUID,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW)),
+):
+    return _one(db, service.get(db, remission_id, context["organization_id"]))
+
+
+@router.patch("/{remission_id}", response_model=RemissionResponse)
+def update_remission(
+    remission_id: UUID,
+    payload: RemissionUpdate,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    r, warnings = service.update(db, remission_id, payload, context["organization_id"])
+    return _one(db, r, warnings)
+
+
+@router.post("/{remission_id}/annul", response_model=RemissionResponse)
+def annul_remission(
+    remission_id: UUID,
+    payload: RemissionAnnulRequest,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(ANNUL)),
+):
+    r, warnings = service.annul(
+        db, remission_id, payload.reason, context["organization_id"], context["user"].id
+    )
+    return _one(db, r, warnings)
+
+
+@router.put("/{remission_id}/sale", response_model=RemissionResponse)
+def attach_sale(
+    remission_id: UUID,
+    payload: AttachSaleRequest,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    r, warnings = service.attach_sale(
+        db, remission_id, payload.sale_id, context["organization_id"], context["user"].id,
+        can_edit_sales=_can_edit_sales(context),
+    )
+    return _one(db, r, warnings)
+
+
+@router.delete("/{remission_id}/sale", response_model=RemissionResponse)
+def detach_sale(
+    remission_id: UUID,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    return _one(db, service.detach_sale(db, remission_id, context["organization_id"]))
+
+
+@router.put("/{remission_id}/third-party", response_model=RemissionResponse)
+def set_third_party(
+    remission_id: UUID,
+    payload: ChargeToRequest,
+    db: Session = Depends(get_db),
+    # AND: elegir el tercero cambia el cliente de la venta (C1: es de VENTAS).
+    context=Depends(require_permission("sales.edit", VIEW)),
+):
+    r = service.set_third_party(
+        db, remission_id, payload.third_party_id, context["organization_id"], context["user"].id
+    )
+    return _one(db, r)
+
+
+@router.post(
+    "/{remission_id}/double-entries",
+    response_model=RemissionDoubleEntryResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_remission_double_entry(
+    remission_id: UUID,
+    payload: DoubleEntryCreate,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW, "double_entries.create")),
+):
+    """Registrar el pasa mano de un proveedor desde la remision."""
+    if payload.auto_liquidate and not (
+        context["is_admin"] or "double_entries.liquidate" in context["user_permissions"]
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Liquidar el pasa mano necesita permiso de liquidar doble partidas",
+        )
+    warnings: list[str] = []
+    entry = service.create_double_entry(
+        db, remission_id, payload, context["organization_id"], context["user"].id, warnings_out=warnings
+    )
+    return RemissionDoubleEntryResponse(
+        id=entry.id,
+        double_entry_number=entry.double_entry_number,
+        status=entry.status,
+        warnings=warnings,
+    )
+
+
+@router.get("/{remission_id}/double-entry-candidates", response_model=DoubleEntryCandidatesResponse)
+def list_double_entry_candidates(
+    remission_id: UUID,
+    supplier_id: UUID,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    search: Optional[str] = Query(None, max_length=50),
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    """Pasa manos que se pueden amarrar a la remision, sin precios."""
+    rows, total = service.double_entry_candidates(
+        db, remission_id, context["organization_id"], supplier_id=supplier_id,
+        date_from=date_from, date_to=date_to, search=search,
+    )
+    return DoubleEntryCandidatesResponse(
+        items=[
+            DoubleEntryCandidate(
+                id=entry.id,
+                double_entry_number=entry.double_entry_number,
+                status=entry.status,
+                date=entry.date,
+                customer_name=entry.customer.name if entry.customer else None,
+                vehicle_plate=entry.vehicle_plate,
+                invoice_number=entry.invoice_number,
+                same_plate=same_plate,
+                lines=_double_entry_lines(entry),
+            )
+            for entry, same_plate in rows
+        ],
+        total=total,
+    )
+
+
+@router.put("/{remission_id}/double-entries/{double_entry_id}", response_model=RemissionResponse)
+def attach_double_entry(
+    remission_id: UUID,
+    double_entry_id: UUID,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    r, warnings = service.attach_double_entry(db, remission_id, double_entry_id, context["organization_id"])
+    return _one(db, r, warnings)
+
+
+@router.delete("/{remission_id}/double-entries/{double_entry_id}", response_model=RemissionResponse)
+def detach_double_entry(
+    remission_id: UUID,
+    double_entry_id: UUID,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    return _one(db, service.detach_double_entry(db, remission_id, double_entry_id, context["organization_id"]))

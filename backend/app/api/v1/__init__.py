@@ -12,7 +12,7 @@ from .endpoints import (
     reports,
     service_tariffs, material_conversion_formulas, fleet, lead_market_prices,
     kg_ledger, inbound_orders, material_kg_profiles, willard_deliveries,
-    crucible_charges, control_dispatches, service_invoices,
+    crucible_charges, control_dispatches, service_invoices, dispatch_remissions,
     attachments,
     transfers,
 )
@@ -61,6 +61,7 @@ api_router.include_router(crucible_charges.router, prefix="/crucible-charges", t
 api_router.include_router(control_dispatches.router, prefix="/control-dispatches", tags=["control-dispatches"])
 api_router.include_router(control_dispatches.remissions_router, prefix="/remissions", tags=["remissions"])
 api_router.include_router(service_invoices.router, prefix="/service-invoices", tags=["service-invoices"])
+api_router.include_router(dispatch_remissions.router, prefix="/dispatch-remissions", tags=["dispatch-remissions"])
 api_router.include_router(attachments.router, prefix="/attachments", tags=["attachments"])
 # SAC E3.1 (plan-sac-e3-1-traslados-maquila.md §2.4) — gated two_step_transfers_enabled
 api_router.include_router(transfers.router, prefix="/transfers", tags=["transfers"])

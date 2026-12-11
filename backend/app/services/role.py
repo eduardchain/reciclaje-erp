@@ -129,6 +129,12 @@ PERMISSIONS_CATALOG = [
     ("kg_ledger.manage", "Gestionar Cuentas en Kg", "kg_ledger", "Permite crear y editar la metadata de cuentas KgLedger", 145),
     ("kg_ledger.manage_adjustments", "Ajustes Manuales de Kg", "kg_ledger", "Permite crear y anular movimientos manuales del KgLedger (auditados)", 146),
 
+    # Remisiones de despacho (Costa; migracion e3a5c7d9f1b4, sin wiring a roles)
+    ("dispatch_remissions.view", "Ver Remisiones de Despacho", "dispatch_remissions", "Permite ver las remisiones de despacho y las ventas sin remision (sin precios)", 150),
+    ("dispatch_remissions.manage", "Gestionar Remisiones de Despacho", "dispatch_remissions", "Permite crear y editar remisiones y amarrar ventas", 151),
+    ("dispatch_remissions.annul", "Anular Remisiones de Despacho", "dispatch_remissions", "Permite anular remisiones de despacho", 152),
+    ("dispatch_remissions.configure", "Configurar Remisiones de Despacho", "dispatch_remissions", "Permite gestionar empresas que facturan, destinos y la regla de flete muerto", 153),
+
     # Administracion
     ("admin.manage_users", "Gestionar Usuarios", "admin", "Permite invitar y gestionar usuarios", 200),
     ("admin.manage_roles", "Gestionar Roles", "admin", "Permite crear y editar roles", 201),
@@ -231,6 +237,7 @@ MODULE_DISPLAY_NAMES = {
     "tariffs": "Tarifas",
     "formulas": "Formulas de Conversion",
     "kg_ledger": "Cuentas en Kg",
+    "dispatch_remissions": "Remisiones de despacho",
     "admin": "Administracion",
 }
 

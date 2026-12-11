@@ -32,11 +32,14 @@ export const invalidateAfterPurchaseLiquidateOrCancel = (qc: QueryClient) => {
 
 export const invalidateAfterSale = (qc: QueryClient) => {
   qc.invalidateQueries({ queryKey: ["sales"] });
+  // La remisión de despacho muestra la venta amarrada y las que faltan.
+  qc.invalidateQueries({ queryKey: ["dispatch-remissions"] });
   invalidateInventory(qc);
 };
 
 export const invalidateAfterSaleLiquidateOrCancel = (qc: QueryClient) => {
   qc.invalidateQueries({ queryKey: ["sales"] });
+  qc.invalidateQueries({ queryKey: ["dispatch-remissions"] });
   qc.invalidateQueries({ queryKey: ["money-movements"] });
   qc.invalidateQueries({ queryKey: ["treasury-dashboard"] });
   invalidateInventory(qc);
@@ -45,6 +48,8 @@ export const invalidateAfterSaleLiquidateOrCancel = (qc: QueryClient) => {
 
 export const invalidateAfterDoubleEntry = (qc: QueryClient) => {
   qc.invalidateQueries({ queryKey: ["double-entries"] });
+  // La remisión de despacho muestra sus pasa mano y su estado.
+  qc.invalidateQueries({ queryKey: ["dispatch-remissions"] });
   qc.invalidateQueries({ queryKey: ["purchases"] });
   qc.invalidateQueries({ queryKey: ["sales"] });
   qc.invalidateQueries({ queryKey: ["money-movements"] });
@@ -169,4 +174,11 @@ export const invalidateAfterFixedAsset = (qc: QueryClient) => {
   qc.invalidateQueries({ queryKey: ["third-parties"] });
   qc.invalidateQueries({ queryKey: ["reports"] });
   qc.invalidateQueries({ queryKey: ["treasury-dashboard"] });
+};
+
+// Remisiones de despacho: el tercero al que se carga puede cambiar el cliente
+// de la venta registrada.
+export const invalidateAfterDispatchRemission = (qc: QueryClient) => {
+  qc.invalidateQueries({ queryKey: ["dispatch-remissions"] });
+  qc.invalidateQueries({ queryKey: ["sales"] });
 };

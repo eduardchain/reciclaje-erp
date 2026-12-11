@@ -1,0 +1,217 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import {
+  dispatchRemissionService,
+  type DoubleEntryCandidateFilters,
+  type PendingSalesFilters,
+  type RemissionFilters,
+} from "@/services/dispatchRemissions";
+import type {
+  BillingCompanyInput,
+  DeliveryDestinationInput,
+  Remission,
+  RemissionCreate,
+  RemissionUpdate,
+} from "@/types/dispatch-remission";
+import { getApiErrorMessage } from "@/utils/formatters";
+import { invalidateAfterDispatchRemission, invalidateAfterDoubleEntry } from "@/utils/queryInvalidation";
+import type { DoubleEntryCreate } from "@/types/double-entry";
+
+const KEY = "dispatch-remissions";
+
+export function useRemissions(filters: RemissionFilters = {}, enabled = true) {
+  return useQuery({
+    queryKey: [KEY, "list", filters],
+    queryFn: () => dispatchRemissionService.getAll(filters),
+    enabled,
+  });
+}
+
+export function useRemission(id: string | undefined) {
+  return useQuery({
+    queryKey: [KEY, "detail", id],
+    queryFn: () => dispatchRemissionService.getById(id!),
+    enabled: !!id,
+  });
+}
+
+export function usePendingRemissionSales(filters: PendingSalesFilters = {}, enabled = true) {
+  return useQuery({
+    queryKey: [KEY, "pending-sales", filters],
+    queryFn: () => dispatchRemissionService.pendingSales(filters),
+    enabled,
+  });
+}
+
+export function useRemissionOptions() {
+  return useQuery({ queryKey: [KEY, "options"], queryFn: dispatchRemissionService.options });
+}
+
+export function useNextRemissionNumber(enabled: boolean) {
+  return useQuery({
+    queryKey: [KEY, "next-number"],
+    queryFn: dispatchRemissionService.nextNumber,
+    enabled,
+    staleTime: 0,
+  });
+}
+
+export function useBillingCompanies(includeInactive = false) {
+  return useQuery({
+    queryKey: [KEY, "companies", includeInactive],
+    queryFn: () => dispatchRemissionService.getCompanies(includeInactive),
+  });
+}
+
+export function useDestinations(includeInactive = false) {
+  return useQuery({
+    queryKey: [KEY, "destinations", includeInactive],
+    queryFn: () => dispatchRemissionService.getDestinations(includeInactive),
+  });
+}
+
+/** Toast de éxito, los avisos que llegan por HTTP e invalidación. */
+function useRemissionMutation<V>(
+  mutationFn: (vars: V) => Promise<Remission>,
+  message: (r: Remission) => string,
+  fallback: string,
+) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: (r) => {
+      toast.success(message(r));
+      (r.warnings ?? []).forEach((w) => toast.warning(w, { duration: 10000 }));
+      invalidateAfterDispatchRemission(qc);
+    },
+    onError: (e: unknown) => toast.error(getApiErrorMessage(e, fallback)),
+  });
+}
+
+const label = (r: Remission) => `Remisión ${r.doc_type} ${r.number}`;
+
+export function useCreateRemission() {
+  return useRemissionMutation(
+    (data: RemissionCreate) => dispatchRemissionService.create(data),
+    (r) => `${label(r)} registrada`,
+    "Error al registrar la remisión",
+  );
+}
+
+export function useUpdateRemission() {
+  return useRemissionMutation(
+    ({ id, data }: { id: string; data: RemissionUpdate }) => dispatchRemissionService.update(id, data),
+    (r) => `${label(r)} guardada`,
+    "Error al guardar la remisión",
+  );
+}
+
+export function useAnnulRemission() {
+  return useRemissionMutation(
+    ({ id, reason }: { id: string; reason: string }) => dispatchRemissionService.annul(id, reason),
+    (r) => `${label(r)} anulada`,
+    "Error al anular la remisión",
+  );
+}
+
+export function useAttachRemissionSale() {
+  return useRemissionMutation(
+    ({ id, saleId }: { id: string; saleId: string }) => dispatchRemissionService.attachSale(id, saleId),
+    (r) => `Venta #${r.sale?.sale_number} amarrada`,
+    "Error al amarrar la venta",
+  );
+}
+
+export function useDetachRemissionSale() {
+  return useRemissionMutation(
+    (id: string) => dispatchRemissionService.detachSale(id),
+    () => "Venta desamarrada",
+    "Error al quitar la venta",
+  );
+}
+
+export function useSetRemissionThirdParty() {
+  return useRemissionMutation(
+    ({ id, thirdPartyId }: { id: string; thirdPartyId: string | null }) =>
+      dispatchRemissionService.setThirdParty(id, thirdPartyId),
+    (r) => (r.third_party_name ? `Se carga a ${r.third_party_name}` : "Tercero quitado"),
+    "Error al cambiar el tercero",
+  );
+}
+
+export function useRemissionDoubleEntryCandidates(id: string, filters: DoubleEntryCandidateFilters) {
+  return useQuery({
+    queryKey: [KEY, "double-entry-candidates", id, filters],
+    queryFn: () => dispatchRemissionService.doubleEntryCandidates(id, filters),
+    retry: false,
+  });
+}
+
+export function useAttachRemissionDoubleEntry() {
+  return useRemissionMutation(
+    ({ id, doubleEntryId }: { id: string; doubleEntryId: string }) =>
+      dispatchRemissionService.attachDoubleEntry(id, doubleEntryId),
+    () => "Pasa mano amarrado",
+    "Error al amarrar el pasa mano",
+  );
+}
+
+export function useDetachRemissionDoubleEntry() {
+  return useRemissionMutation(
+    ({ id, doubleEntryId }: { id: string; doubleEntryId: string }) =>
+      dispatchRemissionService.detachDoubleEntry(id, doubleEntryId),
+    () => "Pasa mano quitado de la remisión",
+    "Error al quitar el pasa mano",
+  );
+}
+
+function useCatalogMutation<V>(mutationFn: (vars: V) => Promise<unknown>, message: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: () => {
+      toast.success(message);
+      qc.invalidateQueries({ queryKey: [KEY] });
+    },
+    onError: (e: unknown) => toast.error(getApiErrorMessage(e, "No se pudo guardar")),
+  });
+}
+
+export function useSaveCompany() {
+  return useCatalogMutation(
+    ({ id, data }: { id: string | null; data: Partial<BillingCompanyInput> }) =>
+      id
+        ? dispatchRemissionService.updateCompany(id, data)
+        : dispatchRemissionService.createCompany(data as BillingCompanyInput),
+    "Empresa guardada",
+  );
+}
+
+export function useSaveDestination() {
+  return useCatalogMutation(
+    ({ id, data }: { id: string | null; data: Partial<DeliveryDestinationInput> }) =>
+      id
+        ? dispatchRemissionService.updateDestination(id, data)
+        : dispatchRemissionService.createDestination(data as DeliveryDestinationInput),
+    "Destino guardado",
+  );
+}
+
+/** El pasa mano de un proveedor de la remisión (una sola transacción en el servidor). */
+export function useCreateRemissionDoubleEntry() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, data }: { id: string; data: DoubleEntryCreate }) =>
+      dispatchRemissionService.createDoubleEntry(id, data),
+    onSuccess: (r) => {
+      invalidateAfterDoubleEntry(qc);
+      toast.success(
+        `Pasa mano #${r.double_entry_number} ${r.status === "liquidated" ? "creado y liquidado" : "registrado"}`,
+      );
+      r.warnings.forEach((w) => toast.warning(w, { duration: 8000 }));
+    },
+    onError: (error: unknown) => {
+      toast.error(getApiErrorMessage(error, "Error al registrar el pasa mano"));
+    },
+  });
+}

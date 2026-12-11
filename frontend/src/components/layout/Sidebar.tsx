@@ -231,6 +231,14 @@ const orgNavItems: NavItem[] = [
     permission: "double_entries.view",
   },
   {
+    // Costa. El «Talonario de remisiones» de arriba es de SAC.
+    name: "Remisiones de despacho",
+    path: ROUTES.DISPATCH_REMISSIONS,
+    icon: <Truck className="w-5 h-5" />,
+    permission: "dispatch_remissions.view",
+    orgFlag: "remissions_enabled",
+  },
+  {
     name: "Plomo (kg)",
     path: ROUTES.KG_LEDGER,
     icon: <Scale className="w-5 h-5" />,

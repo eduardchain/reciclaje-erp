@@ -1,0 +1,115 @@
+import apiClient from "./api";
+import type {
+  BillingCompany,
+  BillingCompanyInput,
+  DeliveryDestination,
+  DeliveryDestinationInput,
+  DoubleEntryCandidate,
+  Remission,
+  RemissionCreate,
+  RemissionDoubleEntryResult,
+  RemissionListResponse,
+  RemissionOptions,
+  RemissionStatus,
+  RemissionUpdate,
+  SaleSummary,
+} from "@/types/dispatch-remission";
+import type { DoubleEntryCreate } from "@/types/double-entry";
+
+// Router gated por `remissions_enabled`. Los números llegan como number (el
+// backend los serializa así), no hace falta coercionar.
+
+export interface RemissionFilters {
+  status?: RemissionStatus;
+  destination_id?: string;
+  supplier_id?: string;
+  search?: string;
+  date_from?: string;
+  date_to?: string;
+  skip?: number;
+  limit?: number;
+}
+
+export interface PendingSalesFilters {
+  date_from?: string;
+  date_to?: string;
+  search?: string;
+  limit?: number;
+}
+
+export interface DoubleEntryCandidateFilters {
+  supplier_id: string;
+  date_from?: string;
+  date_to?: string;
+  search?: string;
+}
+
+const BASE = "/api/v1/dispatch-remissions";
+
+export const dispatchRemissionService = {
+  getAll: async (filters: RemissionFilters = {}) =>
+    (await apiClient.get<RemissionListResponse>(BASE, { params: filters })).data,
+
+  getById: async (id: string) => (await apiClient.get<Remission>(`${BASE}/${id}`)).data,
+
+  create: async (payload: RemissionCreate) => (await apiClient.post<Remission>(BASE, payload)).data,
+
+  update: async (id: string, payload: RemissionUpdate) =>
+    (await apiClient.patch<Remission>(`${BASE}/${id}`, payload)).data,
+
+  annul: async (id: string, reason: string) =>
+    (await apiClient.post<Remission>(`${BASE}/${id}/annul`, { reason })).data,
+
+  attachSale: async (id: string, saleId: string) =>
+    (await apiClient.put<Remission>(`${BASE}/${id}/sale`, { sale_id: saleId })).data,
+
+  detachSale: async (id: string) => (await apiClient.delete<Remission>(`${BASE}/${id}/sale`)).data,
+
+  setThirdParty: async (id: string, thirdPartyId: string | null) =>
+    (await apiClient.put<Remission>(`${BASE}/${id}/third-party`, { third_party_id: thirdPartyId })).data,
+
+  createDoubleEntry: async (id: string, payload: DoubleEntryCreate) =>
+    (await apiClient.post<RemissionDoubleEntryResult>(`${BASE}/${id}/double-entries`, payload)).data,
+
+  doubleEntryCandidates: async (id: string, filters: DoubleEntryCandidateFilters) =>
+    (await apiClient.get<{ items: DoubleEntryCandidate[]; total: number }>(`${BASE}/${id}/double-entry-candidates`, {
+      params: filters,
+    })).data,
+
+  attachDoubleEntry: async (id: string, doubleEntryId: string) =>
+    (await apiClient.put<Remission>(`${BASE}/${id}/double-entries/${doubleEntryId}`)).data,
+
+  detachDoubleEntry: async (id: string, doubleEntryId: string) =>
+    (await apiClient.delete<Remission>(`${BASE}/${id}/double-entries/${doubleEntryId}`)).data,
+
+  pendingSales: async (filters: PendingSalesFilters = {}) =>
+    (await apiClient.get<{ items: SaleSummary[]; total: number }>(`${BASE}/pending-sales`, { params: filters }))
+      .data,
+
+  options: async () => (await apiClient.get<RemissionOptions>(`${BASE}/options`)).data,
+
+  nextNumber: async () =>
+    (await apiClient.get<{ next_number: string | null }>(`${BASE}/next-number`)).data.next_number,
+
+  getCompanies: async (includeInactive = false) =>
+    (await apiClient.get<BillingCompany[]>(`${BASE}/billing-companies`, {
+      params: { include_inactive: includeInactive },
+    })).data,
+
+  createCompany: async (payload: BillingCompanyInput) =>
+    (await apiClient.post<BillingCompany>(`${BASE}/billing-companies`, payload)).data,
+
+  updateCompany: async (id: string, payload: Partial<BillingCompanyInput>) =>
+    (await apiClient.patch<BillingCompany>(`${BASE}/billing-companies/${id}`, payload)).data,
+
+  getDestinations: async (includeInactive = false) =>
+    (await apiClient.get<DeliveryDestination[]>(`${BASE}/destinations`, {
+      params: { include_inactive: includeInactive },
+    })).data,
+
+  createDestination: async (payload: DeliveryDestinationInput) =>
+    (await apiClient.post<DeliveryDestination>(`${BASE}/destinations`, payload)).data,
+
+  updateDestination: async (id: string, payload: Partial<DeliveryDestinationInput>) =>
+    (await apiClient.patch<DeliveryDestination>(`${BASE}/destinations/${id}`, payload)).data,
+};

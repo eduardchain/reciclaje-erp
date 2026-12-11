@@ -1,0 +1,905 @@
+"""Servicio de las remisiones de despacho (Costa).
+
+Plan: docs/planes/plan-remisiones-costa.md §2 y §10.
+
+La remision no mueve inventario. Fuera de sus tablas escribe dos cosas, siempre
+por los servicios de siempre: el CLIENTE de una venta registrada (`sale.update`,
+que no mueve plata hasta liquidar) y la doble partida que se registra desde ella
+(`double_entry.create`, con sus reglas). Amarrar una que ya existe solo crea el
+vinculo.
+"""
+from datetime import date, datetime, time as dt_time, timedelta, timezone
+from decimal import Decimal
+from typing import Optional
+from uuid import UUID
+
+from fastapi import HTTPException, status
+from sqlalchemy import String, and_, cast, exists, func, literal, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, selectinload
+
+from app.models.dispatch_remission import (
+    BillingCompany,
+    DeliveryDestination,
+    DispatchRemission,
+    DispatchRemissionDoubleEntry,
+    DispatchRemissionLine,
+)
+from app.models.double_entry import DoubleEntry, DoubleEntryLine
+from app.models.fleet import Driver
+from app.models.material import Material
+from app.models.sale import Sale, SaleLine
+from app.models.third_party import ThirdParty
+from app.models.third_party_category import ThirdPartyCategory, ThirdPartyCategoryAssignment
+from app.schemas.dispatch_remission import (
+    BillingCompanyCreate,
+    BillingCompanyUpdate,
+    DestinationCreate,
+    DestinationUpdate,
+    RemissionCreate,
+    RemissionLineIn,
+    RemissionUpdate,
+    _check_dead_freight,
+)
+from app.schemas.double_entry import DoubleEntryCreate
+from app.schemas.sale import SaleFullUpdate
+from app.services.double_entry import double_entry as double_entry_service
+from app.services.remission_book import remission_key, remission_order
+from app.services.retention_entities import normalize_entity_name
+from app.services.sale import crud_sale as sale_service
+from app.services.third_party import third_party as third_party_service
+from app.utils.dates import business_today
+
+LIVE_SALE_INDEX = "uq_dispatch_remissions_live_sale"
+LINK_UNIQUE = "uq_dispatch_remission_double_entries_entry"
+# «Ventas sin remision»: las liquidadas de estos ultimos dias (las registradas, todas).
+PENDING_LIQUIDATED_DAYS = 30
+# Candidatas a amarrar: dobles partidas a estos dias de la fecha de la remision.
+CANDIDATE_WINDOW_DAYS = 15
+CANDIDATE_LIMIT = 50
+# Textos del encabezado que se pueden borrar mandando null.
+OPTIONAL_TEXTS = (
+    "driver_name", "driver_document", "driver_phone", "plate", "vehicle_type", "origin",
+    "contract_ref", "invoice_number", "fulfilment_ref", "notes",
+)
+SALE_STATUS_LABELS = {"registered": "registrada", "liquidated": "liquidada", "cancelled": "cancelada"}
+
+
+def _err(detail: str, code: int = status.HTTP_422_UNPROCESSABLE_ENTITY) -> HTTPException:
+    return HTTPException(status_code=code, detail=detail)
+
+
+def _day_start(d: date) -> datetime:
+    return datetime.combine(d, dt_time.min, tzinfo=timezone.utc)
+
+
+def _day_end(d: date) -> datetime:
+    return datetime.combine(d, dt_time.max, tzinfo=timezone.utc)
+
+
+def _label(r: DispatchRemission) -> str:
+    return f"{r.doc_type} {r.number}"
+
+
+def charged_third_party(remission: DispatchRemission):
+    """Tercero al que se carga el despacho: el cliente de la venta, o el guardado."""
+    return remission.sale.customer if remission.sale is not None else remission.third_party
+
+
+def live_double_entry_of(remission: DispatchRemission, supplier_id: UUID) -> Optional[DoubleEntry]:
+    """El pasa mano VIVO (no cancelado) de ese proveedor en la remision.
+
+    Es la UNICA definicion: la usan «Crear», «Amarrar», la lista de candidatas y,
+    en la fase 3, el valor en camino.
+    """
+    return next(
+        (
+            link.double_entry
+            for link in remission.double_entry_links
+            if link.double_entry.supplier_id == supplier_id and link.double_entry.status != "cancelled"
+        ),
+        None,
+    )
+
+
+def _kg_differences(materials: dict, weighed: dict, other: dict, unknown: set) -> list[tuple]:
+    """Materiales en kg cuyo peso en la remision no es la cantidad del otro lado.
+
+    Recorre la UNION de los dos lados: un material que esta en uno solo sale con
+    0 en el otro. Los de peso incompleto no se comparan: una suma parcial acusaria
+    una diferencia que no es.
+    """
+    rows = []
+    for material_id, material in materials.items():
+        if material_id in unknown or ((material.default_unit if material else None) or "kg") != "kg":
+            continue
+        remission_kg = weighed.get(material_id, Decimal("0"))
+        quantity = other.get(material_id, Decimal("0"))
+        if remission_kg != quantity:
+            rows.append((material_id, material.name if material else None, remission_kg, quantity))
+    return sorted(rows, key=lambda row: (row[1] or "", str(row[0])))
+
+
+def sale_mismatch(remission: DispatchRemission) -> list[dict]:
+    """Materiales cuyos kilos de BODEGA no son los de la venta amarrada."""
+    sale = remission.sale
+    if sale is None or sale.status == "cancelled":
+        return []
+    materials, weighed, sold, unknown = {}, {}, {}, set()
+    for line in remission.lines:
+        if line.source != "bodega":
+            continue
+        materials[line.material_id] = line.material
+        if line.net_kg is None:
+            unknown.add(line.material_id)
+        else:
+            weighed[line.material_id] = weighed.get(line.material_id, Decimal("0")) + line.net_kg
+    for line in sale.lines:
+        materials[line.material_id] = line.material
+        sold[line.material_id] = sold.get(line.material_id, Decimal("0")) + line.quantity
+    return [
+        {"material_id": material_id, "material_name": name,
+         "remission_kg": float(remission_kg), "sale_quantity": float(quantity)}
+        for material_id, name, remission_kg, quantity in _kg_differences(materials, weighed, sold, unknown)
+    ]
+
+
+def double_entry_mismatch(remission: DispatchRemission, entry: DoubleEntry) -> list[dict]:
+    """Materiales cuyos kilos del proveedor en la remision no son los del pasa mano.
+
+    El peso de cada renglon es el mismo que precarga «Crear pasa mano»
+    (`prefillDoubleEntry`): el recibido; si falta, el despachado.
+    """
+    if entry.status == "cancelled":
+        return []
+    materials, weighed, billed, unknown = {}, {}, {}, set()
+    for line in remission.lines:
+        if line.source != "proveedor" or line.supplier_id != entry.supplier_id:
+            continue
+        materials[line.material_id] = line.material
+        weight = line.received_kg if line.received_kg is not None else line.net_kg
+        if weight is None:
+            unknown.add(line.material_id)
+        else:
+            weighed[line.material_id] = weighed.get(line.material_id, Decimal("0")) + weight
+    for line in entry.lines:
+        materials[line.material_id] = line.material
+        billed[line.material_id] = billed.get(line.material_id, Decimal("0")) + line.quantity
+    return [
+        {"material_id": material_id, "material_name": name,
+         "remission_kg": float(remission_kg), "double_entry_quantity": float(quantity)}
+        for material_id, name, remission_kg, quantity in _kg_differences(materials, weighed, billed, unknown)
+    ]
+
+
+def _kg(value: float) -> str:
+    """Kilos como se leen aca: 23380.5 -> «23.380,5»."""
+    text = f"{value:,.3f}".rstrip("0").rstrip(".")
+    return text.translate(str.maketrans(",.", ".,"))
+
+
+def _plate(value: Optional[str]) -> str:
+    return "".join(ch for ch in (value or "").upper() if ch not in " -")
+
+
+class DispatchRemissionService:
+
+    # ------------------------------------------------------------ catalogos
+
+    def list_companies(self, db: Session, organization_id: UUID, include_inactive: bool):
+        q = select(BillingCompany).where(BillingCompany.organization_id == organization_id)
+        if not include_inactive:
+            q = q.where(BillingCompany.is_active.is_(True))
+        return list(db.execute(q.order_by(func.lower(BillingCompany.name))).scalars())
+
+    def create_company(self, db: Session, organization_id: UUID, data: BillingCompanyCreate) -> BillingCompany:
+        self._unique_name(db, BillingCompany, BillingCompany.name, data.name, organization_id)
+        row = BillingCompany(organization_id=organization_id, **data.model_dump())
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return row
+
+    def update_company(
+        self, db: Session, organization_id: UUID, company_id: UUID, data: BillingCompanyUpdate
+    ) -> BillingCompany:
+        row = self._catalog_row(db, BillingCompany, company_id, organization_id, "Empresa")
+        fields = data.model_dump(exclude_unset=True)
+        for required in ("name", "is_active"):
+            if required in fields and fields[required] is None:
+                raise _err(f"El campo {required} no se puede borrar")
+        if fields.get("is_active", row.is_active):
+            self._unique_name(
+                db, BillingCompany, BillingCompany.name, fields.get("name", row.name), organization_id, row.id
+            )
+        for key, value in fields.items():
+            setattr(row, key, value)
+        db.commit()
+        db.refresh(row)
+        return row
+
+    def list_destinations(self, db: Session, organization_id: UUID, include_inactive: bool):
+        q = select(DeliveryDestination).where(DeliveryDestination.organization_id == organization_id)
+        if not include_inactive:
+            q = q.where(DeliveryDestination.is_active.is_(True))
+        return list(db.execute(q.order_by(func.lower(DeliveryDestination.short_name))).scalars())
+
+    def create_destination(
+        self, db: Session, organization_id: UUID, data: DestinationCreate
+    ) -> DeliveryDestination:
+        self._unique_name(
+            db, DeliveryDestination, DeliveryDestination.short_name, data.short_name, organization_id
+        )
+        row = DeliveryDestination(organization_id=organization_id, **data.model_dump())
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return row
+
+    def update_destination(
+        self, db: Session, organization_id: UUID, destination_id: UUID, data: DestinationUpdate
+    ) -> DeliveryDestination:
+        row = self._catalog_row(db, DeliveryDestination, destination_id, organization_id, "Destino")
+        fields = data.model_dump(exclude_unset=True)
+        for required in ("short_name", "legal_name", "is_active"):
+            if required in fields and fields[required] is None:
+                raise _err(f"El campo {required} no se puede borrar")
+        if fields.get("is_active", row.is_active):
+            self._unique_name(
+                db, DeliveryDestination, DeliveryDestination.short_name,
+                fields.get("short_name", row.short_name), organization_id, row.id,
+            )
+        for key, value in fields.items():
+            setattr(row, key, value)
+        try:
+            _check_dead_freight(row.df_base_kg, row.df_threshold_kg, row.df_rate_per_kg)
+        except ValueError as exc:
+            db.rollback()
+            raise _err(str(exc))
+        db.commit()
+        db.refresh(row)
+        return row
+
+    def _catalog_row(self, db, model, row_id, organization_id, label):
+        row = db.get(model, row_id)
+        if row is None or row.organization_id != organization_id:
+            raise _err(f"{label} no encontrado", status.HTTP_404_NOT_FOUND)
+        return row
+
+    def _unique_name(self, db, model, column, name, organization_id, exclude_id=None) -> None:
+        wanted = normalize_entity_name(name)
+        rows = db.execute(
+            select(model.id, column).where(model.organization_id == organization_id, model.is_active.is_(True))
+        ).all()
+        if any(row_id != exclude_id and normalize_entity_name(other) == wanted for row_id, other in rows):
+            raise _err(f"Ya existe «{name}»", status.HTTP_409_CONFLICT)
+
+    # ------------------------------------------------------------ remisiones
+
+    def get(self, db: Session, remission_id: UUID, organization_id: UUID) -> DispatchRemission:
+        row = db.execute(
+            self._query(organization_id).where(DispatchRemission.id == remission_id)
+        ).scalar_one_or_none()
+        if row is None:
+            raise _err("Remision no encontrada", status.HTTP_404_NOT_FOUND)
+        return row
+
+    def _query(self, organization_id: UUID):
+        return (
+            select(DispatchRemission)
+            .where(DispatchRemission.organization_id == organization_id)
+            .options(
+                selectinload(DispatchRemission.destination),
+                selectinload(DispatchRemission.billing_company),
+                selectinload(DispatchRemission.third_party),
+                selectinload(DispatchRemission.sale).selectinload(Sale.lines).selectinload(SaleLine.material),
+                selectinload(DispatchRemission.sale).selectinload(Sale.customer),
+                selectinload(DispatchRemission.sale).selectinload(Sale.warehouse),
+                selectinload(DispatchRemission.lines).selectinload(DispatchRemissionLine.material),
+                selectinload(DispatchRemission.lines).selectinload(DispatchRemissionLine.supplier),
+                *(
+                    selectinload(DispatchRemission.double_entry_links)
+                    .selectinload(DispatchRemissionDoubleEntry.double_entry)
+                    .selectinload(loader)
+                    for loader in (DoubleEntry.supplier, DoubleEntry.customer)
+                ),
+                selectinload(DispatchRemission.double_entry_links)
+                .selectinload(DispatchRemissionDoubleEntry.double_entry)
+                .selectinload(DoubleEntry.lines)
+                .selectinload(DoubleEntryLine.material),
+            )
+        )
+
+    def get_multi(
+        self, db: Session, organization_id: UUID, *, status_filter: Optional[str],
+        destination_id: Optional[UUID], supplier_id: Optional[UUID], search: Optional[str],
+        date_from: Optional[date], date_to: Optional[date], skip: int, limit: int,
+    ) -> tuple[list[DispatchRemission], int]:
+        filters = [DispatchRemission.organization_id == organization_id]
+        if status_filter:
+            filters.append(DispatchRemission.status == status_filter)
+        if destination_id:
+            filters.append(DispatchRemission.destination_id == destination_id)
+        if supplier_id:
+            # EXISTS y no join: una remision con dos renglones del proveedor es una fila.
+            filters.append(
+                exists().where(
+                    DispatchRemissionLine.remission_id == DispatchRemission.id,
+                    DispatchRemissionLine.supplier_id == supplier_id,
+                )
+            )
+        if search and search.strip():
+            like = f"%{search.strip()}%"
+            filters.append(or_(
+                DispatchRemission.number.ilike(like),
+                DispatchRemission.plate.ilike(like),
+                DispatchRemission.invoice_number.ilike(like),
+                DispatchRemission.driver_name.ilike(like),
+            ))
+        if date_from:
+            filters.append(DispatchRemission.date >= _day_start(date_from))
+        if date_to:
+            filters.append(DispatchRemission.date <= _day_end(date_to))
+
+        total = db.execute(select(func.count()).select_from(DispatchRemission).where(*filters)).scalar_one()
+        order = [DispatchRemission.date.desc()] + remission_order(
+            DispatchRemission.number, desc=True,
+            tiebreak=[DispatchRemission.created_at.desc(), DispatchRemission.id],
+        )
+        rows = db.execute(
+            self._query(organization_id).where(*filters).order_by(*order).offset(skip).limit(limit)
+        ).scalars().all()
+        return list(rows), total
+
+    def create(
+        self, db: Session, obj_in: RemissionCreate, organization_id: UUID, user_id: UUID
+    ) -> tuple[DispatchRemission, list[str]]:
+        self._validate_not_future(obj_in.date)
+        data = obj_in.model_dump(exclude={"lines", "sale_id"})
+        self._validate_header(db, data, organization_id)
+        if obj_in.driver_id is not None:
+            driver = db.get(Driver, obj_in.driver_id)
+            for field, source in (
+                ("driver_name", "name"), ("driver_document", "document_id"), ("driver_phone", "phone")
+            ):
+                if field not in obj_in.model_fields_set:
+                    data[field] = getattr(driver, source)
+
+        remission = DispatchRemission(organization_id=organization_id, created_by=user_id, **data)
+        db.add(remission)
+        db.flush()
+        self._replace_lines(db, remission, obj_in.lines, organization_id)
+
+        warnings: list[str] = []
+        if obj_in.sale_id is not None:
+            # Una remision nueva no tiene tercero propio: nunca escribe en la venta.
+            warnings += self._link_sale(db, remission, obj_in.sale_id, organization_id, user_id, False)
+        warnings += self._duplicate_warning(db, organization_id, remission.number, remission.id)
+        self._commit(db)
+        return self.get(db, remission.id, organization_id), warnings
+
+    def update(
+        self, db: Session, remission_id: UUID, obj_in: RemissionUpdate, organization_id: UUID
+    ) -> tuple[DispatchRemission, list[str]]:
+        remission = self.get(db, remission_id, organization_id)
+        self._require_open(remission)
+        fields = obj_in.model_dump(exclude_unset=True, exclude={"lines"})
+        for required in ("number", "doc_type", "date", "status", "destination_id"):
+            if required in fields and fields[required] is None:
+                raise _err(f"El campo {required} no se puede borrar")
+        if "lines" in obj_in.model_fields_set and obj_in.lines is None:
+            raise _err("La remision necesita al menos un renglon")
+        if "date" in fields:
+            self._validate_not_future(obj_in.date)
+        self._validate_header(db, fields, organization_id, current=remission)
+
+        number_changed = "number" in fields and fields["number"] != remission.number
+        for key, value in fields.items():
+            setattr(remission, key, value)
+        if obj_in.lines is not None:
+            self._replace_lines(db, remission, obj_in.lines, organization_id)
+        warnings = (
+            self._duplicate_warning(db, organization_id, remission.number, remission.id)
+            if number_changed else []
+        )
+        self._commit(db)
+        return self.get(db, remission.id, organization_id), warnings
+
+    def annul(
+        self, db: Session, remission_id: UUID, reason: str, organization_id: UUID, user_id: UUID
+    ) -> tuple[DispatchRemission, list[str]]:
+        remission = self.get(db, remission_id, organization_id)
+        self._require_open(remission)
+        remission.status = "anulada"
+        remission.annulled_reason = reason
+        remission.annulled_at = datetime.now(timezone.utc)
+        remission.annulled_by = user_id
+        # Anular la remision no cancela sus pasa mano: se avisa.
+        warnings = [
+            f"El pasa mano #{link.double_entry.double_entry_number} de la remision sigue vigente: "
+            "si el viaje no salio, cancelelo en Pasa Mano."
+            for link in remission.double_entry_links
+            if link.double_entry.status != "cancelled"
+        ]
+        self._commit(db)
+        return self.get(db, remission.id, organization_id), warnings
+
+    # ------------------------------------------------------- venta y tercero
+
+    def attach_sale(
+        self, db: Session, remission_id: UUID, sale_id: UUID, organization_id: UUID,
+        user_id: UUID, can_edit_sales: bool,
+    ) -> tuple[DispatchRemission, list[str]]:
+        remission = self.get(db, remission_id, organization_id)
+        self._require_open(remission)
+        if remission.sale_id == sale_id:
+            return remission, []
+        if remission.sale is not None and remission.sale.status != "cancelled":
+            raise _err(
+                f"La remision ya tiene la venta #{remission.sale.sale_number}: quitela antes de amarrar otra",
+                status.HTTP_400_BAD_REQUEST,
+            )
+        warnings = self._link_sale(db, remission, sale_id, organization_id, user_id, can_edit_sales)
+        self._commit(db)
+        return self.get(db, remission.id, organization_id), warnings
+
+    def detach_sale(self, db: Session, remission_id: UUID, organization_id: UUID) -> DispatchRemission:
+        remission = self.get(db, remission_id, organization_id)
+        self._require_open(remission)
+        if remission.sale is None:
+            raise _err("La remision no tiene venta amarrada", status.HTTP_400_BAD_REQUEST)
+        # El cliente de la venta era el tercero de la remision: no se pierde.
+        remission.third_party_id = remission.sale.customer_id
+        remission.sale_id = None
+        self._commit(db)
+        db.expire(remission)
+        return self.get(db, remission.id, organization_id)
+
+    def set_third_party(
+        self, db: Session, remission_id: UUID, third_party_id: Optional[UUID],
+        organization_id: UUID, user_id: UUID,
+    ) -> DispatchRemission:
+        """El tercero al que se carga el despacho. La ruta exige `sales.edit`."""
+        remission = self.get(db, remission_id, organization_id)
+        self._require_open(remission)
+        sale = remission.sale
+        if sale is not None:
+            if sale.status != "registered":
+                raise _err(
+                    f"La venta #{sale.sale_number} ya esta {SALE_STATUS_LABELS.get(sale.status, sale.status)}: "
+                    "el tercero es el de la venta",
+                    status.HTTP_400_BAD_REQUEST,
+                )
+            if third_party_id is None:
+                raise _err("La venta necesita un cliente")
+            sale_service.update(
+                db, sale.id, SaleFullUpdate(customer_id=third_party_id), organization_id, user_id
+            )
+        else:
+            if third_party_id is not None:
+                sale_service.validate_new_customer(db, organization_id, third_party_id)
+            remission.third_party_id = third_party_id
+        self._commit(db)
+        db.expire_all()
+        return self.get(db, remission_id, organization_id)
+
+    def _link_sale(
+        self, db: Session, remission: DispatchRemission, sale_id: UUID, organization_id: UUID,
+        user_id: UUID, can_edit_sales: bool,
+    ) -> list[str]:
+        sale = db.get(Sale, sale_id)
+        if sale is None or sale.organization_id != organization_id:
+            raise _err("Venta no encontrada", status.HTTP_404_NOT_FOUND)
+        reason = None
+        if sale.status == "cancelled":
+            reason = "esta cancelada"
+        elif sale.double_entry_id is not None:
+            reason = "es de un pasa mano"
+        elif sale.willard_delivery_id is not None:
+            reason = "viene de una Salida de Plomo"
+        if reason:
+            raise _err(f"La venta #{sale.sale_number} {reason}: no se amarra", status.HTTP_400_BAD_REQUEST)
+        other = db.execute(
+            select(DispatchRemission).where(
+                DispatchRemission.organization_id == organization_id,
+                DispatchRemission.sale_id == sale.id,
+                DispatchRemission.status != "anulada",
+                DispatchRemission.id != remission.id,
+            )
+        ).scalars().first()
+        if other is not None:
+            raise _err(
+                f"La venta #{sale.sale_number} ya esta en la remision {_label(other)}", status.HTTP_409_CONFLICT
+            )
+
+        warnings: list[str] = []
+        chosen = remission.third_party_id
+        if chosen is not None and chosen != sale.customer_id:
+            chosen_name = db.get(ThirdParty, chosen).name
+            current_name = db.get(ThirdParty, sale.customer_id).name
+            if sale.status == "registered":
+                if not can_edit_sales:
+                    raise _err(
+                        f"La remision tiene a «{chosen_name}» como tercero y la venta #{sale.sale_number} esta "
+                        f"a nombre de «{current_name}». Cambiar el cliente de la venta necesita permiso de "
+                        "editar ventas.",
+                        status.HTTP_403_FORBIDDEN,
+                    )
+                sale_service.update(
+                    db, sale.id, SaleFullUpdate(customer_id=chosen), organization_id, user_id
+                )
+            else:
+                warnings.append(
+                    f"La venta #{sale.sale_number} ya esta liquidada a nombre de «{current_name}»; "
+                    f"el tercero que tenia la remision («{chosen_name}») no se aplico."
+                )
+        remission.third_party_id = None
+        remission.sale_id = sale.id
+        remission.sale = sale
+        return warnings
+
+    # ------------------------------------------------------------ pasa mano
+
+    def create_double_entry(
+        self, db: Session, remission_id: UUID, obj_in: DoubleEntryCreate, organization_id: UUID,
+        user_id: UUID, *, warnings_out: list[str],
+    ) -> DoubleEntry:
+        """La doble partida de un proveedor de la remision (y su liquidacion, si
+        se pide) y el amarre, en UNA transaccion.
+
+        La fila de la remision queda bloqueada hasta el commit: dos registros
+        simultaneos para el mismo proveedor se ven.
+        """
+        remission = self._lock(db, remission_id, organization_id)
+        self._require_open(remission)
+        suppliers = self._line_suppliers(remission)
+        if obj_in.supplier_id not in suppliers:
+            raise _err(
+                f"El proveedor del pasa mano no tiene renglones en la remision {_label(remission)}",
+                status.HTTP_400_BAD_REQUEST,
+            )
+        self._require_no_live_double_entry(remission, obj_in.supplier_id)
+        try:
+            double_entry = double_entry_service.create(
+                db, obj_in, organization_id, user_id, warnings_out=warnings_out, commit=False
+            )
+            self._add_double_entry_link(db, organization_id, remission_id, double_entry.id)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        db.refresh(double_entry)
+        return double_entry
+
+    def _add_double_entry_link(
+        self, db: Session, organization_id: UUID, remission_id: UUID, double_entry_id: UUID
+    ) -> None:
+        db.add(DispatchRemissionDoubleEntry(
+            organization_id=organization_id, remission_id=remission_id, double_entry_id=double_entry_id
+        ))
+        db.flush()
+
+    def attach_double_entry(
+        self, db: Session, remission_id: UUID, double_entry_id: UUID, organization_id: UUID
+    ) -> tuple[DispatchRemission, list[str]]:
+        """Amarra una doble partida que ya existe. Solo crea el vinculo: no escribe
+        en la doble partida ni mueve nada. Lo que no cuadra se avisa."""
+        remission = self._lock(db, remission_id, organization_id)
+        self._require_open(remission)
+        entry = db.get(DoubleEntry, double_entry_id)
+        if entry is None or entry.organization_id != organization_id:
+            raise _err("Pasa mano no encontrado", status.HTTP_404_NOT_FOUND)
+        number = entry.double_entry_number
+        if entry.status == "cancelled":
+            raise _err(f"El pasa mano #{number} esta cancelado: no se amarra", status.HTTP_400_BAD_REQUEST)
+        if entry.supplier_id not in self._line_suppliers(remission):
+            raise _err(
+                f"El proveedor del pasa mano #{number} no tiene renglones en la remision {_label(remission)}",
+                status.HTTP_400_BAD_REQUEST,
+            )
+        warnings = self._double_entry_warnings(remission, entry)
+        if any(link.double_entry_id == entry.id for link in remission.double_entry_links):
+            return remission, warnings
+        self._require_no_live_double_entry(remission, entry.supplier_id)
+        previous = db.execute(
+            select(DispatchRemissionDoubleEntry).where(DispatchRemissionDoubleEntry.double_entry_id == entry.id)
+        ).scalar_one_or_none()
+        if previous is not None:
+            holder = db.get(DispatchRemission, previous.remission_id)
+            if holder.status != "anulada":
+                raise _err(
+                    f"El pasa mano #{number} ya esta en la remision {_label(holder)}", status.HTTP_409_CONFLICT
+                )
+            # Se mueve desde la anulada: borrar ANTES de insertar, con flush entre
+            # los dos (en un solo flush el INSERT iria primero y chocaria con la UNIQUE).
+            db.delete(previous)
+            db.flush()
+        try:
+            self._add_double_entry_link(db, organization_id, remission.id, entry.id)
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            if LINK_UNIQUE in str(exc.orig):
+                raise _err("Ese pasa mano ya quedo en otra remision", status.HTTP_409_CONFLICT)
+            raise
+        return self.get(db, remission_id, organization_id), warnings
+
+    def detach_double_entry(
+        self, db: Session, remission_id: UUID, double_entry_id: UUID, organization_id: UUID
+    ) -> DispatchRemission:
+        """Quita solo el vinculo: la doble partida no se toca."""
+        remission = self._lock(db, remission_id, organization_id)
+        self._require_open(remission)
+        link = next(
+            (ln for ln in remission.double_entry_links if ln.double_entry_id == double_entry_id), None
+        )
+        if link is None:
+            raise _err("Ese pasa mano no esta amarrado a la remision", status.HTTP_404_NOT_FOUND)
+        db.delete(link)
+        db.commit()
+        db.expire_all()
+        return self.get(db, remission_id, organization_id)
+
+    def double_entry_candidates(
+        self, db: Session, remission_id: UUID, organization_id: UUID, *, supplier_id: UUID,
+        date_from: Optional[date], date_to: Optional[date], search: Optional[str],
+    ) -> tuple[list[tuple[DoubleEntry, bool]], int]:
+        """Dobles partidas que se pueden amarrar: vivas, de ese proveedor y sin otra
+        remision viva. Primero las de la misma placa, despues la fecha mas cercana."""
+        remission = self.get(db, remission_id, organization_id)
+        self._require_open(remission)
+        if supplier_id not in self._line_suppliers(remission):
+            raise _err(
+                f"Ese proveedor no tiene renglones en la remision {_label(remission)}",
+                status.HTTP_400_BAD_REQUEST,
+            )
+        self._require_no_live_double_entry(remission, supplier_id)
+        taken = (
+            select(DispatchRemissionDoubleEntry.double_entry_id)
+            .join(DispatchRemission, DispatchRemission.id == DispatchRemissionDoubleEntry.remission_id)
+            .where(DispatchRemission.organization_id == organization_id, DispatchRemission.status != "anulada")
+        )
+        filters = [
+            DoubleEntry.organization_id == organization_id,
+            DoubleEntry.supplier_id == supplier_id,
+            DoubleEntry.status != "cancelled",
+            DoubleEntry.id.not_in(taken),
+        ]
+        day = remission.date.date()
+        term = (search or "").strip()
+        if term:
+            # Buscando por numero o factura las fechas no aplican.
+            filters.append(or_(
+                cast(DoubleEntry.double_entry_number, String) == term.lstrip("#"),
+                DoubleEntry.invoice_number.ilike(f"%{term}%"),
+            ))
+        else:
+            window = timedelta(days=CANDIDATE_WINDOW_DAYS)
+            filters.append(DoubleEntry.date >= (date_from or day - window))
+            filters.append(DoubleEntry.date <= (date_to or day + window))
+        entries = db.execute(
+            select(DoubleEntry)
+            .where(*filters)
+            .options(
+                selectinload(DoubleEntry.customer),
+                selectinload(DoubleEntry.lines).selectinload(DoubleEntryLine.material),
+            )
+        ).scalars().all()
+        plate = _plate(remission.plate)
+        rows = [(entry, bool(plate) and _plate(entry.vehicle_plate) == plate) for entry in entries]
+        rows.sort(key=lambda row: (not row[1], abs((row[0].date - day).days), -row[0].double_entry_number))
+        return rows[:CANDIDATE_LIMIT], len(rows)
+
+    def _double_entry_warnings(self, remission: DispatchRemission, entry: DoubleEntry) -> list[str]:
+        number = entry.double_entry_number
+        warnings = [
+            f"{row['material_name']}: la remision dice {_kg(row['remission_kg'])} kg y el pasa mano "
+            f"#{number} tiene {_kg(row['double_entry_quantity'])} kg."
+            for row in double_entry_mismatch(remission, entry)
+        ]
+        third = charged_third_party(remission)
+        if third is not None and third.id != entry.customer_id:
+            warnings.append(
+                f"El pasa mano #{number} es de «{entry.customer.name}» y la remision se carga a «{third.name}»."
+            )
+        return warnings
+
+    # ------------------------------------------------------------ lecturas
+
+    def pending_sales(
+        self, db: Session, organization_id: UUID, *, date_from: Optional[date], date_to: Optional[date],
+        search: Optional[str], limit: int,
+    ) -> tuple[list[Sale], int]:
+        """Ventas de bodega sin remision viva: las registradas y las liquidadas recientes."""
+        taken = select(DispatchRemission.sale_id).where(
+            DispatchRemission.organization_id == organization_id,
+            DispatchRemission.sale_id.is_not(None),
+            DispatchRemission.status != "anulada",
+        )
+        since = date_from or (business_today() - timedelta(days=PENDING_LIQUIDATED_DAYS))
+        recent = [Sale.status == "liquidated", Sale.date >= _day_start(since)]
+        if date_to:
+            recent.append(Sale.date <= _day_end(date_to))
+        filters = [
+            Sale.organization_id == organization_id,
+            Sale.double_entry_id.is_(None),
+            Sale.willard_delivery_id.is_(None),
+            Sale.id.not_in(taken),
+            or_(Sale.status == "registered", and_(*recent)),
+        ]
+        if search and search.strip():
+            like = f"%{search.strip()}%"
+            filters.append(or_(
+                Sale.invoice_number.ilike(like),
+                Sale.vehicle_plate.ilike(like),
+                cast(Sale.sale_number, String) == search.strip().lstrip("#"),
+                exists().where(ThirdParty.id == Sale.customer_id, ThirdParty.name.ilike(like)),
+            ))
+        total = db.execute(select(func.count()).select_from(Sale).where(*filters)).scalar_one()
+        rows = db.execute(
+            select(Sale)
+            .where(*filters)
+            .options(
+                selectinload(Sale.lines).selectinload(SaleLine.material),
+                selectinload(Sale.customer),
+                selectinload(Sale.warehouse),
+            )
+            .order_by(Sale.date.desc(), Sale.sale_number.desc())
+            .limit(limit)
+        ).scalars().all()
+        return list(rows), total
+
+    def next_number(self, db: Session, organization_id: UUID) -> Optional[str]:
+        """El mayor numero usado + 1 (propuesta editable; los anulados cuentan)."""
+        highest = db.execute(
+            select(func.max(remission_key(DispatchRemission.number).numerica)).where(
+                DispatchRemission.organization_id == organization_id
+            )
+        ).scalar_one()
+        return None if highest is None else str(int(highest) + 1)
+
+    def options(self, db: Session, organization_id: UUID, *, include_customers: bool) -> dict:
+        materials = db.execute(
+            select(Material.id, Material.code, Material.name, Material.default_unit)
+            .where(Material.organization_id == organization_id, Material.is_active.is_(True))
+            .order_by(func.lower(Material.name))
+        ).all()
+
+        def with_behavior(behavior: str):
+            return db.execute(
+                select(ThirdParty.id, ThirdParty.name)
+                .where(
+                    ThirdParty.organization_id == organization_id,
+                    ThirdParty.is_active.is_(True),
+                    ThirdParty.is_system_entity.is_(False),
+                    exists().where(
+                        ThirdPartyCategoryAssignment.third_party_id == ThirdParty.id,
+                        ThirdPartyCategoryAssignment.category_id == ThirdPartyCategory.id,
+                        ThirdPartyCategory.behavior_type == behavior,
+                    ),
+                )
+                .order_by(func.lower(ThirdParty.name))
+            ).all()
+
+        return {
+            "materials": [
+                {"id": m.id, "code": m.code, "name": m.name, "unit": m.default_unit or "kg"} for m in materials
+            ],
+            "suppliers": [{"id": i, "name": n} for i, n in with_behavior("material_supplier")],
+            # Solo los usa el selector del tercero, que exige `sales.edit`.
+            "customers": (
+                [{"id": i, "name": n} for i, n in with_behavior("customer")] if include_customers else []
+            ),
+        }
+
+    # ------------------------------------------------------------ validaciones
+
+    def _require_open(self, remission: DispatchRemission) -> None:
+        if remission.status == "anulada":
+            raise _err("La remision esta anulada", status.HTTP_400_BAD_REQUEST)
+
+    def _lock(self, db: Session, remission_id: UUID, organization_id: UUID) -> DispatchRemission:
+        """La remision con su fila bloqueada hasta el commit: lo que dos usuarios
+        amarren o registren para el mismo proveedor se ve."""
+        locked = db.execute(
+            select(DispatchRemission.id)
+            .where(DispatchRemission.id == remission_id, DispatchRemission.organization_id == organization_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if locked is None:
+            raise _err("Remision no encontrada", status.HTTP_404_NOT_FOUND)
+        return self.get(db, remission_id, organization_id)
+
+    def _line_suppliers(self, remission: DispatchRemission) -> dict:
+        return {ln.supplier_id: ln.supplier.name for ln in remission.lines if ln.supplier_id}
+
+    def _require_no_live_double_entry(self, remission: DispatchRemission, supplier_id: UUID) -> None:
+        other = live_double_entry_of(remission, supplier_id)
+        if other is not None:
+            raise _err(
+                f"La remision ya tiene el pasa mano #{other.double_entry_number} de "
+                f"«{self._line_suppliers(remission)[supplier_id]}»: para registrar o amarrar otro, "
+                "cancele ese o quitelo primero.",
+                status.HTTP_409_CONFLICT,
+            )
+
+    def _validate_not_future(self, value: datetime) -> None:
+        if value.date() > business_today():
+            raise _err("La fecha no puede ser futura")
+
+    def _validate_header(
+        self, db: Session, data: dict, organization_id: UUID, current: Optional[DispatchRemission] = None
+    ) -> None:
+        # Solo se revisa lo que CAMBIA: una remision con un destino o un conductor
+        # ya desactivado se puede seguir editando.
+        for field, model, label in (
+            ("destination_id", DeliveryDestination, "Destino"),
+            ("billing_company_id", BillingCompany, "Empresa que factura"),
+            ("driver_id", Driver, "Conductor"),
+        ):
+            value = data.get(field)
+            if value is None or (current is not None and getattr(current, field) == value):
+                continue
+            row = db.get(model, value)
+            if row is None or row.organization_id != organization_id:
+                raise _err(f"{label} no encontrado", status.HTTP_404_NOT_FOUND)
+            if not row.is_active:
+                raise _err(f"{label} inactivo")
+
+    def _replace_lines(
+        self, db: Session, remission: DispatchRemission, lines: list[RemissionLineIn], organization_id: UUID
+    ) -> None:
+        known_materials = {ln.material_id for ln in remission.lines}
+        known_suppliers = {ln.supplier_id for ln in remission.lines}
+        new_rows = []
+        for position, line in enumerate(lines, start=1):
+            material = db.get(Material, line.material_id)
+            if material is None or material.organization_id != organization_id:
+                raise _err("Material no encontrado", status.HTTP_404_NOT_FOUND)
+            if not material.is_active and material.id not in known_materials:
+                raise _err(f"El material «{material.name}» esta inactivo")
+            if line.supplier_id is not None and line.supplier_id not in known_suppliers:
+                supplier = db.get(ThirdParty, line.supplier_id)
+                if supplier is None or supplier.organization_id != organization_id:
+                    raise _err("Proveedor no encontrado", status.HTTP_404_NOT_FOUND)
+                if not supplier.is_active:
+                    raise _err(f"El proveedor «{supplier.name}» esta inactivo")
+                if not third_party_service.has_behavior_type(db, supplier.id, ["material_supplier"]):
+                    raise _err(f"«{supplier.name}» no es proveedor de material")
+            new_rows.append(DispatchRemissionLine(
+                organization_id=organization_id, position=position, **line.model_dump()
+            ))
+        remission.lines = new_rows
+        db.flush()
+
+    def _duplicate_warning(
+        self, db: Session, organization_id: UUID, number: str, remission_id: UUID
+    ) -> list[str]:
+        """El numero repetido AVISA, no se rechaza. Las anuladas no cuentan."""
+        other = db.execute(
+            select(DispatchRemission).where(
+                DispatchRemission.organization_id == organization_id,
+                DispatchRemission.status != "anulada",
+                DispatchRemission.id != remission_id,
+                remission_key(DispatchRemission.number).llave
+                == remission_key(literal(number, String)).llave,
+            ).order_by(DispatchRemission.date.desc()).limit(1)
+        ).scalars().first()
+        if other is None:
+            return []
+        return [
+            f"El numero {number} ya lo tiene otra remision ({_label(other)} del "
+            f"{other.date.strftime('%d/%m/%Y')})."
+        ]
+
+    def _commit(self, db: Session) -> None:
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            if LIVE_SALE_INDEX in str(exc.orig):
+                raise _err("Esa venta ya quedo en otra remision", status.HTTP_409_CONFLICT)
+            raise
+
+
+dispatch_remission_service = DispatchRemissionService()

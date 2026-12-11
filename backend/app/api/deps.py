@@ -312,6 +312,29 @@ def require_any_permission(*perms: str):
     return checker
 
 
+def require_any_org_flag(*flag_keys: str):
+    """Como `require_org_flag`, pero basta con UNO de los flags encendido.
+
+    Para maestros que comparten dos modulos (el catalogo de conductores lo usan
+    SAC y las remisiones de despacho). 403 si ninguno esta encendido, tambien
+    para admins.
+    """
+    from app.utils.org_settings import get_org_setting
+
+    async def checker(
+        db: Session = Depends(get_db),
+        org_context: dict = Depends(get_required_org_context),
+    ) -> dict:
+        if not any(get_org_setting(db, org_context["organization_id"], k) for k in flag_keys):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Modulo no habilitado para esta organizacion",
+            )
+        return org_context
+
+    return checker
+
+
 def require_org_flag(flag_key: str):
     """
     Factory que retorna un Depends que exige un feature flag de organizacion
