@@ -94,12 +94,6 @@ function useRemissionMutation<V>(
 const label = (r: Remission) => `Remisión ${r.doc_type} ${r.number}`;
 
 /**
- * «No lleva remisión»: marcar y quitar la marca. Solo escribe la tabla propia del módulo
- * (la venta no cambia), así que invalida el prefijo del módulo y NADA de ventas (O3 de QA 2:
- * el prefijo, no una llave suelta, para que la lista, el contador, el filtro y el diálogo de
- * amarrar queden al día).
- */
-/**
  * Valor en camino (fase 3a). Las pantallas COMPARTIDAS (Estado de cuenta, Nuevo movimiento) piden el
  * endpoint SOLO con la bandera de remisiones, con `dispatch_remissions.view` y SIN alcance de recolector
  * (el router no esta en su lista blanca: daria 403). Sin eso, cero llamadas (patron #98 D10, #147).
@@ -116,6 +110,12 @@ export function useInTransit(supplierId?: string | null, extraEnabled = true) {
   return { ...query, enabled };
 }
 
+/**
+ * «No lleva remisión»: marcar y quitar la marca. Solo escribe la tabla propia del módulo
+ * (la venta no cambia), así que invalida el prefijo del módulo y NADA de ventas (O3 de QA 2:
+ * el prefijo, no una llave suelta, para que la lista, el contador, el filtro y el diálogo de
+ * amarrar queden al día).
+ */
 export function useMarkNoRemission() {
   const qc = useQueryClient();
   return useMutation({

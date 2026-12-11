@@ -28,6 +28,8 @@ function notes(s: Pick<InTransitSupplier, "remissions_no_client" | "lines_no_wei
 
 /** Nada de lo que tiene el proveedor se pudo valorar: «0 pesos» sería una cifra inventada, se dice «sin valorar». */
 const nothingValued = (s: Pick<InTransitSupplier, "kg" | "kg_unvalued">) => s.kg > 0 && s.kg_unvalued >= s.kg;
+/** Solo renglones sin peso: no hay «0 kg» ni «$ 0» que decir (QA 2, O1); la nota «N renglones sin peso» ya lo explica. */
+const noWeight = (s: Pick<InTransitSupplier, "kg">) => s.kg <= 0;
 
 interface Props {
   /** Con proveedor: una línea para ese proveedor (Estado de cuenta, Anticipo). Sin proveedor: la tabla de todos. */
@@ -56,8 +58,8 @@ export function InTransitCard({ supplierId }: Props) {
             <Truck className="h-4 w-4 text-sky-700 shrink-0" />
             <span className="font-semibold">En camino de este proveedor:</span>
             <span>{s.remissions} {s.remissions === 1 ? "remisión" : "remisiones"}</span>
-            <span>· {formatWeight(s.kg)}</span>
-            {s.value !== undefined && !nothingValued(s) && <span className="font-semibold">· {formatCurrency(s.value)}</span>}
+            <span>· {noWeight(s) ? "sin peso" : formatWeight(s.kg)}</span>
+            {s.value !== undefined && !noWeight(s) && !nothingValued(s) && <span className="font-semibold">· {formatCurrency(s.value)}</span>}
             {s.kg_unvalued > 0 && (
               <span className="text-slate-600">
                 {nothingValued(s) ? "· sin valorar" : `(${formatWeight(s.kg_unvalued)} sin valorar)`}
@@ -105,10 +107,10 @@ export function InTransitCard({ supplierId }: Props) {
                     {notes(s).length > 0 && <p className="text-xs text-slate-500">{notes(s).join(" · ")}</p>}
                   </TableCell>
                   <TableCell className="text-right">{s.remissions}</TableCell>
-                  <TableCell className="text-right">{formatWeight(s.kg)}</TableCell>
+                  <TableCell className="text-right">{noWeight(s) ? "—" : formatWeight(s.kg)}</TableCell>
                   {hasValue && (
                     <TableCell className="text-right font-medium">
-                      {s.value === undefined ? "—" : nothingValued(s) ? <span className="font-normal text-slate-500">sin valorar</span> : formatCurrency(s.value)}
+                      {s.value === undefined || noWeight(s) ? "—" : nothingValued(s) ? <span className="font-normal text-slate-500">sin valorar</span> : formatCurrency(s.value)}
                     </TableCell>
                   )}
                   <TableCell className="text-right text-slate-600">{s.kg_unvalued > 0 ? formatWeight(s.kg_unvalued) : "—"}</TableCell>
@@ -117,10 +119,10 @@ export function InTransitCard({ supplierId }: Props) {
               <TableRow className="bg-slate-50 font-semibold">
                 <TableCell>Total ({t.suppliers} {t.suppliers === 1 ? "proveedor" : "proveedores"})</TableCell>
                 <TableCell className="text-right">{t.remissions}</TableCell>
-                <TableCell className="text-right">{formatWeight(t.kg)}</TableCell>
+                <TableCell className="text-right">{noWeight(t) ? "—" : formatWeight(t.kg)}</TableCell>
                 {hasValue && (
                   <TableCell className="text-right">
-                    {t.value === undefined ? "—" : nothingValued(t) ? <span className="font-normal text-slate-500">sin valorar</span> : formatCurrency(t.value)}
+                    {t.value === undefined || noWeight(t) ? "—" : nothingValued(t) ? <span className="font-normal text-slate-500">sin valorar</span> : formatCurrency(t.value)}
                   </TableCell>
                 )}
                 <TableCell className="text-right">{t.kg_unvalued > 0 ? formatWeight(t.kg_unvalued) : "—"}</TableCell>
@@ -134,16 +136,16 @@ export function InTransitCard({ supplierId }: Props) {
             <div key={s.supplier_id} className="rounded-md border border-slate-200 p-2 text-sm">
               <Link to={listOf(s.supplier_id)} className="font-medium text-sky-700 hover:underline break-words">{s.supplier_name}</Link>
               <p className="text-slate-600">
-                {s.remissions} {s.remissions === 1 ? "remisión" : "remisiones"} · {formatWeight(s.kg)}
-                {s.value !== undefined && !nothingValued(s) && <span className="font-semibold text-slate-900"> · {formatCurrency(s.value)}</span>}
+                {s.remissions} {s.remissions === 1 ? "remisión" : "remisiones"} · {noWeight(s) ? "sin peso" : formatWeight(s.kg)}
+                {s.value !== undefined && !noWeight(s) && !nothingValued(s) && <span className="font-semibold text-slate-900"> · {formatCurrency(s.value)}</span>}
               </p>
               {s.kg_unvalued > 0 && <p className="text-xs text-slate-500">{formatWeight(s.kg_unvalued)} sin valorar</p>}
               {notes(s).length > 0 && <p className="text-xs text-slate-500">{notes(s).join(" · ")}</p>}
             </div>
           ))}
           <p className="text-sm font-semibold">
-            Total: {t.remissions} {t.remissions === 1 ? "remisión" : "remisiones"} · {formatWeight(t.kg)}
-            {t.value !== undefined && !nothingValued(t) && ` · ${formatCurrency(t.value)}`}
+            Total: {t.remissions} {t.remissions === 1 ? "remisión" : "remisiones"} · {noWeight(t) ? "sin peso" : formatWeight(t.kg)}
+            {t.value !== undefined && !noWeight(t) && !nothingValued(t) && ` · ${formatCurrency(t.value)}`}
           </p>
         </div>
 
