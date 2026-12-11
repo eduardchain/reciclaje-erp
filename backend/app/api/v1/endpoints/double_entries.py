@@ -15,7 +15,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, require_any_permission, require_permission
+from app.api.deps import (
+    ensure_can_auto_liquidate,
+    get_db,
+    require_any_permission,
+    require_permission,
+)
 from app.models.double_entry import DoubleEntry
 from app.schemas.double_entry import (
     DoubleEntryCreate,
@@ -108,6 +113,7 @@ async def create_double_entry(
     org_context: dict = Depends(require_permission("double_entries.create")),
 ) -> DoubleEntryResponse:
     """Registrar nueva doble partida."""
+    ensure_can_auto_liquidate(org_context, double_entry_in.auto_liquidate, "double_entries.liquidate")
     try:
         warnings: list[str] = []
         double_entry_obj = double_entry_service.create(

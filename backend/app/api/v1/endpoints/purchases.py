@@ -15,7 +15,7 @@ from sqlalchemy import cast, or_, String
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, require_permission
+from app.api.deps import ensure_can_auto_liquidate, get_db, require_permission
 from app.models.purchase import Purchase
 from app.models.user import User
 from app.schemas.purchase import (
@@ -233,6 +233,7 @@ async def create_purchase(
     org_context: dict = Depends(require_permission("purchases.create")),
 ) -> PurchaseResponse:
     """Create a new purchase (1-step or 2-step workflow)."""
+    ensure_can_auto_liquidate(org_context, purchase_in.auto_liquidate, "purchases.liquidate")
     try:
         purchase, warnings = purchase_service.create(
             db=db,
