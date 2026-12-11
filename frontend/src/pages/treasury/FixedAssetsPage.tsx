@@ -110,14 +110,14 @@ export default function FixedAssetsPage() {
       ) : (
         <>
           {isLoading ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4" data-testid="assets-kpis-loading">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4" data-testid="assets-kpis-loading">
               {Array.from({ length: 4 }).map((_, i) => (
                 <Skeleton key={i} className="h-28 rounded-lg" />
               ))}
             </div>
           ) : (
             <div className="space-y-2" data-testid="assets-summary">
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4" data-testid="assets-kpis">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4" data-testid="assets-kpis">
                 <KpiCard
                   label="Valor en libros"
                   metric={metric(summary.book)}

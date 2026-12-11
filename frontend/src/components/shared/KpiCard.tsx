@@ -72,9 +72,10 @@ export function KpiCard({
           </span>
         </div>
 
-        {/* Valor + trend: inline en mobile, stacked en desktop */}
-        <div className="flex items-baseline justify-between gap-2 sm:block">
-          <p className="text-lg sm:text-2xl font-bold text-slate-900 tabular-nums tracking-tight truncate">
+        {/* Valor + trend: inline en mobile (el trend baja si no cabe), stacked en desktop.
+            La cifra se achica con el ancho de la tarjeta (cqw) para que se lea entera, hasta 12 digitos. */}
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 sm:block [container-type:inline-size]">
+          <p className="[font-size:clamp(0.8125rem,10.9cqw,1.125rem)] sm:[font-size:clamp(0.8125rem,10.9cqw,1.5rem)] leading-7 sm:leading-8 font-bold text-slate-900 tabular-nums tracking-tight truncate">
             {(formatValue ?? formatCurrency)(metric.current_value)}
           </p>
 
