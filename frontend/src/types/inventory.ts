@@ -307,6 +307,9 @@ export interface MovementItem {
 export interface PaginatedMovementResponse {
   items: MovementItem[];
   total: number;
+  /** Conteos por signo de todas las filas filtradas, no de la página. */
+  entries_count: number;
+  exits_count: number;
   skip: number;
   limit: number;
 }

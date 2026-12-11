@@ -113,6 +113,9 @@ export default function TransformationsPage() {
     }, { replace: true });
   };
 
+  // Lo que se manda al servidor: recortado a su tope, asi pegar un texto largo no da error.
+  const searchTerm = search.trim().slice(0, 100) || undefined;
+
   const { data, isLoading } = useTransformations({
     skip: page * PAGE_SIZE,
     limit: PAGE_SIZE,
@@ -121,6 +124,7 @@ export default function TransformationsPage() {
     date_to: effectiveDateTo || undefined,
     sort_by: sortField || undefined,
     sort_dir: sortField ? (sortDesc ? "desc" : "asc") : undefined,
+    search: searchTerm,
   });
 
   // Las 4 tarjetas de valor y kg suman TODAS las confirmadas del periodo (como el
@@ -141,6 +145,7 @@ export default function TransformationsPage() {
       status: statusFilter === "all" ? undefined : statusFilter,
       date_from: effectiveDateFrom || undefined,
       date_to: effectiveDateTo || undefined,
+      search: searchTerm,
     });
     if (all.total > all.items.length) {
       toast.warning(`Excel limitado a ${all.items.length} filas. Hay ${all.total} en total — refina filtros para descargar todo.`);

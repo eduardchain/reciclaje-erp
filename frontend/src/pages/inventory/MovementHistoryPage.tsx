@@ -19,7 +19,7 @@ import { MovementListCard } from "@/components/shared/MovementListCard";
 import { PurchaseLink, SaleLink, TransformationLink, AdjustmentLink, InboundOrderLink } from "@/components/shared/EntityLink";
 import { useInventoryMovements } from "@/hooks/useInventory";
 import { useMaterials, useWarehouses } from "@/hooks/useMasterData";
-import { formatCurrency, formatDate, formatQty2 } from "@/utils/formatters";
+import { formatCurrency, formatDate, formatNumber, formatQty2 } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
 import type { MovementItem } from "@/types/inventory";
 import type { MetricCard } from "@/types/reports";
@@ -34,6 +34,7 @@ const typeLabels: Record<string, string> = {
   warehouse_transfer: "Traslado Bodega",
   purchase_reversal: "Rev. Compra",
   sale_reversal: "Rev. Venta",
+  adjustment_reversal: "Rev. Ajuste",
   transformation: "Transformacion",
   // SAC E2: entradas por orden de Recepcion (tipos Willard)
   inbound_receipt: "Recepción Willard",
@@ -48,6 +49,7 @@ const typeColors: Record<string, string> = {
   warehouse_transfer: "bg-purple-100 text-purple-800",
   purchase_reversal: "bg-red-100 text-red-800",
   sale_reversal: "bg-red-100 text-red-800",
+  adjustment_reversal: "bg-red-100 text-red-800",
   transformation: "bg-orange-100 text-orange-800",
   inbound_receipt: "bg-teal-100 text-teal-800",
   inbound_reversal: "bg-red-100 text-red-800",
@@ -85,17 +87,17 @@ export default function MovementHistoryPage() {
 
   const pageCount = data ? Math.ceil(data.total / PAGE_SIZE) : 1;
 
+  // Los conteos los trae el servidor sobre todas las filas filtradas, no sobre la página.
   const kpis = useMemo(() => {
-    const items = data?.items ?? [];
-    const count = data?.total ?? 0;
-    const entries = items.filter(m => m.quantity > 0).length;
-    const exits = items.filter(m => m.quantity < 0).length;
+    const metric = (value: number): MetricCard => ({ current_value: value, previous_value: 0, change_percentage: null });
     return {
-      total: { current_value: count, previous_value: 0, change_percentage: null } as MetricCard,
-      entries: { current_value: entries, previous_value: 0, change_percentage: null } as MetricCard,
-      exits: { current_value: exits, previous_value: 0, change_percentage: null } as MetricCard,
+      total: metric(data?.total ?? 0),
+      entries: metric(data?.entries_count ?? 0),
+      exits: metric(data?.exits_count ?? 0),
     };
   }, [data]);
+  // Con la carga terminada y sin respuesta se pinta «—», nunca un cero.
+  const formatCount = (n: number) => (data ? formatNumber(n) : "—");
 
   // Columnas base + condicionales (balance y costo prom solo con filtro de material)
   const columns = useMemo(() => {
@@ -159,7 +161,7 @@ export default function MovementHistoryPage() {
           if (movement_type === "transformation") {
             return <TransformationLink id={reference_id}>Ver transformación</TransformationLink>;
           }
-          if (movement_type === "adjustment") {
+          if (movement_type === "adjustment" || movement_type === "adjustment_reversal") {
             return <AdjustmentLink id={reference_id}>Ver ajuste</AdjustmentLink>;
           }
           if (movement_type === "inbound_receipt" || movement_type === "inbound_reversal") {
@@ -203,16 +205,16 @@ export default function MovementHistoryPage() {
       </PageHeader>
 
       {isLoading ? (
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
           {Array.from({ length: 3 }).map((_, i) => (
             <Skeleton key={i} className="h-[120px] rounded-lg" />
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-          <KpiCard label="Movimientos" metric={kpis.total} icon={<ArrowDownUp className="h-4 w-4" />} accentColor="sky" formatValue={(n) => String(n)} />
-          <KpiCard label="Entradas" metric={kpis.entries} icon={<TrendingUp className="h-4 w-4" />} accentColor="emerald" formatValue={(n) => String(n)} />
-          <KpiCard label="Salidas" metric={kpis.exits} icon={<TrendingDown className="h-4 w-4" />} accentColor="rose" formatValue={(n) => String(n)} />
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+          <KpiCard label="Movimientos" metric={kpis.total} icon={<ArrowDownUp className="h-4 w-4" />} accentColor="sky" formatValue={formatCount} />
+          <KpiCard label="Entradas" metric={kpis.entries} icon={<TrendingUp className="h-4 w-4" />} accentColor="emerald" formatValue={formatCount} />
+          <KpiCard label="Salidas" metric={kpis.exits} icon={<TrendingDown className="h-4 w-4" />} accentColor="rose" formatValue={formatCount} />
         </div>
       )}
 
@@ -248,7 +250,7 @@ export default function MovementHistoryPage() {
             if (m.movement_type === "purchase" || m.movement_type === "purchase_reversal") navigate(`/purchases/${m.reference_id}`);
             else if (m.movement_type === "sale" || m.movement_type === "sale_reversal") navigate(`/sales/${m.reference_id}`);
             else if (m.movement_type === "transformation") navigate(`/inventory/transformations/${m.reference_id}`);
-            else if (m.movement_type === "adjustment") navigate(`/inventory/adjustments/${m.reference_id}`);
+            else if (m.movement_type === "adjustment" || m.movement_type === "adjustment_reversal") navigate(`/inventory/adjustments/${m.reference_id}`);
             else if (m.movement_type === "inbound_receipt" || m.movement_type === "inbound_reversal") navigate(`/inbound/${m.reference_id}`);
           };
           const extras = (

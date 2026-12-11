@@ -115,6 +115,7 @@ def list_transformations(
     date_to: Optional[date] = Query(None),
     sort_by: Optional[str] = Query(None, description="Columna a ordenar (allowlist en service, fallback silencioso a 'date')"),
     sort_dir: str = Query("desc", regex="^(asc|desc)$", description="Direccion: asc | desc"),
+    search: Optional[str] = Query(None, max_length=100, description="Texto contenido en numero, material, bodega, motivo o notas; «#N» busca ese numero"),
     org_context: dict = Depends(require_permission("transformations.view")),
     db: Session = Depends(get_db),
 ):
@@ -132,6 +133,7 @@ def list_transformations(
         date_to=date_to_dt,
         sort_by=sort_by,
         sort_dir=sort_dir,
+        search=search,
     )
 
     items = [MaterialTransformationResponse(**_to_response(t)) for t in transformations]

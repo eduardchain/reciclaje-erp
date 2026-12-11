@@ -23,16 +23,18 @@ import { DateRangePicker } from "@/components/shared/DateRangePicker";
 import { SearchInput } from "@/components/shared/SearchInput";
 import { KpiCard } from "@/components/shared/KpiCard";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
-import { useAdjustments, useAnnulAdjustment } from "@/hooks/useInventory";
+import { useAdjustments, useAdjustmentsSummary, useConfirmedAdjustmentsCount, useAnnulAdjustment } from "@/hooks/useInventory";
 import { inventoryService } from "@/services/inventory";
 import { toast } from "sonner";
 import { formatCurrency, formatDate, formatQty2 } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
+import { adjustmentNet } from "@/utils/adjustmentTotals";
 import type { InventoryAdjustmentResponse } from "@/types/inventory";
 import type { MetricCard } from "@/types/reports";
 import { usePermissions } from "@/hooks/usePermissions";
 
 const PAGE_SIZE = 20;
+const NET_NOTE = "confirmados del período, sin carga inicial";
 
 const typeLabels: Record<string, string> = {
   increase: "Aumento",
@@ -127,6 +129,9 @@ export default function AdjustmentsPage() {
     }, { replace: true });
   };
 
+  // Lo que se manda al servidor: recortado a su tope, asi pegar un texto largo no da error.
+  const searchTerm = search.trim().slice(0, 100) || undefined;
+
   const { data, isLoading } = useAdjustments({
     skip: page * PAGE_SIZE,
     limit: PAGE_SIZE,
@@ -136,21 +141,28 @@ export default function AdjustmentsPage() {
     exclude_migration_seeds: excludeMigration || undefined,
     sort_by: sortField || undefined,
     sort_dir: sortField ? (sortDesc ? "desc" : "asc") : undefined,
+    search: searchTerm,
   });
 
   const pageCount = data ? Math.ceil(data.total / PAGE_SIZE) : 1;
 
-  const kpis = useMemo(() => {
-    const items = data?.items ?? [];
-    const totalValue = items.reduce((sum, a) => sum + a.total_value, 0);
-    const count = data?.total ?? 0;
-    const completed = items.filter(a => a.status === "confirmed").length;
-    return {
-      total: { current_value: totalValue, previous_value: 0, change_percentage: null } as MetricCard,
-      count: { current_value: count, previous_value: 0, change_percentage: null } as MetricCard,
-      completed: { current_value: completed, previous_value: 0, change_percentage: null } as MetricCard,
-    };
-  }, [data]);
+  // Valor NETO como la linea del P&L: confirmados del periodo sin carga inicial, sin
+  // importar el tab, la pagina ni el orden. «Confirmados» sigue los filtros de la lista.
+  const summary = useAdjustmentsSummary(effectiveDateFrom || undefined, effectiveDateTo || undefined);
+  const net = useMemo(() => (summary.data ? adjustmentNet(summary.data) : null), [summary.data]);
+  const annulledTab = statusFilter === "annulled";
+  const confirmedCount = useConfirmedAdjustmentsCount(
+    {
+      date_from: effectiveDateFrom || undefined,
+      date_to: effectiveDateTo || undefined,
+      exclude_migration_seeds: excludeMigration || undefined,
+      search: searchTerm,
+    },
+    !annulledTab,
+  );
+  const completed = annulledTab ? 0 : confirmedCount.data;
+
+  const metric = (current_value: number): MetricCard => ({ current_value, previous_value: 0, change_percentage: null });
 
   const handleExportAll = async () => {
     const all = await inventoryService.getAdjustments({
@@ -160,6 +172,7 @@ export default function AdjustmentsPage() {
       date_from: effectiveDateFrom || undefined,
       date_to: effectiveDateTo || undefined,
       exclude_migration_seeds: excludeMigration || undefined,
+      search: searchTerm,
     });
     if (all.total > all.items.length) {
       toast.warning(`Excel limitado a ${all.items.length} filas. Hay ${all.total} en total — refina filtros para descargar todo.`);
@@ -198,33 +211,36 @@ export default function AdjustmentsPage() {
         </div>
       </PageHeader>
 
-      {isLoading ? (
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+      {isLoading || summary.isLoading || confirmedCount.isLoading ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
           {Array.from({ length: 3 }).map((_, i) => (
             <Skeleton key={i} className="h-[120px] rounded-lg" />
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
           <KpiCard
-            label="Valor Ajustes"
-            metric={kpis.total}
+            label="Valor Neto Ajustes"
+            metric={metric(net ?? 0)}
             icon={<Calculator className="h-4 w-4" />}
-            accentColor="sky"
+            accentColor={(net ?? 0) >= 0 ? "emerald" : "rose"}
+            // Sin total (error o respuesta incompleta) se pinta «—», nunca un cero ni una suma parcial.
+            formatValue={(n) => (net === null ? "—" : formatCurrency(n))}
+            note={NET_NOTE}
           />
           <KpiCard
             label="Ajustes"
-            metric={kpis.count}
+            metric={metric(data?.total ?? 0)}
             icon={<Hash className="h-4 w-4" />}
             accentColor="violet"
             formatValue={(n) => String(n)}
           />
           <KpiCard
             label="Confirmados"
-            metric={kpis.completed}
+            metric={metric(completed ?? 0)}
             icon={<ClipboardCheck className="h-4 w-4" />}
             accentColor="emerald"
-            formatValue={(n) => String(n)}
+            formatValue={(n) => (completed === undefined ? "—" : String(n))}
           />
         </div>
       )}
