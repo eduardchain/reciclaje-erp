@@ -67,4 +67,14 @@ El **tercero** que es cliente: `double_entries.customer_id`, y en la remisión e
 1. ¿Alguien fija el precio antes de la primera doble partida con un cliente nuevo, o basta con partir del último?
 2. ¿El margen 60/70/50 es una regla del cliente? Si lo es, la venta se sugeriría como compra + margen del cliente (en la muestra acierta igual que la última doble partida, 65 %).
 3. ¿Cuántos días vale un precio? El último del par sirve 73 % si es de menos de 15 días y 15 % si es más viejo; se podría avisar «precio de hace N días» en vez de ocultarlo.
-4. Remisión sin cliente: ¿se exige «se carga a» antes de ver el valor en camino?
+
+## 8. Decisión nuestra (no se le pregunta a Gustavo): remisión sin cliente
+
+Una remisión sin venta amarrada y sin «se carga a» no tiene tercero cliente (`charged_third_party` es nulo), y el precio es por proveedor × cliente × material.
+
+**Recomendación: NO exigir «se carga a» para ver el valor en camino; mostrar esa remisión como «sin cliente», fuera de la suma, y decirlo.**
+- El valor en camino suma solo las remisiones con cliente y debajo dice «N remisiones sin cliente: sin valorar», con el enlace a esa lista. Nunca se cae a un precio de otro cliente: con otro cliente la compra coincide solo en el 19 % (9 de 47 pares medidos), un número plausible y equivocado en 4 de cada 5.
+- Exigirlo rompería el uso normal: la remisión es el documento del viaje y en cargue el cliente puede no estar definido todavía (el formulario no lo exige hoy); la venta se amarra después (`PUT /{id}/sale`) o el tercero se pone con `PUT /{id}/third-party`, y en ese momento la remisión entra sola a la suma.
+- Costo: una consulta de conteo más en el endpoint `in-transit` y una línea en la tarjeta.
+
+Alternativa descartada: exigir el tercero para pasar de «cargue» a «viaje». Es un candado nuevo en el flujo de logística por una cifra que es informativa.
