@@ -420,3 +420,45 @@ class RemissionListResponse(BaseModel):
 
 class NextNumberResponse(BaseModel):
     next_number: Optional[str] = None
+
+
+# ----------------------------------------------------------------------------- fase 3a: «en camino»
+
+class InTransitSupplier(BaseModel):
+    """Lo que un proveedor tiene en camino: renglones de remisiones sin pasa mano vivo de el.
+
+    `value` solo se pone con `double_entries.view_values`: sin el permiso la CLAVE no existe en el
+    JSON (la ruta usa `response_model_exclude_unset`), no viaja como null.
+    """
+    supplier_id: UUID
+    supplier_name: str
+    remissions: int
+    kg: Decimal
+    # Kilos que no se valoraron, por cualquier causa (sin cliente, sin precio, precio 0, material por unidad).
+    kg_unvalued: Decimal
+    remissions_no_client: int
+    lines_no_weight: int
+    value: Optional[Decimal] = None
+
+    @field_serializer("kg", "kg_unvalued", "value")
+    def _number(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class InTransitTotals(BaseModel):
+    suppliers: int
+    remissions: int
+    kg: Decimal
+    kg_unvalued: Decimal
+    remissions_no_client: int
+    lines_no_weight: int
+    value: Optional[Decimal] = None
+
+    @field_serializer("kg", "kg_unvalued", "value")
+    def _number(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class InTransitResponse(BaseModel):
+    suppliers: list[InTransitSupplier]
+    totals: InTransitTotals

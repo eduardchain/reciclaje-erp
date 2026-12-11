@@ -268,3 +268,34 @@ export interface RemissionOptions {
   suppliers: NamedOption[];
   customers: NamedOption[];
 }
+
+// ---------------------------------------------------------------- fase 3a: «en camino»
+
+/** Lo que un proveedor tiene en camino. `value` NO existe sin `double_entries.view_values` (ausente, no null). */
+export interface InTransitSupplier {
+  supplier_id: string;
+  supplier_name: string;
+  remissions: number;
+  kg: number;
+  /** Kilos que no se valoraron, por cualquier causa (sin cliente, sin precio, precio 0, material por unidad). */
+  kg_unvalued: number;
+  remissions_no_client: number;
+  lines_no_weight: number;
+  value?: number;
+}
+
+export interface InTransitTotals {
+  suppliers: number;
+  remissions: number;
+  kg: number;
+  kg_unvalued: number;
+  remissions_no_client: number;
+  lines_no_weight: number;
+  value?: number;
+}
+
+export interface InTransitResponse {
+  suppliers: InTransitSupplier[];
+  totals: InTransitTotals;
+}
+

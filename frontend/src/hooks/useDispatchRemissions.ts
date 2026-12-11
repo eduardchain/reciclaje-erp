@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { useOrgSettings } from "@/hooks/useOrgSettings";
+import { usePermissions } from "@/hooks/usePermissions";
 import {
   dispatchRemissionService,
   type DoubleEntryCandidateFilters,
@@ -97,6 +99,23 @@ const label = (r: Remission) => `Remisión ${r.doc_type} ${r.number}`;
  * el prefijo, no una llave suelta, para que la lista, el contador, el filtro y el diálogo de
  * amarrar queden al día).
  */
+/**
+ * Valor en camino (fase 3a). Las pantallas COMPARTIDAS (Estado de cuenta, Nuevo movimiento) piden el
+ * endpoint SOLO con la bandera de remisiones, con `dispatch_remissions.view` y SIN alcance de recolector
+ * (el router no esta en su lista blanca: daria 403). Sin eso, cero llamadas (patron #98 D10, #147).
+ */
+export function useInTransit(supplierId?: string | null, extraEnabled = true) {
+  const { flagEnabled } = useOrgSettings();
+  const { hasPermission, collectorScope } = usePermissions();
+  const enabled = extraEnabled && flagEnabled("remissions_enabled") && hasPermission("dispatch_remissions.view") && !collectorScope;
+  const query = useQuery({
+    queryKey: [KEY, "in-transit", supplierId ?? null],
+    queryFn: () => dispatchRemissionService.inTransit(supplierId ?? undefined),
+    enabled,
+  });
+  return { ...query, enabled };
+}
+
 export function useMarkNoRemission() {
   const qc = useQueryClient();
   return useMutation({
