@@ -54,7 +54,7 @@ export function KpiCard({
 
   const content = (
     <Card className={cn(
-      "border-t-[3px] shadow-sm hover:shadow-md transition-all duration-200 overflow-hidden",
+      "h-full border-t-[3px] shadow-sm hover:shadow-md transition-all duration-200 overflow-hidden [container-type:inline-size]",
       borderClass,
       href && "hover:-translate-y-0.5 cursor-pointer"
     )}>
@@ -67,7 +67,12 @@ export function KpiCard({
           )}>
             {icon}
           </div>
-          <span className="text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-slate-500 truncate">
+          {/* El título baja hasta 2 renglones en vez de cortarse con «…» y, en una tarjeta angosta, se achica
+              hasta 10 px (el tamaño del celular) para que una palabra larga («Transformaciones») no se parta. */}
+          <span
+            title={label}
+            className="min-w-0 break-words text-[10px] sm:text-xs sm:[font-size:clamp(10px,4.8cqw,12px)] leading-tight font-semibold uppercase tracking-wider text-slate-500 line-clamp-2"
+          >
             {label}
           </span>
         </div>
@@ -117,7 +122,7 @@ export function KpiCard({
   );
 
   if (href) {
-    return <Link to={href}>{content}</Link>;
+    return <Link to={href} className="block h-full">{content}</Link>;
   }
   return content;
 }
