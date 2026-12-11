@@ -171,6 +171,10 @@ Una entrega al QA o al Coordinador lleva, sin repetir contexto:
 ## 8. Localhost y lo que ve Daniel
 
 - **A Daniel se le muestra un solo lugar: la integración del Coordinador**, en :5174 → :8001, sobre `develop` y `reciclaje_db`, con los usuarios de dev que ya conoce. Los puertos de cada sesión no se le mandan.
+- **Usuario y clave de revisión, siempre los mismos** (Daniel, 11-dic: «mándame siempre el mismo usuario, la misma clave»). Todo localhost que vaya a ver Daniel, de cualquier sesión y en cualquier copia de base, trae:
+  - `admin.revision@example.com` / `revision123`, admin de la org que se revisa;
+  - `revision.limitada@example.com` / `revision123`, solo si la demo necesita un rol restringido, con ese rol.
+  No se inventan usuarios por demo: si hace falta otro rol, se le cambia a `revision.limitada`. Usuario y clave van escritos en la guía y en el mensaje, nunca en un `.env`. Producción no cambia: su clave sale solo del entorno.
 - **El back de cada sesión usa su propia base de dev** (`reciclaje_<rol>`, copia de `reciclaje_db`). Las migraciones de una rama corren solo sobre su base.
 - **Lo que ve Daniel es lo que sale.** Antes de un deploy, la integración corre exactamente el SHA de `develop` que va a producción.
 - **Revisión de producto del Coordinador.** Cada pantalla nueva pasa por el Coordinador antes de la revisión completa del QA:
