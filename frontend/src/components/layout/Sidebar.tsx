@@ -45,7 +45,7 @@ import {
   FileText,
 } from "lucide-react";
 import { cn } from "@/utils";
-import { ROUTES } from "@/utils/constants";
+import { DASHBOARD_PERMISSIONS, ROUTES } from "@/utils/constants";
 import EcoBalanceLogo from "@/components/EcoBalanceLogo";
 import {
   Tooltip,
@@ -104,7 +104,8 @@ interface NavItem {
   path: string;
   icon: React.ReactNode;
   section?: string;
-  permission?: string;
+  // Un arreglo es «cualquiera» (OR), como en NavChild y como el endpoint del Dashboard.
+  permission?: string | string[];
   // AND: exige TODOS los permisos de la lista (`permission` es uno solo; un
   // arreglo en NavChild es «cualquiera»). Talonario: el endpoint pide los dos.
   permissionAll?: string[];
@@ -142,6 +143,9 @@ const orgNavItems: NavItem[] = [
     name: "Dashboard",
     path: ROUTES.DASHBOARD,
     icon: <LayoutDashboard className="w-5 h-5" />,
+    // Antes sin permiso: salia para todos y quien no ve reportes abria una pantalla
+    // vacia (el endpoint le da 403). Mismo predicado del endpoint.
+    permission: DASHBOARD_PERMISSIONS,
   },
   {
     name: "Compras",
@@ -357,15 +361,10 @@ const SCOPE_PATHS = new Set<string>([
   ROUTES.THIRD_PARTIES,
 ]);
 
-interface SidebarProps {
-  mode?: "desktop" | "mobile";
-  onNavigate?: () => void;
-}
-
-export default function Sidebar({ mode = "desktop", onNavigate }: SidebarProps = {}) {
-  const location = useLocation();
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [collapsedDesktop, setCollapsedDesktop] = useState(false);
+// Menu ya filtrado para el usuario actual (permisos, flags de la org, modo sistema
+// y alcance de recolector). Lo llaman el Sidebar y `Home` (App.tsx): lo que el
+// usuario ve en el menu y la pantalla a la que entra salen de la MISMA lista.
+export function useVisibleNavItems(): NavItem[] {
   const { hasPermission, hasAnyPermission, isLoading, collectorScope } = usePermissions();
   const scoped = collectorScope !== null;
   const { flagEnabled } = useOrgSettings();
@@ -374,11 +373,7 @@ export default function Sidebar({ mode = "desktop", onNavigate }: SidebarProps =
   const isSuperuser = user?.is_superuser ?? false;
   const isSystemMode = organizationId === "system";
 
-  const isMobile = mode === "mobile";
-  // En mobile: nunca colapsado (el drawer ya controla visibilidad)
-  const collapsed = isMobile ? false : collapsedDesktop;
-
-  const filteredNavItems = useMemo(() => {
+  return useMemo(() => {
     if (isLoading) return [];
 
     // En modo sistema, solo mostrar items de sistema
@@ -431,6 +426,36 @@ export default function Sidebar({ mode = "desktop", onNavigate }: SidebarProps =
       return item;
     });
   }, [isLoading, hasPermission, hasAnyPermission, isSystemMode, isSuperuser, flagEnabled, scoped]);
+}
+
+// Primera pantalla de un menu ya filtrado: la entrada sin hijos, o el primer hijo
+// visible de una con hijos. null si no queda ninguna.
+export function firstNavPath(items: NavItem[]): string | null {
+  for (const item of items) {
+    if (item.children) {
+      if (item.children.length > 0) return item.children[0].path;
+    } else {
+      return item.path;
+    }
+  }
+  return null;
+}
+
+interface SidebarProps {
+  mode?: "desktop" | "mobile";
+  onNavigate?: () => void;
+}
+
+export default function Sidebar({ mode = "desktop", onNavigate }: SidebarProps = {}) {
+  const location = useLocation();
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [collapsedDesktop, setCollapsedDesktop] = useState(false);
+
+  const isMobile = mode === "mobile";
+  // En mobile: nunca colapsado (el drawer ya controla visibilidad)
+  const collapsed = isMobile ? false : collapsedDesktop;
+
+  const filteredNavItems = useVisibleNavItems();
 
   const toggleExpand = (name: string) => {
     setExpanded((prev) => ({ ...prev, [name]: !prev[name] }));
