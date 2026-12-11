@@ -10,6 +10,7 @@ import {
 import { PageHeader } from "@/components/shared/PageHeader";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { SearchInput } from "@/components/shared/SearchInput";
+import { ResponsiveFilterBar } from "@/components/shared/ResponsiveFilterBar";
 import { EntitySelect } from "@/components/shared/EntitySelect";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useScrollRestoration, saveScroll } from "@/hooks/useScrollRestoration";
@@ -33,6 +34,9 @@ const STATUS_TABS = [
 ] as const;
 
 const PAGE_SIZE = 50;
+
+/** Lo que de verdad hace la pestaña (el backend: registradas todas, liquidadas solo las de los últimos 30 días). */
+const PENDING_RULE = "Todas las ventas registradas sin remisión, más las liquidadas en los últimos 30 días.";
 
 /** Proveedores de la remisión, sin repetir; «Bodega» si lleva material propio. */
 function origins(r: Remission): string {
@@ -61,6 +65,8 @@ export default function RemissionsPage() {
   const view = searchParams.get("view") === "pending" ? "pending" : "list";
   const status = searchParams.get("status") ?? "all";
   const search = searchParams.get("q") ?? "";
+  // «Ventas sin remisión» tiene su propio buscador: lo que se escribe en una pestaña no filtra la otra
+  const pendingSearch = searchParams.get("pq") ?? "";
   const destinationId = searchParams.get("destination") ?? "";
   const supplierId = searchParams.get("supplier") ?? "";
   const dateFrom = searchParams.get("from") ?? "";
@@ -80,7 +86,9 @@ export default function RemissionsPage() {
     },
     view === "list",
   );
-  const pending = usePendingRemissionSales({ search: search || undefined, date_from: dateFrom || undefined });
+  // El contador de la pestaña es el total sin filtros: no cambia con ningún buscador ni fecha
+  const pendingCount = usePendingRemissionSales({ limit: 1 });
+  const pending = usePendingRemissionSales({ search: pendingSearch || undefined }, view === "pending");
   const { data: destinations } = useDestinations(true);
   const { data: options } = useRemissionOptions();
 
@@ -130,42 +138,47 @@ export default function RemissionsPage() {
         <TabsList>
           <TabsTrigger value="list">Remisiones</TabsTrigger>
           <TabsTrigger value="pending">
-            Ventas sin remisión{pending.data ? ` (${pending.data.total})` : ""}
+            Ventas sin remisión{pendingCount.data ? ` (${pendingCount.data.total})` : ""}
           </TabsTrigger>
         </TabsList>
       </Tabs>
 
-      <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:items-center">
+      <ResponsiveFilterBar>
         <div className="w-full sm:w-72">
           <SearchInput
-            value={search}
-            onChange={(v) => setParam("q", v.trim())}
+            value={view === "list" ? search : pendingSearch}
+            onChange={(v) => setParam(view === "list" ? "q" : "pq", v.trim())}
             placeholder={view === "list" ? "Número, placa, factura o conductor…" : "Venta, cliente, placa o factura…"}
           />
         </div>
         {view === "list" && (
           <>
-            <div className="w-full sm:w-52">
-              <EntitySelect
-                value={destinationId}
-                onChange={(v) => setParam("destination", v)}
-                options={(destinations ?? []).map((d) => ({ id: d.id, label: d.short_name }))}
-                placeholder="Destino"
-              />
+            {/* A 390 los filtros van de a dos por renglón; desde sm el contenedor desaparece y todo queda como antes */}
+            <div className="grid grid-cols-2 gap-2 w-full sm:contents">
+              <div className="min-w-0 sm:w-52">
+                <EntitySelect
+                  value={destinationId}
+                  onChange={(v) => setParam("destination", v)}
+                  options={(destinations ?? []).map((d) => ({ id: d.id, label: d.short_name }))}
+                  placeholder="Destino"
+                />
+              </div>
+              <div className="min-w-0 sm:w-52">
+                <EntitySelect
+                  value={supplierId}
+                  onChange={(v) => setParam("supplier", v)}
+                  options={(options?.suppliers ?? []).map((s) => ({ id: s.id, label: s.name }))}
+                  placeholder="Proveedor"
+                />
+              </div>
             </div>
-            <div className="w-full sm:w-52">
-              <EntitySelect
-                value={supplierId}
-                onChange={(v) => setParam("supplier", v)}
-                options={(options?.suppliers ?? []).map((s) => ({ id: s.id, label: s.name }))}
-                placeholder="Proveedor"
-              />
+            <div className="grid grid-cols-2 gap-2 w-full sm:contents">
+              <Input type="date" aria-label="Desde" value={dateFrom} onChange={(e) => setParam("from", e.target.value)} className="min-w-0 w-full sm:w-40" />
+              <Input type="date" aria-label="Hasta" value={dateTo} onChange={(e) => setParam("to", e.target.value)} className="min-w-0 w-full sm:w-40" />
             </div>
-            <Input type="date" aria-label="Desde" value={dateFrom} onChange={(e) => setParam("from", e.target.value)} className="w-full sm:w-40" />
-            <Input type="date" aria-label="Hasta" value={dateTo} onChange={(e) => setParam("to", e.target.value)} className="w-full sm:w-40" />
           </>
         )}
-      </div>
+      </ResponsiveFilterBar>
 
       {view === "list" ? (
         <>
@@ -267,14 +280,12 @@ export default function RemissionsPage() {
         <Card><CardContent className="p-8 text-center text-slate-500">Cargando…</CardContent></Card>
       ) : sales.length === 0 ? (
         <EmptyState
-          title="Todas las ventas tienen remisión"
-          description="Aquí salen las ventas registradas y las liquidadas de los últimos 30 días que no tienen remisión."
+          title={pendingSearch ? "Sin resultados" : "Todas las ventas tienen remisión"}
+          description={pendingSearch ? "Ninguna venta sin remisión coincide con la búsqueda." : PENDING_RULE}
         />
       ) : (
         <div className="space-y-2">
-          <p className="text-xs text-slate-500">
-            Ventas registradas y liquidadas de los últimos 30 días sin remisión.
-          </p>
+          <p className="text-xs text-slate-500">{PENDING_RULE}</p>
           {sales.map((s) => (
             <Card key={s.id}>
               <CardContent className="p-3 flex flex-col sm:flex-row sm:items-center gap-2 text-sm">
