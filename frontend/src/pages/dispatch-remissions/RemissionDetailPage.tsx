@@ -331,7 +331,7 @@ export default function RemissionDetailPage() {
                     className="mt-2 w-full sm:w-auto"
                     onClick={() => setRemoveEntry({ id: d.id, number: d.double_entry_number })}
                   >
-                    Quitar
+                    Quitar pasa mano
                   </Button>
                 )}
               </div>
