@@ -15,7 +15,7 @@ from sqlalchemy import cast, or_, select, String
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, require_permission
+from app.api.deps import ensure_can_auto_liquidate, get_db, require_permission
 from app.models.sale import Sale
 from app.models.user import User
 from app.schemas.sale import (
@@ -184,6 +184,7 @@ async def create_sale(
     org_context: dict = Depends(require_permission("sales.create")),
 ) -> SaleResponse:
     """Create a new sale (1-step or 2-step workflow)."""
+    ensure_can_auto_liquidate(org_context, sale_in.auto_liquidate, "sales.liquidate")
     try:
         sale = crud_sale.create(
             db=db,
