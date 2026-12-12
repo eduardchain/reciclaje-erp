@@ -27,6 +27,7 @@ import { formatDate, formatWeight } from "@/utils/formatters";
 import type { PendingSaleItem, Remission, RemissionStatus, SaleSummary } from "@/types/dispatch-remission";
 import { NoRemissionDialog } from "./NoRemissionDialog";
 import { RemissionStatusBadge } from "./RemissionStatusBadge";
+import { InTransitCard } from "@/components/dispatch-remissions/InTransitCard";
 
 const STATUS_TABS = [
   { value: "all", label: "Todas" },
@@ -152,6 +153,8 @@ export default function RemissionsPage() {
           </TabsTrigger>
         </TabsList>
       </Tabs>
+
+      {view === "list" && <InTransitCard />}
 
       {view === "pending" && (
         <div className="flex flex-col sm:flex-row gap-2" role="group" aria-label="Qué ventas ver">
