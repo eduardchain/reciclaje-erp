@@ -67,6 +67,8 @@ class Evaluation:
     payers: list = field(default_factory=list)  # [(id, name)] en el orden de captura
     reason: Optional[str] = None
     movement: Optional[MoneyMovement] = None
+    # Calculo que habia al aprobar (columna de la remision); solo con movimiento vigente.
+    calculated_at_approval: Optional[Decimal] = None
 
 
 def _money(value: Decimal) -> str:
@@ -170,6 +172,7 @@ def evaluate(db: Session, organization_id: UUID, remission: DispatchRemission) -
         # Lo vigente manda: aunque despues cambie el recibido o la regla, el
         # movimiento sigue y la pantalla marca el desfase.
         ev.state = "approved"
+        ev.calculated_at_approval = remission.dead_freight_calculated_amount
         return ev
     if ev.state == "pending" and customer is None:
         ev.state = "blocked"
@@ -210,12 +213,25 @@ def build_view(ev: Evaluation, *, allowed: bool) -> dict:
     )
     if not allowed:
         return DeadFreightView(**common).model_dump(mode="json")
-    approved = None if ev.movement is None else ev.movement.amount
-    drifted = approved is not None and (ev.amount is None or Decimal(approved) != ev.amount)
+    approved = None if ev.movement is None else Decimal(ev.movement.amount)
+    # Contra que se mide el desfase: el calculo de la aprobacion si se guardo; si no
+    # (aprobaciones anteriores a la columna, solo en copias de desarrollo), el monto
+    # aprobado, que es como lo media la fase 4.
+    baseline = ev.calculated_at_approval if ev.calculated_at_approval is not None else approved
+    drifted = approved is not None and (ev.amount is None or ev.amount != baseline)
+    # Un monto editado a proposito (aprobado distinto del calculo de ese momento) se
+    # informa, no se regaña: no es un desfase.
+    edited = (
+        approved is not None and ev.calculated_at_approval is not None and approved != ev.calculated_at_approval
+    )
     return DeadFreightMoneyView(
         **common,
         amount_calculated=None if ev.amount is None else float(ev.amount),
         amount_approved=None if approved is None else float(approved),
+        amount_calculated_at_approval=(
+            None if ev.calculated_at_approval is None or approved is None else float(ev.calculated_at_approval)
+        ),
+        amount_edited=edited,
         drifted=drifted,
         movement_id=ev.movement.id if ev.movement else None,
     ).model_dump(mode="json")
@@ -315,6 +331,11 @@ def approve(
                 source_type=SOURCE_TYPE,
                 source_id=remission.id,
             )
+        # El calculo de ESTE momento, antes de cualquier edicion del monto: es contra
+        # lo que se mide despues si el calculo cambio. Va fuera de las dos ramas (las
+        # dos tienen que dejarlo) y antes del commit: la remision esta bloqueada y la
+        # columna y el movimiento viajan en la misma transaccion.
+        remission.dead_freight_calculated_amount = ev.amount
         db.commit()
     except HTTPException:
         db.rollback()

@@ -216,6 +216,11 @@ export interface DeadFreight {
   can_approve: boolean;
   amount_calculated?: number | null;
   amount_approved?: number | null;
+  /** El cálculo que había al aprobar; null en aprobaciones anteriores a esa columna. */
+  amount_calculated_at_approval?: number | null;
+  /** Se aprobó con un monto distinto al calculado en ese momento: informativo. */
+  amount_edited?: boolean;
+  /** El cálculo de hoy es distinto del que había al aprobar (o ya no aplica). */
   drifted?: boolean;
   movement_id?: string | null;
 }

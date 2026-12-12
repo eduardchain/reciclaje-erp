@@ -125,6 +125,13 @@ class DispatchRemission(Base, OrganizationMixin, TimestampMixin):
     created_by: Mapped[Optional[UUID]] = mapped_column(
         GUID(), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    # Flete muerto (fase 4): el calculo de la regla en el momento de APROBAR (antes de
+    # cualquier edicion del monto). Lo escribe `approve` en la misma transaccion que
+    # crea el movimiento y solo se lee si hay un movimiento vigente: permite avisar
+    # que el calculo cambio despues, sin regañar un monto editado a proposito.
+    dead_freight_calculated_amount: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(15, 2), nullable=True, comment="Calculo del flete muerto al aprobar"
+    )
 
     __table_args__ = (
         CheckConstraint(
