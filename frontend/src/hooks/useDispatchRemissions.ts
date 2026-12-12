@@ -8,6 +8,7 @@ import {
 } from "@/services/dispatchRemissions";
 import type {
   BillingCompanyInput,
+  DeadFreightApproveInput,
   DeliveryDestinationInput,
   NoRemissionReason,
   Remission,
@@ -15,7 +16,11 @@ import type {
   RemissionUpdate,
 } from "@/types/dispatch-remission";
 import { getApiErrorMessage } from "@/utils/formatters";
-import { invalidateAfterDispatchRemission, invalidateAfterDoubleEntry } from "@/utils/queryInvalidation";
+import {
+  invalidateAfterDeadFreight,
+  invalidateAfterDispatchRemission,
+  invalidateAfterDoubleEntry,
+} from "@/utils/queryInvalidation";
 import type { DoubleEntryCreate } from "@/types/double-entry";
 
 const KEY = "dispatch-remissions";
@@ -41,6 +46,31 @@ export function usePendingRemissionSales(filters: PendingSalesFilters = {}, enab
     queryKey: [KEY, "pending-sales", filters],
     queryFn: () => dispatchRemissionService.pendingSales(filters),
     enabled,
+  });
+}
+
+/** Flete muerto de la remisión. Solo se pide cuando el destino trae la regla.
+ *  `staleTime: 0`: anular el movimiento en Tesorería devuelve la remisión a
+ *  «pendiente» y la tarjeta tiene que enterarse al volver, no a los 5 minutos. */
+export function useDeadFreight(id: string | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: [KEY, "dead-freight", id],
+    queryFn: () => dispatchRemissionService.getDeadFreight(id!),
+    enabled: !!id && enabled,
+    staleTime: 0,
+  });
+}
+
+export function useApproveDeadFreight() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: DeadFreightApproveInput }) =>
+      dispatchRemissionService.approveDeadFreight(id, input),
+    onSuccess: () => {
+      toast.success("Flete muerto aprobado");
+      invalidateAfterDeadFreight(qc);
+    },
+    onError: (e: unknown) => toast.error(getApiErrorMessage(e, "Error al aprobar el flete muerto")),
   });
 }
 

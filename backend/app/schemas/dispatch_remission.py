@@ -100,7 +100,12 @@ class DestinationUpdate(BaseModel):
     is_active: Optional[bool] = None
 
 
-class DestinationResponse(BaseModel):
+class DestinationBriefResponse(BaseModel):
+    """El destino SIN la tarifa por kg: la tarifa es un precio y logistica no los
+    ve (fase 4, C1 de QA 2). La clave no existe aca, no «sale en null»: una
+    respuesta de este modulo no puede llevarla por un olvido de quien arma el
+    payload (falla cerrado por construccion). La unica que la lleva es
+    `DestinationResponse`, la del catalogo de quien tiene `configure`."""
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
@@ -112,11 +117,18 @@ class DestinationResponse(BaseModel):
     city: Optional[str] = None
     df_base_kg: Optional[Decimal] = None
     df_threshold_kg: Optional[Decimal] = None
-    df_rate_per_kg: Optional[Decimal] = None
     is_active: bool
 
-    @field_serializer("df_base_kg", "df_threshold_kg", "df_rate_per_kg")
+    @field_serializer("df_base_kg", "df_threshold_kg")
     def _number(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class DestinationResponse(DestinationBriefResponse):
+    df_rate_per_kg: Optional[Decimal] = None
+
+    @field_serializer("df_rate_per_kg")
+    def _rate(self, value: Optional[Decimal]) -> Optional[float]:
         return None if value is None else float(value)
 
 
@@ -383,7 +395,8 @@ class RemissionResponse(BaseModel):
     date: datetime
     status: str
     destination_id: UUID
-    destination: DestinationResponse
+    # Sin la tarifa por kg (fase 4, C1): ver DestinationBriefResponse.
+    destination: DestinationBriefResponse
     billing_company_id: Optional[UUID] = None
     billing_company: Optional[BillingCompanyResponse] = None
     third_party_id: Optional[UUID] = None
@@ -420,3 +433,62 @@ class RemissionListResponse(BaseModel):
 
 class NextNumberResponse(BaseModel):
     next_number: Optional[str] = None
+
+
+# ------------------------------------------------------- flete muerto (fase 4)
+
+DeadFreightState = Literal[
+    "no_rule", "incomplete", "not_applicable", "blocked", "pending", "approved", "annulled",
+]
+DeadFreightKind = Literal["adjustment", "transfer"]
+
+
+class DeadFreightApprove(BaseModel):
+    """Cuerpo de «Aprobar». Sin monto = el calculado; sin proveedor = el del
+    primer renglon de proveedor."""
+    model_config = ConfigDict(extra="forbid")
+
+    amount: Optional[Annotated[Decimal, Field(gt=0, max_digits=15, decimal_places=2)]] = None
+    payer_id: Optional[UUID] = None
+
+
+class DeadFreightPayer(BaseModel):
+    id: UUID
+    name: str
+
+
+class DeadFreightView(BaseModel):
+    """Lectura del flete muerto SIN dinero: lo que ve quien no puede aprobar
+    (logistica). Ninguna clave de plata: la version con montos es
+    `DeadFreightMoneyView`, y el endpoint devuelve una u otra, nunca esta con
+    claves en null (la guarda de precios mira nombres de clave)."""
+
+    state: DeadFreightState
+    kind: Optional[DeadFreightKind] = None
+    base_kg: Optional[float] = None
+    threshold_kg: Optional[float] = None
+    received_kg: Optional[float] = None
+    shortfall_kg: Optional[float] = None
+    # Renglones sin recibido (estado `incomplete`).
+    missing_lines: int = 0
+    customer_id: Optional[UUID] = None
+    customer_name: Optional[str] = None
+    payer_id: Optional[UUID] = None
+    payer_name: Optional[str] = None
+    # Proveedores de la remision, en el orden de captura (el selector del dialogo).
+    payers: list[DeadFreightPayer] = []
+    reason: Optional[str] = None
+    # Del movimiento vigente (estado `approved`): no son dinero.
+    movement_number: Optional[int] = None
+    approved_date: Optional[datetime] = None
+    # Si ESTE usuario puede aprobar este tipo: manage + el permiso de tesorería.
+    can_approve: bool = False
+
+
+class DeadFreightMoneyView(DeadFreightView):
+    amount_calculated: Optional[float] = None
+    amount_approved: Optional[float] = None
+    # El aprobado ya no coincide con el cálculo actual.
+    drifted: bool = False
+    movement_id: Optional[UUID] = None
+

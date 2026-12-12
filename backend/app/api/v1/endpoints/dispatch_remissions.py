@@ -25,6 +25,8 @@ from app.schemas.dispatch_remission import (
     BillingCompanyResponse,
     BillingCompanyUpdate,
     ChargeToRequest,
+    DeadFreightApprove,
+    DestinationBriefResponse,
     DestinationCreate,
     DestinationResponse,
     DestinationUpdate,
@@ -55,6 +57,7 @@ from app.services.dispatch_remission import (
     double_entry_mismatch,
     sale_mismatch,
 )
+from app.services import dispatch_remission_dead_freight as dead_freight
 from app.services.dispatch_remission import dispatch_remission_service as service
 
 router = APIRouter(dependencies=[Depends(require_org_flag("remissions_enabled"))])
@@ -163,7 +166,8 @@ def _enrich(r: DispatchRemission, names: dict, warnings: Optional[list[str]] = N
         date=r.date,
         status=r.status,
         destination_id=r.destination_id,
-        destination=DestinationResponse.model_validate(r.destination),
+        # Sin la tarifa por kg (fase 4, C1): es un precio y logistica no los ve.
+        destination=DestinationBriefResponse.model_validate(r.destination),
         billing_company_id=r.billing_company_id,
         billing_company=(
             BillingCompanyResponse.model_validate(r.billing_company) if r.billing_company else None
@@ -202,6 +206,10 @@ def _one(db: Session, r: DispatchRemission, warnings: Optional[list[str]] = None
 
 def _can_edit_sales(context: dict) -> bool:
     return bool(context["is_admin"]) or "sales.edit" in context["user_permissions"]
+
+
+def _can_configure(context: dict) -> bool:
+    return bool(context["is_admin"]) or CONFIGURE in context["user_permissions"]
 
 
 # ------------------------------------------------- rutas fijas (antes de /{id})
@@ -305,13 +313,21 @@ def update_billing_company(
     return service.update_company(db, context["organization_id"], company_id, payload)
 
 
-@router.get("/destinations", response_model=list[DestinationResponse])
+@router.get("/destinations", response_model=None)
 def list_destinations(
     db: Session = Depends(get_db),
     context=Depends(require_permission(VIEW)),
     include_inactive: bool = Query(False),
 ):
-    return service.list_destinations(db, context["organization_id"], include_inactive)
+    # La tarifa por kg es un precio (fase 4, C1): solo la lleva quien configura el
+    # catalogo. Para el resto la CLAVE no existe (no «null»): la guarda de precios
+    # de los tests mira nombres de clave, y un schema sin el campo no se puede
+    # olvidar. Por eso no hay response_model: son dos formas segun el permiso.
+    schema = DestinationResponse if _can_configure(context) else DestinationBriefResponse
+    return [
+        schema.model_validate(row).model_dump(mode="json")
+        for row in service.list_destinations(db, context["organization_id"], include_inactive)
+    ]
 
 
 @router.post("/destinations", response_model=DestinationResponse, status_code=status.HTTP_201_CREATED)
@@ -520,3 +536,37 @@ def detach_double_entry(
     context=Depends(require_permission(MANAGE)),
 ):
     return _one(db, service.detach_double_entry(db, remission_id, double_entry_id, context["organization_id"]))
+
+
+# ----------------------------------------------------- flete muerto (fase 4)
+
+@router.get("/{remission_id}/dead-freight", response_model=None)
+def get_dead_freight(
+    remission_id: UUID,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW)),
+):
+    """Estado del flete muerto. Los montos solo para quien puede aprobar ese tipo
+    (manage + el permiso de tesoreria del movimiento): para el resto, la lectura
+    trae kilos y estado, sin ninguna clave de dinero."""
+    remission = service.get(db, remission_id, context["organization_id"])
+    ev = dead_freight.evaluate(db, context["organization_id"], remission)
+    return dead_freight.build_view(ev, allowed=dead_freight.can_approve(context, ev.kind))
+
+
+@router.post("/{remission_id}/dead-freight", response_model=None)
+def approve_dead_freight(
+    remission_id: UUID,
+    payload: DeadFreightApprove,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    """Aprobar el flete muerto: UN movimiento de tesoreria por remision. El permiso
+    de tesoreria depende del tipo (ajuste vs cruce) y el tipo se conoce al leer la
+    remision, asi que se valida dentro del servicio y no como dependencia."""
+    allowed = {kind for kind in dead_freight.TREASURY_PERMISSION if dead_freight.can_approve(context, kind)}
+    ev = dead_freight.approve(
+        db, context["organization_id"], context["user"].id, remission_id, payload, allowed_kinds=allowed,
+    )
+    return dead_freight.build_view(ev, allowed=True)
+

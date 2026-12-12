@@ -182,3 +182,11 @@ export const invalidateAfterDispatchRemission = (qc: QueryClient) => {
   qc.invalidateQueries({ queryKey: ["dispatch-remissions"] });
   qc.invalidateQueries({ queryKey: ["sales"] });
 };
+
+// Flete muerto aprobado (fase 4): escribe un ajuste de tercero o un cruce entre
+// terceros (saldos, P&L del ajuste, estado de cuenta) y cambia la tarjeta de la
+// remision. Una llave sin invalidar no falla: muestra el dato viejo (#98).
+export const invalidateAfterDeadFreight = (qc: QueryClient) => {
+  invalidateAfterTreasury(qc);
+  qc.invalidateQueries({ queryKey: ["dispatch-remissions"] });
+};

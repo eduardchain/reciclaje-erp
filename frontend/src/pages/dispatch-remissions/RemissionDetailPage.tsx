@@ -32,6 +32,7 @@ import { formatDate, formatDateTime, formatWeight } from "@/utils/formatters";
 import { exportRemissionPDF } from "@/utils/remissionPdf";
 import { LINE_SOURCE_LABELS, type Remission } from "@/types/dispatch-remission";
 import { AttachDoubleEntryDialog } from "./AttachDoubleEntryDialog";
+import { DeadFreightCard } from "./DeadFreightCard";
 import { RemissionStatusBadge } from "./RemissionStatusBadge";
 
 const SALE_STATUS = { registered: "Registrada", liquidated: "Liquidada", cancelled: "Cancelada" } as const;
@@ -368,6 +369,8 @@ export default function RemissionDetailPage() {
           </CardContent>
         </Card>
       )}
+
+      <DeadFreightCard remission={remission} />
 
       <Card>
         <CardHeader><CardTitle className="text-base">Carga</CardTitle></CardHeader>
