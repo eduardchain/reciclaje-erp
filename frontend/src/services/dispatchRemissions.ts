@@ -5,6 +5,9 @@ import type {
   DeliveryDestination,
   DeliveryDestinationInput,
   DoubleEntryCandidate,
+  NoRemissionInfo,
+  NoRemissionReason,
+  PendingSalesResponse,
   Remission,
   RemissionCreate,
   RemissionDoubleEntryResult,
@@ -12,7 +15,6 @@ import type {
   RemissionOptions,
   RemissionStatus,
   RemissionUpdate,
-  SaleSummary,
 } from "@/types/dispatch-remission";
 import type { DoubleEntryCreate } from "@/types/double-entry";
 
@@ -35,6 +37,8 @@ export interface PendingSalesFilters {
   date_to?: string;
   search?: string;
   limit?: number;
+  /** `pending` (por defecto): sin remisión y sin marca; `exempt`: las marcadas «no lleva remisión». */
+  scope?: "pending" | "exempt";
 }
 
 export interface DoubleEntryCandidateFilters {
@@ -83,8 +87,14 @@ export const dispatchRemissionService = {
     (await apiClient.delete<Remission>(`${BASE}/${id}/double-entries/${doubleEntryId}`)).data,
 
   pendingSales: async (filters: PendingSalesFilters = {}) =>
-    (await apiClient.get<{ items: SaleSummary[]; total: number }>(`${BASE}/pending-sales`, { params: filters }))
-      .data,
+    (await apiClient.get<PendingSalesResponse>(`${BASE}/pending-sales`, { params: filters })).data,
+
+  markNoRemission: async (saleId: string, body: { reason: NoRemissionReason; note?: string | null }) =>
+    (await apiClient.put<NoRemissionInfo>(`${BASE}/sales/${saleId}/no-remission`, body)).data,
+
+  releaseNoRemission: async (saleId: string) => {
+    await apiClient.delete(`${BASE}/sales/${saleId}/no-remission`);
+  },
 
   options: async () => (await apiClient.get<RemissionOptions>(`${BASE}/options`)).data,
 

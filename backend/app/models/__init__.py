@@ -46,6 +46,7 @@ from .dispatch_remission import (
     DeliveryDestination,
     DispatchRemission,
     DispatchRemissionDoubleEntry,
+    DispatchRemissionExemptSale,
     DispatchRemissionLine,
 )
 from .inbound_order import (
@@ -121,6 +122,7 @@ __all__ = [
     "DeliveryDestination",
     "DispatchRemission",
     "DispatchRemissionDoubleEntry",
+    "DispatchRemissionExemptSale",
     "DispatchRemissionLine",
     "ServiceInvoice",
     "ServiceInvoiceLine",
