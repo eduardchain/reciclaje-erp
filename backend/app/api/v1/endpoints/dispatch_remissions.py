@@ -7,15 +7,15 @@ Router gated por `remissions_enabled` (403 tambien para admins). NO entra a
 Ninguna respuesta lleva precios: logistica no tiene `sales.view`.
 """
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_org_flag, require_permission
-from app.models.dispatch_remission import DispatchRemission
+from app.models.dispatch_remission import EXEMPT_REASON_LABELS, DispatchRemission
 from app.models.double_entry import DoubleEntry
 from app.models.sale import Sale
 from app.models.user import User
@@ -25,14 +25,23 @@ from app.schemas.dispatch_remission import (
     BillingCompanyResponse,
     BillingCompanyUpdate,
     ChargeToRequest,
+    DeadFreightApprove,
+    DestinationBriefResponse,
     DestinationCreate,
     DestinationResponse,
     DestinationUpdate,
     DoubleEntryCandidate,
     DoubleEntryCandidatesResponse,
     DoubleEntryMismatch,
+    InTransitResponse,
+    InTransitSupplier,
+    InTransitTotals,
     NextNumberResponse,
     LinkedDoubleEntry,
+    NoRemissionInfo,
+    NoRemissionMarkRequest,
+    PairPricesResponse,
+    PendingSaleItem,
     PendingSalesResponse,
     RemissionAnnulRequest,
     RemissionCreate,
@@ -52,6 +61,7 @@ from app.services.dispatch_remission import (
     double_entry_mismatch,
     sale_mismatch,
 )
+from app.services import dispatch_remission_dead_freight as dead_freight
 from app.services.dispatch_remission import dispatch_remission_service as service
 
 router = APIRouter(dependencies=[Depends(require_org_flag("remissions_enabled"))])
@@ -160,7 +170,8 @@ def _enrich(r: DispatchRemission, names: dict, warnings: Optional[list[str]] = N
         date=r.date,
         status=r.status,
         destination_id=r.destination_id,
-        destination=DestinationResponse.model_validate(r.destination),
+        # Sin la tarifa por kg (fase 4, C1): es un precio y logistica no los ve.
+        destination=DestinationBriefResponse.model_validate(r.destination),
         billing_company_id=r.billing_company_id,
         billing_company=(
             BillingCompanyResponse.model_validate(r.billing_company) if r.billing_company else None
@@ -201,6 +212,14 @@ def _can_edit_sales(context: dict) -> bool:
     return bool(context["is_admin"]) or "sales.edit" in context["user_permissions"]
 
 
+def _can(context: dict, permission: str) -> bool:
+    return bool(context["is_admin"]) or permission in context["user_permissions"]
+
+
+def _can_configure(context: dict) -> bool:
+    return bool(context["is_admin"]) or CONFIGURE in context["user_permissions"]
+
+
 # ------------------------------------------------- rutas fijas (antes de /{id})
 
 @router.get("/options", response_model=RemissionOptions)
@@ -213,6 +232,48 @@ def get_next_number(db: Session = Depends(get_db), context=Depends(require_permi
     return NextNumberResponse(next_number=service.next_number(db, context["organization_id"]))
 
 
+@router.get("/in-transit", response_model=InTransitResponse, response_model_exclude_unset=True)
+def get_in_transit(
+    supplier_id: Optional[UUID] = Query(None),
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW)),
+):
+    """Valor en camino: lo que cada proveedor tiene en remisiones sin pasa mano vivo (fase 3a).
+
+    Los kilos van con `dispatch_remissions.view`. El VALOR va solo con `double_entries.view_values`:
+    sin el permiso la clave `value` no existe en el JSON (no viaja como null).
+    """
+    with_values = _can(context, "double_entries.view_values")
+    data = service.in_transit(db, context["organization_id"], supplier_id=supplier_id, with_values=with_values)
+    suppliers = []
+    for row in data["suppliers"]:
+        fields = {key: value for key, value in row.items() if not key.startswith("_")}
+        if not with_values:
+            fields.pop("value")
+        suppliers.append(InTransitSupplier(**fields))
+    totals = dict(data["totals"])
+    if not with_values:
+        totals.pop("value")
+    return InTransitResponse(suppliers=suppliers, totals=InTransitTotals(**totals))
+
+
+@router.get("/pair-prices", response_model=PairPricesResponse)
+def get_pair_prices(
+    supplier_id: UUID = Query(...),
+    customer_id: UUID = Query(...),
+    db: Session = Depends(get_db),
+    context=Depends(require_permission("double_entries.create", "double_entries.view")),
+):
+    """Ultimo precio pactado por material para el par proveedor x cliente (fase 3a, entrega B).
+
+    Solo lo piden el formulario de «Nueva doble partida» y «Crear pasa mano» desde una remision:
+    exige los permisos de quien teclea los precios (`create` y `view`), NO `view_values` (que es ver
+    utilidades y margenes). Es una sugerencia de solo lectura; nada se guarda como «precio del par».
+    """
+    items = service.pair_price_list(db, context["organization_id"], supplier_id, customer_id)
+    return PairPricesResponse(items=items)
+
+
 @router.get("/pending-sales", response_model=PendingSalesResponse)
 def list_pending_sales(
     db: Session = Depends(get_db),
@@ -221,11 +282,57 @@ def list_pending_sales(
     date_to: Optional[date] = Query(None),
     search: Optional[str] = Query(None, max_length=100),
     limit: int = Query(200, ge=1, le=500),
+    scope: Literal["pending", "exempt"] = Query("pending"),
 ):
+    org_id = context["organization_id"]
     rows, total = service.pending_sales(
-        db, context["organization_id"], date_from=date_from, date_to=date_to, search=search, limit=limit
+        db, org_id, date_from=date_from, date_to=date_to, search=search, limit=limit, scope=scope
     )
-    return PendingSalesResponse(items=[_sale_summary(s) for s in rows], total=total)
+    marks = service.marks_of(db, [s.id for s in rows], org_id) if scope == "exempt" else {}
+    items = []
+    for sale in rows:
+        item = PendingSaleItem(**_sale_summary(sale).model_dump())
+        if sale.id in marks:
+            item.no_remission = _no_remission_info(*marks[sale.id])
+        items.append(item)
+    return PendingSalesResponse(items=items, total=total, exempt_total=service.exempt_total(db, org_id))
+
+
+def _no_remission_info(mark, user_name: Optional[str]) -> NoRemissionInfo:
+    return NoRemissionInfo(
+        sale_id=mark.sale_id,
+        reason=mark.reason,
+        reason_label=EXEMPT_REASON_LABELS[mark.reason],
+        note=mark.note,
+        marked_by_name=user_name,
+        marked_at=mark.created_at,
+    )
+
+
+@router.put("/sales/{sale_id}/no-remission", response_model=NoRemissionInfo)
+def mark_no_remission(
+    sale_id: UUID,
+    data: NoRemissionMarkRequest,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    """Marca la venta como «no lleva remision» (venta en puerta o consumo interno).
+    No toca la venta. Repetir lo mismo no cambia nada; marcarla de otra forma, 409."""
+    org_id = context["organization_id"]
+    mark = service.mark_no_remission(db, sale_id, data.reason, data.note, org_id, context["user_id"])
+    name = service.marks_of(db, [sale_id], org_id).get(sale_id, (mark, None))[1]
+    return _no_remission_info(mark, name)
+
+
+@router.delete("/sales/{sale_id}/no-remission", status_code=status.HTTP_204_NO_CONTENT)
+def release_no_remission(
+    sale_id: UUID,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    """Quita la marca: la venta vuelve a «Ventas sin remision». La fila queda."""
+    service.release_no_remission(db, sale_id, context["organization_id"], context["user_id"])
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/billing-companies", response_model=list[BillingCompanyResponse])
@@ -256,13 +363,21 @@ def update_billing_company(
     return service.update_company(db, context["organization_id"], company_id, payload)
 
 
-@router.get("/destinations", response_model=list[DestinationResponse])
+@router.get("/destinations", response_model=None)
 def list_destinations(
     db: Session = Depends(get_db),
     context=Depends(require_permission(VIEW)),
     include_inactive: bool = Query(False),
 ):
-    return service.list_destinations(db, context["organization_id"], include_inactive)
+    # La tarifa por kg es un precio (fase 4, C1): solo la lleva quien configura el
+    # catalogo. Para el resto la CLAVE no existe (no «null»): la guarda de precios
+    # de los tests mira nombres de clave, y un schema sin el campo no se puede
+    # olvidar. Por eso no hay response_model: son dos formas segun el permiso.
+    schema = DestinationResponse if _can_configure(context) else DestinationBriefResponse
+    return [
+        schema.model_validate(row).model_dump(mode="json")
+        for row in service.list_destinations(db, context["organization_id"], include_inactive)
+    ]
 
 
 @router.post("/destinations", response_model=DestinationResponse, status_code=status.HTTP_201_CREATED)
@@ -471,3 +586,37 @@ def detach_double_entry(
     context=Depends(require_permission(MANAGE)),
 ):
     return _one(db, service.detach_double_entry(db, remission_id, double_entry_id, context["organization_id"]))
+
+
+# ----------------------------------------------------- flete muerto (fase 4)
+
+@router.get("/{remission_id}/dead-freight", response_model=None)
+def get_dead_freight(
+    remission_id: UUID,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW)),
+):
+    """Estado del flete muerto. Los montos solo para quien puede aprobar ese tipo
+    (manage + el permiso de tesoreria del movimiento): para el resto, la lectura
+    trae kilos y estado, sin ninguna clave de dinero."""
+    remission = service.get(db, remission_id, context["organization_id"])
+    ev = dead_freight.evaluate(db, context["organization_id"], remission)
+    return dead_freight.build_view(ev, allowed=dead_freight.can_approve(context, ev.kind))
+
+
+@router.post("/{remission_id}/dead-freight", response_model=None)
+def approve_dead_freight(
+    remission_id: UUID,
+    payload: DeadFreightApprove,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    """Aprobar el flete muerto: UN movimiento de tesoreria por remision. El permiso
+    de tesoreria depende del tipo (ajuste vs cruce) y el tipo se conoce al leer la
+    remision, asi que se valida dentro del servicio y no como dependencia."""
+    allowed = {kind for kind in dead_freight.TREASURY_PERMISSION if dead_freight.can_approve(context, kind)}
+    ev = dead_freight.approve(
+        db, context["organization_id"], context["user"].id, remission_id, payload, allowed_kinds=allowed,
+    )
+    return dead_freight.build_view(ev, allowed=True)
+

@@ -1,5 +1,8 @@
+import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { useOrgSettings } from "@/hooks/useOrgSettings";
+import { usePermissions } from "@/hooks/usePermissions";
 import {
   dispatchRemissionService,
   type DoubleEntryCandidateFilters,
@@ -8,13 +11,20 @@ import {
 } from "@/services/dispatchRemissions";
 import type {
   BillingCompanyInput,
+  DeadFreightApproveInput,
   DeliveryDestinationInput,
+  NoRemissionReason,
+  PairPrice,
   Remission,
   RemissionCreate,
   RemissionUpdate,
 } from "@/types/dispatch-remission";
 import { getApiErrorMessage } from "@/utils/formatters";
-import { invalidateAfterDispatchRemission, invalidateAfterDoubleEntry } from "@/utils/queryInvalidation";
+import {
+  invalidateAfterDeadFreight,
+  invalidateAfterDispatchRemission,
+  invalidateAfterDoubleEntry,
+} from "@/utils/queryInvalidation";
 import type { DoubleEntryCreate } from "@/types/double-entry";
 
 const KEY = "dispatch-remissions";
@@ -40,6 +50,31 @@ export function usePendingRemissionSales(filters: PendingSalesFilters = {}, enab
     queryKey: [KEY, "pending-sales", filters],
     queryFn: () => dispatchRemissionService.pendingSales(filters),
     enabled,
+  });
+}
+
+/** Flete muerto de la remisión. Solo se pide cuando el destino trae la regla.
+ *  `staleTime: 0`: anular el movimiento en Tesorería devuelve la remisión a
+ *  «pendiente» y la tarjeta tiene que enterarse al volver, no a los 5 minutos. */
+export function useDeadFreight(id: string | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: [KEY, "dead-freight", id],
+    queryFn: () => dispatchRemissionService.getDeadFreight(id!),
+    enabled: !!id && enabled,
+    staleTime: 0,
+  });
+}
+
+export function useApproveDeadFreight() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: DeadFreightApproveInput }) =>
+      dispatchRemissionService.approveDeadFreight(id, input),
+    onSuccess: () => {
+      toast.success("Flete muerto aprobado");
+      invalidateAfterDeadFreight(qc);
+    },
+    onError: (e: unknown) => toast.error(getApiErrorMessage(e, "Error al aprobar el flete muerto")),
   });
 }
 
@@ -89,6 +124,89 @@ function useRemissionMutation<V>(
 }
 
 const label = (r: Remission) => `Remisión ${r.doc_type} ${r.number}`;
+
+/**
+ * Valor en camino (fase 3a). Las pantallas COMPARTIDAS (Estado de cuenta, Nuevo movimiento) piden el
+ * endpoint SOLO con la bandera de remisiones, con `dispatch_remissions.view` y SIN alcance de recolector
+ * (el router no esta en su lista blanca: daria 403). Sin eso, cero llamadas (patron #98 D10, #147).
+ */
+export function useInTransit(supplierId?: string | null, extraEnabled = true) {
+  const { flagEnabled } = useOrgSettings();
+  const { hasPermission, collectorScope } = usePermissions();
+  const enabled = extraEnabled && flagEnabled("remissions_enabled") && hasPermission("dispatch_remissions.view") && !collectorScope;
+  const query = useQuery({
+    queryKey: [KEY, "in-transit", supplierId ?? null],
+    queryFn: () => dispatchRemissionService.inTransit(supplierId ?? undefined),
+    enabled,
+  });
+  return { ...query, enabled };
+}
+
+/**
+ * Último precio del par proveedor × cliente (fase 3a, entrega B), para «Nueva doble partida» y «Crear pasa mano».
+ * El endpoint pide `double_entries.create` y `double_entries.view` (no `view_values`) y vive en el router de
+ * remisiones: solo se consulta con la bandera, esos dos permisos y SIN alcance de recolector, y con proveedor
+ * y cliente elegidos. Sin eso, cero llamadas (patrón #98 D10, #147). Una sugerencia no vale un reintento:
+ * `retry: false` hace que, si falla, el relleno desde la remisión siga con la lista sin esperar (O3 de QA 2).
+ * `settling` es «hay consulta en curso o por salir»: el relleno espera mientras sea true.
+ */
+export function usePairPrices(supplierId?: string | null, customerId?: string | null) {
+  const { flagEnabled } = useOrgSettings();
+  const { hasPermission, collectorScope } = usePermissions();
+  const enabled = flagEnabled("remissions_enabled") && hasPermission("double_entries.create")
+    && hasPermission("double_entries.view") && !collectorScope && !!supplierId && !!customerId;
+  const query = useQuery({
+    queryKey: [KEY, "pair-prices", supplierId ?? null, customerId ?? null],
+    queryFn: () => dispatchRemissionService.pairPrices(supplierId as string, customerId as string),
+    enabled,
+    retry: false,
+    staleTime: 60 * 1000,
+  });
+  // El backend serializa los precios como número; se coerciona en la frontera igual (bloqueante (b) de #93).
+  const byMaterial = useMemo(() => {
+    const map = new Map<string, PairPrice>();
+    for (const item of query.data?.items ?? []) {
+      map.set(item.material_id, {
+        ...item,
+        purchase_unit_price: item.purchase_unit_price == null ? null : Number(item.purchase_unit_price) || null,
+        sale_unit_price: item.sale_unit_price == null ? null : Number(item.sale_unit_price) || null,
+      });
+    }
+    return map;
+  }, [query.data]);
+  return { byMaterial, enabled, settling: enabled && query.isPending };
+}
+
+/**
+ * «No lleva remisión»: marcar y quitar la marca. Solo escribe la tabla propia del módulo
+ * (la venta no cambia), así que invalida el prefijo del módulo y NADA de ventas (O3 de QA 2:
+ * el prefijo, no una llave suelta, para que la lista, el contador, el filtro y el diálogo de
+ * amarrar queden al día).
+ */
+export function useMarkNoRemission() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ saleId, reason, note }: { saleId: string; saleNumber: number; reason: NoRemissionReason; note?: string }) =>
+      dispatchRemissionService.markNoRemission(saleId, { reason, note: note?.trim() || undefined }),
+    onSuccess: (info, vars) => {
+      toast.success(`Venta #${vars.saleNumber} marcada: ${info.reason_label}`);
+      qc.invalidateQueries({ queryKey: [KEY] });
+    },
+    onError: (e: unknown) => toast.error(getApiErrorMessage(e, "Error al marcar la venta")),
+  });
+}
+
+export function useReleaseNoRemission() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ saleId }: { saleId: string; saleNumber: number }) => dispatchRemissionService.releaseNoRemission(saleId),
+    onSuccess: (_, vars) => {
+      toast.success(`Venta #${vars.saleNumber} vuelve a «Ventas sin remisión»`);
+      qc.invalidateQueries({ queryKey: [KEY] });
+    },
+    onError: (e: unknown) => toast.error(getApiErrorMessage(e, "Error al quitar la marca")),
+  });
+}
 
 export function useCreateRemission() {
   return useRemissionMutation(

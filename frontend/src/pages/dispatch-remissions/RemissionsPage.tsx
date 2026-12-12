@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Plus, Settings, Truck } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -17,13 +18,16 @@ import { useScrollRestoration, saveScroll } from "@/hooks/useScrollRestoration";
 import {
   useDestinations,
   usePendingRemissionSales,
+  useReleaseNoRemission,
   useRemissionOptions,
   useRemissions,
 } from "@/hooks/useDispatchRemissions";
 import { buildRoute, ROUTES } from "@/utils/constants";
 import { formatDate, formatWeight } from "@/utils/formatters";
-import type { Remission, RemissionStatus, SaleSummary } from "@/types/dispatch-remission";
+import type { PendingSaleItem, Remission, RemissionStatus, SaleSummary } from "@/types/dispatch-remission";
+import { NoRemissionDialog } from "./NoRemissionDialog";
 import { RemissionStatusBadge } from "./RemissionStatusBadge";
+import { InTransitCard } from "@/components/dispatch-remissions/InTransitCard";
 
 const STATUS_TABS = [
   { value: "all", label: "Todas" },
@@ -36,7 +40,10 @@ const STATUS_TABS = [
 const PAGE_SIZE = 50;
 
 /** Lo que de verdad hace la pestaña (el backend: registradas todas, liquidadas solo las de los últimos 30 días). */
-const PENDING_RULE = "Todas las ventas registradas sin remisión, más las liquidadas en los últimos 30 días.";
+const PENDING_RULE =
+  "Todas las ventas registradas sin remisión, más las liquidadas en los últimos 30 días. No incluye las marcadas como venta en puerta o consumo interno.";
+const EXEMPT_RULE =
+  "Ventas marcadas como venta en puerta o consumo interno. No cuentan en «Ventas sin remisión»; quite la marca para que vuelvan a pendientes.";
 
 /** Proveedores de la remisión, sin repetir; «Bodega» si lleva material propio. */
 function origins(r: Remission): string {
@@ -67,6 +74,8 @@ export default function RemissionsPage() {
   const search = searchParams.get("q") ?? "";
   // «Ventas sin remisión» tiene su propio buscador: lo que se escribe en una pestaña no filtra la otra
   const pendingSearch = searchParams.get("pq") ?? "";
+  // Dentro de «Ventas sin remisión»: las pendientes o las que logística marcó «no lleva remisión»
+  const scope = searchParams.get("pv") === "exempt" ? "exempt" : "pending";
   const destinationId = searchParams.get("destination") ?? "";
   const supplierId = searchParams.get("supplier") ?? "";
   const dateFrom = searchParams.get("from") ?? "";
@@ -88,7 +97,9 @@ export default function RemissionsPage() {
   );
   // El contador de la pestaña es el total sin filtros: no cambia con ningún buscador ni fecha
   const pendingCount = usePendingRemissionSales({ limit: 1 });
-  const pending = usePendingRemissionSales({ search: pendingSearch || undefined }, view === "pending");
+  const pending = usePendingRemissionSales({ search: pendingSearch || undefined, scope }, view === "pending");
+  const [markSale, setMarkSale] = useState<SaleSummary | null>(null);
+  const release = useReleaseNoRemission();
   const { data: destinations } = useDestinations(true);
   const { data: options } = useRemissionOptions();
 
@@ -142,6 +153,31 @@ export default function RemissionsPage() {
           </TabsTrigger>
         </TabsList>
       </Tabs>
+
+      {view === "list" && <InTransitCard />}
+
+      {view === "pending" && (
+        <div className="flex flex-col sm:flex-row gap-2" role="group" aria-label="Qué ventas ver">
+          <Button
+            variant={scope === "pending" ? "default" : "outline"}
+            size="sm"
+            aria-pressed={scope === "pending"}
+            onClick={() => setParam("pv", "")}
+            className="w-full sm:w-auto"
+          >
+            Pendientes
+          </Button>
+          <Button
+            variant={scope === "exempt" ? "default" : "outline"}
+            size="sm"
+            aria-pressed={scope === "exempt"}
+            onClick={() => setParam("pv", "exempt")}
+            className="w-full sm:w-auto"
+          >
+            No llevan remisión{pendingCount.data ? ` (${pendingCount.data.exempt_total})` : ""}
+          </Button>
+        </div>
+      )}
 
       <ResponsiveFilterBar>
         <div className="w-full sm:w-72">
@@ -280,13 +316,23 @@ export default function RemissionsPage() {
         <Card><CardContent className="p-8 text-center text-slate-500">Cargando…</CardContent></Card>
       ) : sales.length === 0 ? (
         <EmptyState
-          title={pendingSearch ? "Sin resultados" : "Todas las ventas tienen remisión"}
-          description={pendingSearch ? "Ninguna venta sin remisión coincide con la búsqueda." : PENDING_RULE}
+          title={
+            pendingSearch ? "Sin resultados"
+              : scope === "exempt" ? "Ninguna venta marcada"
+              : "Todas las ventas tienen remisión"
+          }
+          description={
+            pendingSearch
+              ? scope === "exempt"
+                ? "Ninguna venta marcada coincide con la búsqueda."
+                : "Ninguna venta sin remisión coincide con la búsqueda."
+              : scope === "exempt" ? EXEMPT_RULE : PENDING_RULE
+          }
         />
       ) : (
         <div className="space-y-2">
-          <p className="text-xs text-slate-500">{PENDING_RULE}</p>
-          {sales.map((s) => (
+          <p className="text-xs text-slate-500">{scope === "exempt" ? EXEMPT_RULE : PENDING_RULE}</p>
+          {sales.map((s: PendingSaleItem) => (
             <Card key={s.id}>
               <CardContent className="p-3 flex flex-col sm:flex-row sm:items-center gap-2 text-sm">
                 <div className="flex-1 min-w-0">
@@ -299,10 +345,37 @@ export default function RemissionsPage() {
                     {s.warehouse_name ? ` · ${s.warehouse_name}` : ""}
                   </p>
                   <p className="text-slate-500">{saleLines(s)}</p>
+                  {s.no_remission && (
+                    <div className="mt-1 space-y-0.5">
+                      <span className="inline-block rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                        {s.no_remission.reason_label}
+                      </span>
+                      {s.no_remission.note && <p className="text-slate-600 break-words">{s.no_remission.note}</p>}
+                      <p className="text-xs text-slate-500">
+                        Marcada por {s.no_remission.marked_by_name ?? "—"} el {formatDate(s.no_remission.marked_at)}
+                      </p>
+                    </div>
+                  )}
                 </div>
-                {canManage && (
-                  <Button variant="outline" size="sm" onClick={() => createFromSale(s)} className="w-full sm:w-auto">
-                    Crear remisión
+                {canManage && scope === "pending" && (
+                  <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+                    <Button variant="outline" size="sm" onClick={() => createFromSale(s)} className="w-full sm:w-auto">
+                      Crear remisión
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={() => setMarkSale(s)} className="w-full sm:w-auto">
+                      No lleva remisión
+                    </Button>
+                  </div>
+                )}
+                {canManage && scope === "exempt" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={release.isPending}
+                    onClick={() => release.mutate({ saleId: s.id, saleNumber: s.sale_number })}
+                    className="w-full sm:w-auto"
+                  >
+                    Quitar marca
                   </Button>
                 )}
               </CardContent>
@@ -315,6 +388,7 @@ export default function RemissionsPage() {
           )}
         </div>
       )}
+      {markSale && <NoRemissionDialog sale={markSale} onClose={() => setMarkSale(null)} />}
     </div>
   );
 }

@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Annotated, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_serializer, field_validator, model_validator
 
 from app.schemas.remission import RemissionStr
 from app.utils.dates import BusinessDate
@@ -100,7 +100,12 @@ class DestinationUpdate(BaseModel):
     is_active: Optional[bool] = None
 
 
-class DestinationResponse(BaseModel):
+class DestinationBriefResponse(BaseModel):
+    """El destino SIN la tarifa por kg: la tarifa es un precio y logistica no los
+    ve (fase 4, C1 de QA 2). La clave no existe aca, no «sale en null»: una
+    respuesta de este modulo no puede llevarla por un olvido de quien arma el
+    payload (falla cerrado por construccion). La unica que la lleva es
+    `DestinationResponse`, la del catalogo de quien tiene `configure`."""
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
@@ -112,11 +117,18 @@ class DestinationResponse(BaseModel):
     city: Optional[str] = None
     df_base_kg: Optional[Decimal] = None
     df_threshold_kg: Optional[Decimal] = None
-    df_rate_per_kg: Optional[Decimal] = None
     is_active: bool
 
-    @field_serializer("df_base_kg", "df_threshold_kg", "df_rate_per_kg")
+    @field_serializer("df_base_kg", "df_threshold_kg")
     def _number(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class DestinationResponse(DestinationBriefResponse):
+    df_rate_per_kg: Optional[Decimal] = None
+
+    @field_serializer("df_rate_per_kg")
+    def _rate(self, value: Optional[Decimal]) -> Optional[float]:
         return None if value is None else float(value)
 
 
@@ -261,9 +273,42 @@ class SaleSummary(BaseModel):
     lines: list[SaleLineSummary]
 
 
+NoRemissionReason = Literal["puerta", "consumo_interno"]
+
+
+class NoRemissionMarkRequest(BaseModel):
+    """Marcar una venta como «no lleva remision». Nada mas: no toca la venta."""
+    model_config = ConfigDict(extra="forbid")
+
+    reason: NoRemissionReason
+    note: Optional[_text(300)] = None
+
+    @field_validator("note")
+    @classmethod
+    def _empty_note_is_none(cls, value):
+        return value or None
+
+
+class NoRemissionInfo(BaseModel):
+    """La marca viva de una venta: motivo, nota, quien y cuando."""
+    sale_id: UUID
+    reason: NoRemissionReason
+    reason_label: str
+    note: Optional[str] = None
+    marked_by_name: Optional[str] = None
+    marked_at: datetime
+
+
+class PendingSaleItem(SaleSummary):
+    """Una venta de la lista; en el filtro «No llevan remision» trae su marca."""
+    no_remission: Optional[NoRemissionInfo] = None
+
+
 class PendingSalesResponse(BaseModel):
-    items: list[SaleSummary]
+    items: list[PendingSaleItem]
     total: int
+    # Las marcadas vivas: sin busqueda ni fechas, como el contador de la pestana.
+    exempt_total: int = 0
 
 
 class DoubleEntryMismatch(BaseModel):
@@ -350,7 +395,8 @@ class RemissionResponse(BaseModel):
     date: datetime
     status: str
     destination_id: UUID
-    destination: DestinationResponse
+    # Sin la tarifa por kg (fase 4, C1): ver DestinationBriefResponse.
+    destination: DestinationBriefResponse
     billing_company_id: Optional[UUID] = None
     billing_company: Optional[BillingCompanyResponse] = None
     third_party_id: Optional[UUID] = None
@@ -387,3 +433,133 @@ class RemissionListResponse(BaseModel):
 
 class NextNumberResponse(BaseModel):
     next_number: Optional[str] = None
+
+
+# ----------------------------------------------------------------------------- fase 3a: «en camino»
+
+class InTransitSupplier(BaseModel):
+    """Lo que un proveedor tiene en camino: renglones de remisiones sin pasa mano vivo de el.
+
+    `value` solo se pone con `double_entries.view_values`: sin el permiso la CLAVE no existe en el
+    JSON (la ruta usa `response_model_exclude_unset`), no viaja como null.
+    """
+    supplier_id: UUID
+    supplier_name: str
+    remissions: int
+    kg: Decimal
+    # Kilos que no se valoraron, por cualquier causa (sin cliente, sin precio, precio 0, material por unidad).
+    kg_unvalued: Decimal
+    remissions_no_client: int
+    lines_no_weight: int
+    value: Optional[Decimal] = None
+
+    @field_serializer("kg", "kg_unvalued", "value")
+    def _number(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class InTransitTotals(BaseModel):
+    suppliers: int
+    remissions: int
+    kg: Decimal
+    kg_unvalued: Decimal
+    remissions_no_client: int
+    lines_no_weight: int
+    value: Optional[Decimal] = None
+
+    @field_serializer("kg", "kg_unvalued", "value")
+    def _number(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class InTransitResponse(BaseModel):
+    suppliers: list[InTransitSupplier]
+    totals: InTransitTotals
+
+
+# ----------------------------------------------------------------------------- fase 3a entrega B: precios del par
+
+class PairPrice(BaseModel):
+    """El ultimo precio pactado de un material para el par proveedor x cliente (de la doble partida mas reciente).
+
+    Un lado con precio <= 0 viene en null y NO retrocede a una doble partida mas vieja. Un material
+    sin ningun lado con precio no viene.
+    """
+    material_id: UUID
+    purchase_unit_price: Optional[Decimal] = None
+    sale_unit_price: Optional[Decimal] = None
+    double_entry_id: UUID
+    double_entry_number: int
+    date: CalendarDate
+    days_ago: int
+
+    @field_serializer("purchase_unit_price", "sale_unit_price")
+    def _price(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class PairPricesResponse(BaseModel):
+    items: list[PairPrice]
+
+
+# ------------------------------------------------------- flete muerto (fase 4)
+
+DeadFreightState = Literal[
+    "no_rule", "incomplete", "not_applicable", "blocked", "pending", "approved", "annulled",
+]
+DeadFreightKind = Literal["adjustment", "transfer"]
+
+
+class DeadFreightApprove(BaseModel):
+    """Cuerpo de «Aprobar». Sin monto = el calculado; sin proveedor = el del
+    primer renglon de proveedor."""
+    model_config = ConfigDict(extra="forbid")
+
+    amount: Optional[Annotated[Decimal, Field(gt=0, max_digits=15, decimal_places=2)]] = None
+    payer_id: Optional[UUID] = None
+
+
+class DeadFreightPayer(BaseModel):
+    id: UUID
+    name: str
+
+
+class DeadFreightView(BaseModel):
+    """Lectura del flete muerto SIN dinero: lo que ve quien no puede aprobar
+    (logistica). Ninguna clave de plata: la version con montos es
+    `DeadFreightMoneyView`, y el endpoint devuelve una u otra, nunca esta con
+    claves en null (la guarda de precios mira nombres de clave)."""
+
+    state: DeadFreightState
+    kind: Optional[DeadFreightKind] = None
+    base_kg: Optional[float] = None
+    threshold_kg: Optional[float] = None
+    received_kg: Optional[float] = None
+    shortfall_kg: Optional[float] = None
+    # Renglones sin recibido (estado `incomplete`).
+    missing_lines: int = 0
+    customer_id: Optional[UUID] = None
+    customer_name: Optional[str] = None
+    payer_id: Optional[UUID] = None
+    payer_name: Optional[str] = None
+    # Proveedores de la remision, en el orden de captura (el selector del dialogo).
+    payers: list[DeadFreightPayer] = []
+    reason: Optional[str] = None
+    # Del movimiento vigente (estado `approved`): no son dinero.
+    movement_number: Optional[int] = None
+    approved_date: Optional[datetime] = None
+    # Si ESTE usuario puede aprobar este tipo: manage + el permiso de tesorería.
+    can_approve: bool = False
+
+
+class DeadFreightMoneyView(DeadFreightView):
+    amount_calculated: Optional[float] = None
+    amount_approved: Optional[float] = None
+    # El cálculo que había al aprobar (null en aprobaciones anteriores a la columna).
+    amount_calculated_at_approval: Optional[float] = None
+    # Se aprobó con un monto distinto al calculado en ese momento: informativo.
+    amount_edited: bool = False
+    # El cálculo de hoy es distinto del que había al aprobar (o ya no aplica).
+    drifted: bool = False
+    movement_id: Optional[UUID] = None
+

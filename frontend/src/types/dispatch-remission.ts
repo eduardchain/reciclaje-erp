@@ -44,7 +44,10 @@ export interface DeliveryDestination {
   city: string | null;
   df_base_kg: number | null;
   df_threshold_kg: number | null;
-  df_rate_per_kg: number | null;
+  /** La tarifa es un precio: el servidor NO manda la clave a quien no tiene
+   *  `dispatch_remissions.configure` (fase 4, C1). `undefined` = oculta; `null` =
+   *  el destino no tiene regla. Nunca tratarla como 0. */
+  df_rate_per_kg?: number | null;
   is_active: boolean;
 }
 
@@ -105,6 +108,35 @@ export interface SaleSummary {
   lines: SaleSummaryLine[];
 }
 
+/** «No lleva remisión»: la venta en puerta o de consumo interno que logística sacó de pendientes. */
+export type NoRemissionReason = "puerta" | "consumo_interno";
+
+export const NO_REMISSION_REASONS: { value: NoRemissionReason; label: string }[] = [
+  { value: "puerta", label: "Venta en puerta" },
+  { value: "consumo_interno", label: "Consumo interno" },
+];
+
+export interface NoRemissionInfo {
+  sale_id: string;
+  reason: NoRemissionReason;
+  reason_label: string;
+  note: string | null;
+  marked_by_name: string | null;
+  marked_at: string;
+}
+
+/** Una venta de «Ventas sin remisión»; en el filtro «No llevan remisión» trae su marca. */
+export interface PendingSaleItem extends SaleSummary {
+  no_remission: NoRemissionInfo | null;
+}
+
+export interface PendingSalesResponse {
+  items: PendingSaleItem[];
+  total: number;
+  /** Las marcadas vivas, sin búsqueda ni fechas (el contador del filtro). */
+  exempt_total: number;
+}
+
 /** Doble partida registrada desde la remisión (sin precios). */
 export interface LinkedDoubleEntry {
   id: string;
@@ -152,6 +184,50 @@ export interface RemissionDoubleEntryResult {
   double_entry_number: number;
   status: "registered" | "liquidated";
   warnings: string[];
+}
+
+export type DeadFreightState =
+  | "no_rule" | "incomplete" | "not_applicable" | "blocked" | "pending" | "approved" | "annulled";
+
+export interface DeadFreightPayer {
+  id: string;
+  name: string;
+}
+
+/** Lectura del flete muerto (fase 4). Las claves de dinero (`amount_*`, `drifted`,
+ *  `movement_id`) solo llegan a quien puede aprobar ese tipo: para logística NO
+ *  existen en la respuesta (no vienen en null). */
+export interface DeadFreight {
+  state: DeadFreightState;
+  kind: "adjustment" | "transfer" | null;
+  base_kg: number | null;
+  threshold_kg: number | null;
+  received_kg: number | null;
+  shortfall_kg: number | null;
+  missing_lines: number;
+  customer_id: string | null;
+  customer_name: string | null;
+  payer_id: string | null;
+  payer_name: string | null;
+  payers: DeadFreightPayer[];
+  reason: string | null;
+  movement_number: number | null;
+  approved_date: string | null;
+  can_approve: boolean;
+  amount_calculated?: number | null;
+  amount_approved?: number | null;
+  /** El cálculo que había al aprobar; null en aprobaciones anteriores a esa columna. */
+  amount_calculated_at_approval?: number | null;
+  /** Se aprobó con un monto distinto al calculado en ese momento: informativo. */
+  amount_edited?: boolean;
+  /** El cálculo de hoy es distinto del que había al aprobar (o ya no aplica). */
+  drifted?: boolean;
+  movement_id?: string | null;
+}
+
+export interface DeadFreightApproveInput {
+  amount?: number;
+  payer_id?: string;
 }
 
 export interface Remission {
@@ -238,4 +314,53 @@ export interface RemissionOptions {
   materials: MaterialOption[];
   suppliers: NamedOption[];
   customers: NamedOption[];
+}
+
+// ---------------------------------------------------------------- fase 3a: «en camino»
+
+/** Lo que un proveedor tiene en camino. `value` NO existe sin `double_entries.view_values` (ausente, no null). */
+export interface InTransitSupplier {
+  supplier_id: string;
+  supplier_name: string;
+  remissions: number;
+  kg: number;
+  /** Kilos que no se valoraron, por cualquier causa (sin cliente, sin precio, precio 0, material por unidad). */
+  kg_unvalued: number;
+  remissions_no_client: number;
+  lines_no_weight: number;
+  value?: number;
+}
+
+export interface InTransitTotals {
+  suppliers: number;
+  remissions: number;
+  kg: number;
+  kg_unvalued: number;
+  remissions_no_client: number;
+  lines_no_weight: number;
+  value?: number;
+}
+
+export interface InTransitResponse {
+  suppliers: InTransitSupplier[];
+  totals: InTransitTotals;
+}
+
+
+// ------------------------------------------------- fase 3a entrega B: precios del par proveedor × cliente
+
+/** El último precio pactado de un material para el par, de la doble partida más reciente. Un lado sin precio viene en null. */
+export interface PairPrice {
+  material_id: string;
+  purchase_unit_price: number | null;
+  sale_unit_price: number | null;
+  double_entry_id: string;
+  double_entry_number: number;
+  /** Fecha de negocio de esa doble partida, «AAAA-MM-DD». */
+  date: string;
+  days_ago: number;
+}
+
+export interface PairPricesResponse {
+  items: PairPrice[];
 }

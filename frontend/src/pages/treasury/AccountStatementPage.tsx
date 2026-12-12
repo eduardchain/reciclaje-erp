@@ -25,6 +25,7 @@ import { formatCurrency, formatDate, formatWeight } from "@/utils/formatters";
 import { exportAccountStatementPDF, type AccountStatementPdfFormat } from "@/utils/pdfExport";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { exportAccountStatementExcel } from "@/utils/excelExport";
+import { InTransitCard } from "@/components/dispatch-remissions/InTransitCard";
 
 const PDF_FORMAT_STORAGE_KEY = "account_statement_pdf_format_v1";
 
@@ -366,6 +367,9 @@ export default function AccountStatementPage() {
           </Card>
         </div>
       )}
+
+      {/* En camino (fase 3a): solo con la bandera de remisiones y `dispatch_remissions.view`; sin eso no pide nada */}
+      {thirdPartyId && <InTransitCard supplierId={thirdPartyId} />}
 
       {/* Tabla de movimientos */}
       {thirdPartyId && (

@@ -14,7 +14,7 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import String, and_, cast, exists, func, literal, or_, select
+from sqlalchemy import String, and_, case, cast, exists, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -23,7 +23,9 @@ from app.models.dispatch_remission import (
     DeliveryDestination,
     DispatchRemission,
     DispatchRemissionDoubleEntry,
+    DispatchRemissionExemptSale,
     DispatchRemissionLine,
+    EXEMPT_REASON_LABELS,
 )
 from app.models.double_entry import DoubleEntry, DoubleEntryLine
 from app.models.fleet import Driver
@@ -31,6 +33,7 @@ from app.models.material import Material
 from app.models.sale import Sale, SaleLine
 from app.models.third_party import ThirdParty
 from app.models.third_party_category import ThirdPartyCategory, ThirdPartyCategoryAssignment
+from app.models.user import User
 from app.schemas.dispatch_remission import (
     BillingCompanyCreate,
     BillingCompanyUpdate,
@@ -52,6 +55,7 @@ from app.utils.dates import business_today
 
 LIVE_SALE_INDEX = "uq_dispatch_remissions_live_sale"
 LINK_UNIQUE = "uq_dispatch_remission_double_entries_entry"
+EXEMPT_LIVE_INDEX = "uq_dispatch_remission_exempt_sales_live"
 # «Ventas sin remision»: las liquidadas de estos ultimos dias (las registradas, todas).
 PENDING_LIQUIDATED_DAYS = 30
 # Candidatas a amarrar: dobles partidas a estos dias de la fecha de la remision.
@@ -421,6 +425,16 @@ class DispatchRemissionService:
             for link in remission.double_entry_links
             if link.double_entry.status != "cancelled"
         ]
+        # Fase 4: tampoco anula el flete muerto aprobado. Sin el monto: quien anula
+        # puede ser logistica y no ve pesos; el numero del movimiento no es dinero.
+        from app.services.dispatch_remission_dead_freight import live_primary
+
+        freight = live_primary(db, organization_id, remission.id)
+        if freight is not None:
+            warnings.append(
+                f"El flete muerto aprobado (movimiento #{freight.movement_number}) sigue vigente: "
+                "si el viaje no salio, anulelo en Tesoreria."
+            )
         self._commit(db)
         return self.get(db, remission.id, organization_id), warnings
 
@@ -487,7 +501,12 @@ class DispatchRemissionService:
         self, db: Session, remission: DispatchRemission, sale_id: UUID, organization_id: UUID,
         user_id: UUID, can_edit_sales: bool,
     ) -> list[str]:
-        sale = db.get(Sale, sale_id)
+        # La venta se bloquea ANTES de mirar la marca y la otra remision (C1 de QA 2):
+        # sin esto, marcar y amarrar a la vez podian dejar las dos cosas vivas. Con
+        # `populate_existing` se lee su estado de HOY, no el que ya estaba cargado.
+        sale = db.execute(
+            select(Sale).where(Sale.id == sale_id).with_for_update().execution_options(populate_existing=True)
+        ).scalar_one_or_none()
         if sale is None or sale.organization_id != organization_id:
             raise _err("Venta no encontrada", status.HTTP_404_NOT_FOUND)
         reason = None
@@ -499,6 +518,13 @@ class DispatchRemissionService:
             reason = "viene de una Salida de Plomo"
         if reason:
             raise _err(f"La venta #{sale.sale_number} {reason}: no se amarra", status.HTTP_400_BAD_REQUEST)
+        mark = self._live_mark(db, sale.id, organization_id)
+        if mark is not None:
+            raise _err(
+                f"La venta #{sale.sale_number} esta marcada como «{EXEMPT_REASON_LABELS[mark.reason]}»: "
+                "quite la marca antes de amarrarla.",
+                status.HTTP_409_CONFLICT,
+            )
         other = db.execute(
             select(DispatchRemission).where(
                 DispatchRemission.organization_id == organization_id,
@@ -706,27 +732,171 @@ class DispatchRemissionService:
 
     # ------------------------------------------------------------ lecturas
 
-    def pending_sales(
-        self, db: Session, organization_id: UUID, *, date_from: Optional[date], date_to: Optional[date],
-        search: Optional[str], limit: int,
-    ) -> tuple[list[Sale], int]:
-        """Ventas de bodega sin remision viva: las registradas y las liquidadas recientes."""
-        taken = select(DispatchRemission.sale_id).where(
-            DispatchRemission.organization_id == organization_id,
-            DispatchRemission.sale_id.is_not(None),
-            DispatchRemission.status != "anulada",
+    # ----------------------------------------------------- «No lleva remision»
+
+    @staticmethod
+    def _live_marks(organization_id: UUID):
+        """Las ventas con marca VIVA (sin `released_at`): una sola definicion para la
+        lista, su conteo y la exclusion de pendientes."""
+        return select(DispatchRemissionExemptSale.sale_id).where(
+            DispatchRemissionExemptSale.organization_id == organization_id,
+            DispatchRemissionExemptSale.released_at.is_(None),
         )
-        since = date_from or (business_today() - timedelta(days=PENDING_LIQUIDATED_DAYS))
-        recent = [Sale.status == "liquidated", Sale.date >= _day_start(since)]
-        if date_to:
-            recent.append(Sale.date <= _day_end(date_to))
-        filters = [
+
+    @classmethod
+    def _sale_base_filters(cls, organization_id: UUID) -> list:
+        """Lo que NO cambia entre pendientes y marcadas: ventas de la organizacion que
+        no son de pasa mano ni de una Salida de Plomo. Lista y conteo salen de aqui."""
+        return [
             Sale.organization_id == organization_id,
             Sale.double_entry_id.is_(None),
             Sale.willard_delivery_id.is_(None),
-            Sale.id.not_in(taken),
-            or_(Sale.status == "registered", and_(*recent)),
         ]
+
+    @classmethod
+    def _exempt_filters(cls, organization_id: UUID) -> list:
+        """Las marcadas vivas cuya venta sigue en pie (no cancelada). Sin ventana de fechas."""
+        return [
+            *cls._sale_base_filters(organization_id),
+            Sale.status != "cancelled",
+            Sale.id.in_(cls._live_marks(organization_id)),
+        ]
+
+    def _live_mark(self, db: Session, sale_id: UUID, organization_id: UUID) -> Optional[DispatchRemissionExemptSale]:
+        return db.execute(
+            select(DispatchRemissionExemptSale).where(
+                DispatchRemissionExemptSale.organization_id == organization_id,
+                DispatchRemissionExemptSale.sale_id == sale_id,
+                DispatchRemissionExemptSale.released_at.is_(None),
+            )
+        ).scalars().first()
+
+    def mark_no_remission(
+        self, db: Session, sale_id: UUID, reason: str, note: Optional[str], organization_id: UUID, user_id: UUID,
+        *, commit: bool = True,
+    ) -> DispatchRemissionExemptSale:
+        """Marca la venta como «no lleva remision». NO toca la venta: solo escribe su
+        propia tabla. La venta se bloquea primero (el mismo bloqueo que `_link_sale`).
+        `commit=False` deja la transaccion abierta (con el bloqueo tomado): lo usan las
+        pruebas de la carrera con `_link_sale`."""
+        sale = db.execute(
+            select(Sale)
+            .where(Sale.id == sale_id, Sale.organization_id == organization_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+        if sale is None:
+            raise _err("Venta no encontrada", status.HTTP_404_NOT_FOUND)
+        blocked = None
+        if sale.status == "cancelled":
+            blocked = "esta cancelada"
+        elif sale.double_entry_id is not None:
+            blocked = "es de un pasa mano"
+        elif sale.willard_delivery_id is not None:
+            blocked = "viene de una Salida de Plomo"
+        if blocked:
+            raise _err(f"La venta #{sale.sale_number} {blocked}: no se marca", status.HTTP_400_BAD_REQUEST)
+        other = db.execute(
+            select(DispatchRemission).where(
+                DispatchRemission.organization_id == organization_id,
+                DispatchRemission.sale_id == sale.id,
+                DispatchRemission.status != "anulada",
+            )
+        ).scalars().first()
+        if other is not None:
+            raise _err(
+                f"La venta #{sale.sale_number} ya esta en la remision {_label(other)}: no se marca",
+                status.HTTP_409_CONFLICT,
+            )
+        current = self._live_mark(db, sale.id, organization_id)
+        if current is not None:
+            if current.reason == reason and (current.note or None) == (note or None):
+                return current
+            detail = f" con la nota «{current.note}»" if current.note else ""
+            raise _err(
+                f"La venta #{sale.sale_number} ya esta marcada como «{EXEMPT_REASON_LABELS[current.reason]}»{detail}: "
+                "quite la marca antes de marcarla de otra forma.",
+                status.HTTP_409_CONFLICT,
+            )
+        mark = DispatchRemissionExemptSale(
+            organization_id=organization_id, sale_id=sale.id, reason=reason, note=note or None, created_by=user_id,
+        )
+        db.add(mark)
+        try:
+            db.commit() if commit else db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            if EXEMPT_LIVE_INDEX in str(exc.orig):
+                raise _err("Esa venta ya quedo marcada", status.HTTP_409_CONFLICT)
+            raise
+        if commit:
+            db.refresh(mark)
+        return mark
+
+    def release_no_remission(self, db: Session, sale_id: UUID, organization_id: UUID, user_id: UUID) -> None:
+        """Quita la marca: la fila queda con quien y cuando; la venta vuelve a pendientes."""
+        mark = db.execute(
+            select(DispatchRemissionExemptSale)
+            .where(
+                DispatchRemissionExemptSale.organization_id == organization_id,
+                DispatchRemissionExemptSale.sale_id == sale_id,
+                DispatchRemissionExemptSale.released_at.is_(None),
+            )
+            .with_for_update()
+        ).scalars().first()
+        if mark is None:
+            raise _err("La venta no esta marcada como «no lleva remision»", status.HTTP_404_NOT_FOUND)
+        mark.released_at = datetime.now(timezone.utc)
+        mark.released_by = user_id
+        db.commit()
+
+    def marks_of(self, db: Session, sale_ids: list, organization_id: UUID) -> dict:
+        """La marca viva de cada venta de la pagina, con el nombre de quien la puso."""
+        if not sale_ids:
+            return {}
+        rows = db.execute(
+            select(DispatchRemissionExemptSale, User.full_name)
+            .outerjoin(User, User.id == DispatchRemissionExemptSale.created_by)
+            .where(
+                DispatchRemissionExemptSale.organization_id == organization_id,
+                DispatchRemissionExemptSale.sale_id.in_(sale_ids),
+                DispatchRemissionExemptSale.released_at.is_(None),
+            )
+        ).all()
+        return {mark.sale_id: (mark, name) for mark, name in rows}
+
+    def exempt_total(self, db: Session, organization_id: UUID) -> int:
+        """El numero que rotula el filtro «No llevan remision»: sin busqueda ni fechas
+        (el contador no cambia con los buscadores), con las mismas condiciones de venta
+        que la lista."""
+        return db.execute(
+            select(func.count()).select_from(Sale).where(*self._exempt_filters(organization_id))
+        ).scalar_one()
+
+    def pending_sales(
+        self, db: Session, organization_id: UUID, *, date_from: Optional[date], date_to: Optional[date],
+        search: Optional[str], limit: int, scope: str = "pending",
+    ) -> tuple[list[Sale], int]:
+        """`pending`: ventas de bodega sin remision viva y sin marca (las registradas y
+        las liquidadas recientes). `exempt`: las marcadas «no lleva remision»."""
+        if scope == "exempt":
+            filters = self._exempt_filters(organization_id)
+        else:
+            taken = select(DispatchRemission.sale_id).where(
+                DispatchRemission.organization_id == organization_id,
+                DispatchRemission.sale_id.is_not(None),
+                DispatchRemission.status != "anulada",
+            )
+            since = date_from or (business_today() - timedelta(days=PENDING_LIQUIDATED_DAYS))
+            recent = [Sale.status == "liquidated", Sale.date >= _day_start(since)]
+            if date_to:
+                recent.append(Sale.date <= _day_end(date_to))
+            filters = [
+                *self._sale_base_filters(organization_id),
+                Sale.id.not_in(taken),
+                Sale.id.not_in(self._live_marks(organization_id)),
+                or_(Sale.status == "registered", and_(*recent)),
+            ]
         if search and search.strip():
             like = f"%{search.strip()}%"
             filters.append(or_(
@@ -748,6 +918,202 @@ class DispatchRemissionService:
             .limit(limit)
         ).scalars().all()
         return list(rows), total
+
+    # ------------------------------------------------ fase 3a: precio del par y valor en camino
+
+    def pair_prices(self, db: Session, organization_id: UUID, pairs: set) -> dict:
+        """El ultimo precio pactado de cada (proveedor, cliente, material) de `pairs`.
+
+        Por material, el renglon MAS RECIENTE de las dobles partidas NO canceladas del par
+        (registradas y liquidadas valen; se lee el renglon tal como esta, con los ajustes de
+        precio de la liquidacion). Orden: fecha de negocio y, con la misma fecha, el numero;
+        si el material esta dos veces en esa doble partida, el renglon de mas cantidad.
+        Las dos columnas salen del MISMO renglon. Un precio <= 0 NO se filtra aca: lo resuelve
+        quien lo usa (`price_or_none`), y no se retrocede a una doble partida mas vieja.
+
+        `double_entry_lines` no tiene `organization_id`: el filtro de organizacion vive en el
+        join a `double_entries`.
+        """
+        if not pairs:
+            return {}
+        ranked = (
+            select(
+                DoubleEntry.supplier_id.label("supplier_id"),
+                DoubleEntry.customer_id.label("customer_id"),
+                DoubleEntryLine.material_id.label("material_id"),
+                DoubleEntryLine.purchase_unit_price.label("purchase"),
+                DoubleEntryLine.sale_unit_price.label("sale"),
+                DoubleEntry.id.label("double_entry_id"),
+                DoubleEntry.double_entry_number.label("number"),
+                DoubleEntry.date.label("date"),
+                func.row_number().over(
+                    partition_by=[DoubleEntry.supplier_id, DoubleEntry.customer_id, DoubleEntryLine.material_id],
+                    order_by=[
+                        DoubleEntry.date.desc(), DoubleEntry.double_entry_number.desc(),
+                        DoubleEntryLine.quantity.desc(), DoubleEntryLine.id,
+                    ],
+                ).label("rn"),
+            )
+            .select_from(DoubleEntryLine)
+            .join(DoubleEntry, DoubleEntry.id == DoubleEntryLine.double_entry_id)
+            .where(
+                DoubleEntry.organization_id == organization_id,
+                DoubleEntry.status != "cancelled",
+                DoubleEntry.supplier_id.in_({s for s, _ in pairs}),
+                DoubleEntry.customer_id.in_({c for _, c in pairs}),
+            )
+            .subquery()
+        )
+        rows = db.execute(select(ranked).where(ranked.c.rn == 1)).all()
+        return {
+            (r.supplier_id, r.customer_id, r.material_id): r
+            for r in rows
+            if (r.supplier_id, r.customer_id) in pairs
+        }
+
+    @staticmethod
+    def price_or_none(value) -> Optional[Decimal]:
+        """Un precio <= 0 es «sin precio»: lo ultimo que se pacto es el dato, y no se retrocede."""
+        return value if value is not None and value > 0 else None
+
+    def pair_price_list(self, db: Session, organization_id: UUID, supplier_id: UUID, customer_id: UUID) -> list[dict]:
+        """Los precios del par para el formulario de «Nueva doble partida» (fase 3a, entrega B).
+
+        Usa `pair_prices` (la misma regla que el valor en camino). Un lado con precio <= 0 sale en None
+        y no retrocede; el material sin ningun lado con precio no sale. Orden estable por numero de
+        doble partida y material, para que la respuesta sea reproducible.
+        """
+        found = self.pair_prices(db, organization_id, {(supplier_id, customer_id)})
+        today = business_today()
+        items = []
+        for (_, _, material_id), row in found.items():
+            purchase = self.price_or_none(row.purchase)
+            sale = self.price_or_none(row.sale)
+            if purchase is None and sale is None:
+                continue
+            day = row.date.date() if isinstance(row.date, datetime) else row.date
+            items.append({
+                "material_id": material_id,
+                "purchase_unit_price": purchase,
+                "sale_unit_price": sale,
+                "double_entry_id": row.double_entry_id,
+                "double_entry_number": row.number,
+                "date": day,
+                "days_ago": max((today - day).days, 0),
+            })
+        items.sort(key=lambda i: (i["double_entry_number"], str(i["material_id"])))
+        return items
+
+    def in_transit(
+        self, db: Session, organization_id: UUID, *, supplier_id: Optional[UUID] = None, with_values: bool = False,
+    ) -> dict:
+        """Renglones de proveedor de remisiones NO anuladas y sin pasa mano vivo de ese proveedor.
+
+        «Sin pasa mano vivo» y el cliente de cada remision salen POR CONJUNTOS (una consulta para
+        toda la organizacion, no un ciclo con `live_double_entry_of` / `charged_third_party`); las
+        pruebas los comparan renglon por renglon contra esas dos funciones, para que la regla siga
+        siendo una sola. Kilos = recibido, si no el neto (lleno - vacio o el despachado); un renglon
+        sin ninguno no suma y se cuenta aparte. El valor es kilos x precio de COMPRA del par
+        (proveedor, cliente de la remision, material), a hoy, solo si el material se mide en kg.
+        Una remision sin cliente suma kilos y no se valora; nunca se usa el precio de otro cliente.
+        """
+        client_of = case((DispatchRemission.sale_id.is_not(None), Sale.customer_id), else_=DispatchRemission.third_party_id)
+        conditions = [
+            DispatchRemission.organization_id == organization_id,
+            DispatchRemission.status != "anulada",
+            DispatchRemissionLine.source == "proveedor",
+        ]
+        if supplier_id is not None:
+            conditions.append(DispatchRemissionLine.supplier_id == supplier_id)
+        lines = db.execute(
+            select(
+                DispatchRemissionLine.remission_id.label("remission_id"),
+                DispatchRemissionLine.supplier_id.label("supplier_id"),
+                DispatchRemissionLine.material_id.label("material_id"),
+                DispatchRemissionLine.tare_kg.label("tare_kg"),
+                DispatchRemissionLine.gross_kg.label("gross_kg"),
+                DispatchRemissionLine.dispatched_kg.label("dispatched_kg"),
+                DispatchRemissionLine.received_kg.label("received_kg"),
+                client_of.label("client_id"),
+            )
+            .select_from(DispatchRemissionLine)
+            .join(DispatchRemission, DispatchRemission.id == DispatchRemissionLine.remission_id)
+            .outerjoin(Sale, Sale.id == DispatchRemission.sale_id)
+            .where(*conditions)
+        ).all()
+        live = set(
+            db.execute(
+                select(DispatchRemissionDoubleEntry.remission_id, DoubleEntry.supplier_id)
+                .join(DoubleEntry, DoubleEntry.id == DispatchRemissionDoubleEntry.double_entry_id)
+                .where(
+                    DispatchRemissionDoubleEntry.organization_id == organization_id,
+                    DoubleEntry.status != "cancelled",
+                )
+            ).all()
+        )
+        open_lines = [line for line in lines if (line.remission_id, line.supplier_id) not in live]
+        material_ids = {line.material_id for line in open_lines}
+        units = dict(db.execute(select(Material.id, Material.default_unit).where(Material.id.in_(material_ids))).all()) if material_ids else {}
+        prices = self.pair_prices(db, organization_id, {(l.supplier_id, l.client_id) for l in open_lines if l.client_id is not None})
+        names = dict(
+            db.execute(select(ThirdParty.id, ThirdParty.name).where(ThirdParty.id.in_({l.supplier_id for l in open_lines}))).all()
+        ) if open_lines else {}
+
+        zero = Decimal("0")
+        per_supplier: dict = {}
+        for line in open_lines:
+            row = per_supplier.setdefault(
+                line.supplier_id,
+                {"remissions": set(), "no_client": set(), "kg": zero, "unvalued": zero, "no_weight": 0, "value": zero},
+            )
+            row["remissions"].add(line.remission_id)
+            if line.client_id is None:
+                row["no_client"].add(line.remission_id)
+            if line.received_kg is not None:
+                weight = line.received_kg
+            elif line.tare_kg is not None and line.gross_kg is not None:
+                weight = line.gross_kg - line.tare_kg
+            else:
+                weight = line.dispatched_kg
+            if weight is None:
+                row["no_weight"] += 1
+                continue
+            row["kg"] += weight
+            price = None
+            if line.client_id is not None and (units.get(line.material_id) or "kg") == "kg":
+                found = prices.get((line.supplier_id, line.client_id, line.material_id))
+                price = self.price_or_none(found.purchase) if found is not None else None
+            if price is None:
+                row["unvalued"] += weight
+            else:
+                row["value"] += weight * price
+
+        suppliers = [
+            {
+                "supplier_id": sid,
+                "supplier_name": names.get(sid) or "",
+                "remissions": len(row["remissions"]),
+                "kg": row["kg"],
+                "kg_unvalued": row["unvalued"],
+                "remissions_no_client": len(row["no_client"]),
+                "lines_no_weight": row["no_weight"],
+                "value": row["value"].quantize(Decimal("0.01")) if with_values else None,
+                "_remission_ids": row["remissions"],
+                "_no_client_ids": row["no_client"],
+            }
+            for sid, row in per_supplier.items()
+        ]
+        suppliers.sort(key=lambda s: (s["supplier_name"].lower(), str(s["supplier_id"])))
+        totals = {
+            "suppliers": len(suppliers),
+            "remissions": len(set().union(*[s["_remission_ids"] for s in suppliers])) if suppliers else 0,
+            "kg": sum((s["kg"] for s in suppliers), zero),
+            "kg_unvalued": sum((s["kg_unvalued"] for s in suppliers), zero),
+            "remissions_no_client": len(set().union(*[s["_no_client_ids"] for s in suppliers])) if suppliers else 0,
+            "lines_no_weight": sum(s["lines_no_weight"] for s in suppliers),
+            "value": sum((s["value"] for s in suppliers), zero) if with_values else None,
+        }
+        return {"suppliers": suppliers, "totals": totals}
 
     def next_number(self, db: Session, organization_id: UUID) -> Optional[str]:
         """El mayor numero usado + 1 (propuesta editable; los anulados cuentan)."""

@@ -1,10 +1,17 @@
 import apiClient from "./api";
 import type {
   BillingCompany,
+  DeadFreight,
+  DeadFreightApproveInput,
   BillingCompanyInput,
   DeliveryDestination,
   DeliveryDestinationInput,
   DoubleEntryCandidate,
+  InTransitResponse,
+  NoRemissionInfo,
+  NoRemissionReason,
+  PairPricesResponse,
+  PendingSalesResponse,
   Remission,
   RemissionCreate,
   RemissionDoubleEntryResult,
@@ -12,7 +19,6 @@ import type {
   RemissionOptions,
   RemissionStatus,
   RemissionUpdate,
-  SaleSummary,
 } from "@/types/dispatch-remission";
 import type { DoubleEntryCreate } from "@/types/double-entry";
 
@@ -35,6 +41,8 @@ export interface PendingSalesFilters {
   date_to?: string;
   search?: string;
   limit?: number;
+  /** `pending` (por defecto): sin remisión y sin marca; `exempt`: las marcadas «no lleva remisión». */
+  scope?: "pending" | "exempt";
 }
 
 export interface DoubleEntryCandidateFilters {
@@ -63,6 +71,17 @@ export const dispatchRemissionService = {
   attachSale: async (id: string, saleId: string) =>
     (await apiClient.put<Remission>(`${BASE}/${id}/sale`, { sale_id: saleId })).data,
 
+  getDeadFreight: async (id: string) =>
+    (await apiClient.get<DeadFreight>(`${BASE}/${id}/dead-freight`)).data,
+
+  // Cada clave del cuerpo va como propiedad directa (TS no revisa claves de mas
+  // dentro de un spread, #113).
+  approveDeadFreight: async (id: string, input: DeadFreightApproveInput) =>
+    (await apiClient.post<DeadFreight>(`${BASE}/${id}/dead-freight`, {
+      amount: input.amount,
+      payer_id: input.payer_id,
+    })).data,
+
   detachSale: async (id: string) => (await apiClient.delete<Remission>(`${BASE}/${id}/sale`)).data,
 
   setThirdParty: async (id: string, thirdPartyId: string | null) =>
@@ -82,9 +101,23 @@ export const dispatchRemissionService = {
   detachDoubleEntry: async (id: string, doubleEntryId: string) =>
     (await apiClient.delete<Remission>(`${BASE}/${id}/double-entries/${doubleEntryId}`)).data,
 
+  /** Valor en camino (fase 3a). Solo lectura; los kilos con `dispatch_remissions.view`, el valor con `double_entries.view_values`. */
+  inTransit: async (supplierId?: string): Promise<InTransitResponse> =>
+    (await apiClient.get<InTransitResponse>(`${BASE}/in-transit`, { params: supplierId ? { supplier_id: supplierId } : {} })).data,
+
+  /** Último precio pactado por material del par proveedor × cliente (fase 3a, B). Solo lectura. */
+  pairPrices: async (supplierId: string, customerId: string): Promise<PairPricesResponse> =>
+    (await apiClient.get<PairPricesResponse>(`${BASE}/pair-prices`, { params: { supplier_id: supplierId, customer_id: customerId } })).data,
+
   pendingSales: async (filters: PendingSalesFilters = {}) =>
-    (await apiClient.get<{ items: SaleSummary[]; total: number }>(`${BASE}/pending-sales`, { params: filters }))
-      .data,
+    (await apiClient.get<PendingSalesResponse>(`${BASE}/pending-sales`, { params: filters })).data,
+
+  markNoRemission: async (saleId: string, body: { reason: NoRemissionReason; note?: string | null }) =>
+    (await apiClient.put<NoRemissionInfo>(`${BASE}/sales/${saleId}/no-remission`, body)).data,
+
+  releaseNoRemission: async (saleId: string) => {
+    await apiClient.delete(`${BASE}/sales/${saleId}/no-remission`);
+  },
 
   options: async () => (await apiClient.get<RemissionOptions>(`${BASE}/options`)).data,
 
