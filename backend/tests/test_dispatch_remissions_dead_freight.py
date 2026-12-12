@@ -575,6 +575,32 @@ class TestPermisos:
         _approve(client, logistics, rid, expect=403)
         assert _df(client, org_headers, rid)["state"] == "pending"
 
+    def test_logistica_no_ve_dinero_con_el_flete_aprobado_ni_con_desfase(
+        self, client, org_headers, logistics, rule, mat, customer,
+    ):
+        """C1 de QA 1: la ausencia de las claves de dinero vale tambien en los
+        estados donde el servidor SI las tiene (movimiento vigente), no solo en
+        `pending`. Cada estado lleva su control positivo con quien aprueba."""
+        dinero = {"amount_calculated", "amount_approved", "drifted", "movement_id"}
+        rid = _remission(client, org_headers, rule, [_ln(mat, received="22000")], customer)
+        _approve(client, org_headers, rid)
+        for etapa in ("approved", "approved con desfase"):
+            if etapa == "approved con desfase":
+                edit = client.patch(f"{URL}/{rid}", headers=org_headers, json={"lines": [
+                    {**_ln(mat, received="25000"), "dispatched_kg": "30000"}]})
+                assert edit.status_code == 200, edit.text
+            visto = _df(client, logistics, rid)
+            assert visto["state"] == "approved" and visto["can_approve"] is False, etapa
+            assert _leaks(visto) == [], (etapa, _leaks(visto))
+            assert not dinero & set(visto), (etapa, sorted(dinero & set(visto)))
+            # El movimiento se anuncia por su numero, nunca por su monto.
+            assert visto["movement_number"] is not None, etapa
+            # Control positivo: quien aprueba SI recibe el monto y el desfase.
+            ctl = _df(client, org_headers, rid)
+            assert dinero <= set(ctl), (etapa, sorted(dinero - set(ctl)))
+            assert ctl["amount_approved"] == 1_840_000.0, etapa
+            assert ctl["drifted"] is (etapa == "approved con desfase"), etapa
+
     def test_la_tarifa_por_kg_no_llega_a_logistica_en_ninguna_lectura(
         self, client, org_headers, logistics, configurer, rule, mat, customer,
     ):
