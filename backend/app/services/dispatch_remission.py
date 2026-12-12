@@ -14,7 +14,7 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import String, and_, cast, exists, func, literal, or_, select
+from sqlalchemy import String, and_, case, cast, exists, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -918,6 +918,202 @@ class DispatchRemissionService:
             .limit(limit)
         ).scalars().all()
         return list(rows), total
+
+    # ------------------------------------------------ fase 3a: precio del par y valor en camino
+
+    def pair_prices(self, db: Session, organization_id: UUID, pairs: set) -> dict:
+        """El ultimo precio pactado de cada (proveedor, cliente, material) de `pairs`.
+
+        Por material, el renglon MAS RECIENTE de las dobles partidas NO canceladas del par
+        (registradas y liquidadas valen; se lee el renglon tal como esta, con los ajustes de
+        precio de la liquidacion). Orden: fecha de negocio y, con la misma fecha, el numero;
+        si el material esta dos veces en esa doble partida, el renglon de mas cantidad.
+        Las dos columnas salen del MISMO renglon. Un precio <= 0 NO se filtra aca: lo resuelve
+        quien lo usa (`price_or_none`), y no se retrocede a una doble partida mas vieja.
+
+        `double_entry_lines` no tiene `organization_id`: el filtro de organizacion vive en el
+        join a `double_entries`.
+        """
+        if not pairs:
+            return {}
+        ranked = (
+            select(
+                DoubleEntry.supplier_id.label("supplier_id"),
+                DoubleEntry.customer_id.label("customer_id"),
+                DoubleEntryLine.material_id.label("material_id"),
+                DoubleEntryLine.purchase_unit_price.label("purchase"),
+                DoubleEntryLine.sale_unit_price.label("sale"),
+                DoubleEntry.id.label("double_entry_id"),
+                DoubleEntry.double_entry_number.label("number"),
+                DoubleEntry.date.label("date"),
+                func.row_number().over(
+                    partition_by=[DoubleEntry.supplier_id, DoubleEntry.customer_id, DoubleEntryLine.material_id],
+                    order_by=[
+                        DoubleEntry.date.desc(), DoubleEntry.double_entry_number.desc(),
+                        DoubleEntryLine.quantity.desc(), DoubleEntryLine.id,
+                    ],
+                ).label("rn"),
+            )
+            .select_from(DoubleEntryLine)
+            .join(DoubleEntry, DoubleEntry.id == DoubleEntryLine.double_entry_id)
+            .where(
+                DoubleEntry.organization_id == organization_id,
+                DoubleEntry.status != "cancelled",
+                DoubleEntry.supplier_id.in_({s for s, _ in pairs}),
+                DoubleEntry.customer_id.in_({c for _, c in pairs}),
+            )
+            .subquery()
+        )
+        rows = db.execute(select(ranked).where(ranked.c.rn == 1)).all()
+        return {
+            (r.supplier_id, r.customer_id, r.material_id): r
+            for r in rows
+            if (r.supplier_id, r.customer_id) in pairs
+        }
+
+    @staticmethod
+    def price_or_none(value) -> Optional[Decimal]:
+        """Un precio <= 0 es «sin precio»: lo ultimo que se pacto es el dato, y no se retrocede."""
+        return value if value is not None and value > 0 else None
+
+    def pair_price_list(self, db: Session, organization_id: UUID, supplier_id: UUID, customer_id: UUID) -> list[dict]:
+        """Los precios del par para el formulario de «Nueva doble partida» (fase 3a, entrega B).
+
+        Usa `pair_prices` (la misma regla que el valor en camino). Un lado con precio <= 0 sale en None
+        y no retrocede; el material sin ningun lado con precio no sale. Orden estable por numero de
+        doble partida y material, para que la respuesta sea reproducible.
+        """
+        found = self.pair_prices(db, organization_id, {(supplier_id, customer_id)})
+        today = business_today()
+        items = []
+        for (_, _, material_id), row in found.items():
+            purchase = self.price_or_none(row.purchase)
+            sale = self.price_or_none(row.sale)
+            if purchase is None and sale is None:
+                continue
+            day = row.date.date() if isinstance(row.date, datetime) else row.date
+            items.append({
+                "material_id": material_id,
+                "purchase_unit_price": purchase,
+                "sale_unit_price": sale,
+                "double_entry_id": row.double_entry_id,
+                "double_entry_number": row.number,
+                "date": day,
+                "days_ago": max((today - day).days, 0),
+            })
+        items.sort(key=lambda i: (i["double_entry_number"], str(i["material_id"])))
+        return items
+
+    def in_transit(
+        self, db: Session, organization_id: UUID, *, supplier_id: Optional[UUID] = None, with_values: bool = False,
+    ) -> dict:
+        """Renglones de proveedor de remisiones NO anuladas y sin pasa mano vivo de ese proveedor.
+
+        «Sin pasa mano vivo» y el cliente de cada remision salen POR CONJUNTOS (una consulta para
+        toda la organizacion, no un ciclo con `live_double_entry_of` / `charged_third_party`); las
+        pruebas los comparan renglon por renglon contra esas dos funciones, para que la regla siga
+        siendo una sola. Kilos = recibido, si no el neto (lleno - vacio o el despachado); un renglon
+        sin ninguno no suma y se cuenta aparte. El valor es kilos x precio de COMPRA del par
+        (proveedor, cliente de la remision, material), a hoy, solo si el material se mide en kg.
+        Una remision sin cliente suma kilos y no se valora; nunca se usa el precio de otro cliente.
+        """
+        client_of = case((DispatchRemission.sale_id.is_not(None), Sale.customer_id), else_=DispatchRemission.third_party_id)
+        conditions = [
+            DispatchRemission.organization_id == organization_id,
+            DispatchRemission.status != "anulada",
+            DispatchRemissionLine.source == "proveedor",
+        ]
+        if supplier_id is not None:
+            conditions.append(DispatchRemissionLine.supplier_id == supplier_id)
+        lines = db.execute(
+            select(
+                DispatchRemissionLine.remission_id.label("remission_id"),
+                DispatchRemissionLine.supplier_id.label("supplier_id"),
+                DispatchRemissionLine.material_id.label("material_id"),
+                DispatchRemissionLine.tare_kg.label("tare_kg"),
+                DispatchRemissionLine.gross_kg.label("gross_kg"),
+                DispatchRemissionLine.dispatched_kg.label("dispatched_kg"),
+                DispatchRemissionLine.received_kg.label("received_kg"),
+                client_of.label("client_id"),
+            )
+            .select_from(DispatchRemissionLine)
+            .join(DispatchRemission, DispatchRemission.id == DispatchRemissionLine.remission_id)
+            .outerjoin(Sale, Sale.id == DispatchRemission.sale_id)
+            .where(*conditions)
+        ).all()
+        live = set(
+            db.execute(
+                select(DispatchRemissionDoubleEntry.remission_id, DoubleEntry.supplier_id)
+                .join(DoubleEntry, DoubleEntry.id == DispatchRemissionDoubleEntry.double_entry_id)
+                .where(
+                    DispatchRemissionDoubleEntry.organization_id == organization_id,
+                    DoubleEntry.status != "cancelled",
+                )
+            ).all()
+        )
+        open_lines = [line for line in lines if (line.remission_id, line.supplier_id) not in live]
+        material_ids = {line.material_id for line in open_lines}
+        units = dict(db.execute(select(Material.id, Material.default_unit).where(Material.id.in_(material_ids))).all()) if material_ids else {}
+        prices = self.pair_prices(db, organization_id, {(l.supplier_id, l.client_id) for l in open_lines if l.client_id is not None})
+        names = dict(
+            db.execute(select(ThirdParty.id, ThirdParty.name).where(ThirdParty.id.in_({l.supplier_id for l in open_lines}))).all()
+        ) if open_lines else {}
+
+        zero = Decimal("0")
+        per_supplier: dict = {}
+        for line in open_lines:
+            row = per_supplier.setdefault(
+                line.supplier_id,
+                {"remissions": set(), "no_client": set(), "kg": zero, "unvalued": zero, "no_weight": 0, "value": zero},
+            )
+            row["remissions"].add(line.remission_id)
+            if line.client_id is None:
+                row["no_client"].add(line.remission_id)
+            if line.received_kg is not None:
+                weight = line.received_kg
+            elif line.tare_kg is not None and line.gross_kg is not None:
+                weight = line.gross_kg - line.tare_kg
+            else:
+                weight = line.dispatched_kg
+            if weight is None:
+                row["no_weight"] += 1
+                continue
+            row["kg"] += weight
+            price = None
+            if line.client_id is not None and (units.get(line.material_id) or "kg") == "kg":
+                found = prices.get((line.supplier_id, line.client_id, line.material_id))
+                price = self.price_or_none(found.purchase) if found is not None else None
+            if price is None:
+                row["unvalued"] += weight
+            else:
+                row["value"] += weight * price
+
+        suppliers = [
+            {
+                "supplier_id": sid,
+                "supplier_name": names.get(sid) or "",
+                "remissions": len(row["remissions"]),
+                "kg": row["kg"],
+                "kg_unvalued": row["unvalued"],
+                "remissions_no_client": len(row["no_client"]),
+                "lines_no_weight": row["no_weight"],
+                "value": row["value"].quantize(Decimal("0.01")) if with_values else None,
+                "_remission_ids": row["remissions"],
+                "_no_client_ids": row["no_client"],
+            }
+            for sid, row in per_supplier.items()
+        ]
+        suppliers.sort(key=lambda s: (s["supplier_name"].lower(), str(s["supplier_id"])))
+        totals = {
+            "suppliers": len(suppliers),
+            "remissions": len(set().union(*[s["_remission_ids"] for s in suppliers])) if suppliers else 0,
+            "kg": sum((s["kg"] for s in suppliers), zero),
+            "kg_unvalued": sum((s["kg_unvalued"] for s in suppliers), zero),
+            "remissions_no_client": len(set().union(*[s["_no_client_ids"] for s in suppliers])) if suppliers else 0,
+            "lines_no_weight": sum(s["lines_no_weight"] for s in suppliers),
+            "value": sum((s["value"] for s in suppliers), zero) if with_values else None,
+        }
+        return {"suppliers": suppliers, "totals": totals}
 
     def next_number(self, db: Session, organization_id: UUID) -> Optional[str]:
         """El mayor numero usado + 1 (propuesta editable; los anulados cuentan)."""

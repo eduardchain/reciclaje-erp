@@ -7,8 +7,10 @@ import type {
   DeliveryDestination,
   DeliveryDestinationInput,
   DoubleEntryCandidate,
+  InTransitResponse,
   NoRemissionInfo,
   NoRemissionReason,
+  PairPricesResponse,
   PendingSalesResponse,
   Remission,
   RemissionCreate,
@@ -98,6 +100,14 @@ export const dispatchRemissionService = {
 
   detachDoubleEntry: async (id: string, doubleEntryId: string) =>
     (await apiClient.delete<Remission>(`${BASE}/${id}/double-entries/${doubleEntryId}`)).data,
+
+  /** Valor en camino (fase 3a). Solo lectura; los kilos con `dispatch_remissions.view`, el valor con `double_entries.view_values`. */
+  inTransit: async (supplierId?: string): Promise<InTransitResponse> =>
+    (await apiClient.get<InTransitResponse>(`${BASE}/in-transit`, { params: supplierId ? { supplier_id: supplierId } : {} })).data,
+
+  /** Último precio pactado por material del par proveedor × cliente (fase 3a, B). Solo lectura. */
+  pairPrices: async (supplierId: string, customerId: string): Promise<PairPricesResponse> =>
+    (await apiClient.get<PairPricesResponse>(`${BASE}/pair-prices`, { params: { supplier_id: supplierId, customer_id: customerId } })).data,
 
   pendingSales: async (filters: PendingSalesFilters = {}) =>
     (await apiClient.get<PendingSalesResponse>(`${BASE}/pending-sales`, { params: filters })).data,

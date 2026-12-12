@@ -435,6 +435,73 @@ class NextNumberResponse(BaseModel):
     next_number: Optional[str] = None
 
 
+# ----------------------------------------------------------------------------- fase 3a: «en camino»
+
+class InTransitSupplier(BaseModel):
+    """Lo que un proveedor tiene en camino: renglones de remisiones sin pasa mano vivo de el.
+
+    `value` solo se pone con `double_entries.view_values`: sin el permiso la CLAVE no existe en el
+    JSON (la ruta usa `response_model_exclude_unset`), no viaja como null.
+    """
+    supplier_id: UUID
+    supplier_name: str
+    remissions: int
+    kg: Decimal
+    # Kilos que no se valoraron, por cualquier causa (sin cliente, sin precio, precio 0, material por unidad).
+    kg_unvalued: Decimal
+    remissions_no_client: int
+    lines_no_weight: int
+    value: Optional[Decimal] = None
+
+    @field_serializer("kg", "kg_unvalued", "value")
+    def _number(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class InTransitTotals(BaseModel):
+    suppliers: int
+    remissions: int
+    kg: Decimal
+    kg_unvalued: Decimal
+    remissions_no_client: int
+    lines_no_weight: int
+    value: Optional[Decimal] = None
+
+    @field_serializer("kg", "kg_unvalued", "value")
+    def _number(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class InTransitResponse(BaseModel):
+    suppliers: list[InTransitSupplier]
+    totals: InTransitTotals
+
+
+# ----------------------------------------------------------------------------- fase 3a entrega B: precios del par
+
+class PairPrice(BaseModel):
+    """El ultimo precio pactado de un material para el par proveedor x cliente (de la doble partida mas reciente).
+
+    Un lado con precio <= 0 viene en null y NO retrocede a una doble partida mas vieja. Un material
+    sin ningun lado con precio no viene.
+    """
+    material_id: UUID
+    purchase_unit_price: Optional[Decimal] = None
+    sale_unit_price: Optional[Decimal] = None
+    double_entry_id: UUID
+    double_entry_number: int
+    date: CalendarDate
+    days_ago: int
+
+    @field_serializer("purchase_unit_price", "sale_unit_price")
+    def _price(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class PairPricesResponse(BaseModel):
+    items: list[PairPrice]
+
+
 # ------------------------------------------------------- flete muerto (fase 4)
 
 DeadFreightState = Literal[

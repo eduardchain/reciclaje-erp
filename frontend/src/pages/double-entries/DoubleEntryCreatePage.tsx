@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useCallback } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,8 +13,9 @@ import { EntitySelect } from "@/components/shared/EntitySelect";
 import { PriceSuggestion } from "@/components/shared/PriceSuggestion";
 import { FormLineGrid, lineLabelClass } from "@/components/shared/FormLineGrid";
 import { useCreateDoubleEntry } from "@/hooks/useDoubleEntries";
-import { useCreateRemissionDoubleEntry, useRemission } from "@/hooks/useDispatchRemissions";
+import { useCreateRemissionDoubleEntry, usePairPrices, useRemission } from "@/hooks/useDispatchRemissions";
 import { prefillDoubleEntry } from "@/utils/remissionLiquidation";
+import { pairSuggestionLabel } from "@/utils/pairPrices";
 import { useSimilarDoubleEntryGuard } from "@/hooks/useSimilarDoubleEntryGuard";
 import { SimilarDoubleEntryDialog } from "@/components/double-entries/SimilarDoubleEntryDialog";
 import { usePriceSuggestions } from "@/hooks/usePriceSuggestions";
@@ -74,6 +75,18 @@ export default function DoubleEntryCreatePage() {
   const [commissions, setCommissions] = useState<CommissionFormData[]>([]);
   const [autoLiquidate, setAutoLiquidate] = useState(false);
 
+  // Sugerencia de cada lado: el último precio del par proveedor × cliente si lo hay (fase 3a, B) y, si no,
+  // la lista general, que es lo de siempre. Sin la bandera, sin los permisos o sin proveedor y cliente,
+  // `pair` no consulta nada y todo sale de la lista como hoy.
+  const pair = usePairPrices(supplierId, customerId);
+  const suggestionFor = useCallback((materialId: string, side: "purchase" | "sale"): { price: number; label?: string } | null => {
+    const hit = pair.byMaterial.get(materialId);
+    const pairPrice = side === "purchase" ? hit?.purchase_unit_price : hit?.sale_unit_price;
+    if (hit && pairPrice) return { price: pairPrice, label: pairSuggestionLabel(pairPrice, hit) };
+    const list = getSuggestedPrice(materialId, side);
+    return list ? { price: list } : null;
+  }, [pair.byMaterial, getSuggestedPrice]);
+
   // Desde una remisión de despacho (`?remission=&supplier=`): se precarga y se
   // guarda por el módulo, que amarra la doble partida en la misma transacción.
   // Sin el parámetro no se pide nada nuevo.
@@ -107,16 +120,18 @@ export default function DoubleEntryCreatePage() {
     setPrefill(result);
   }, [remission, prefill, materialsData, customersData, remissionSupplier]);
 
-  // Los precios de lista pueden llegar después que la remisión.
+  // Los precios de lista pueden llegar después que la remisión. Con la consulta del par en curso se espera a que
+  // termine (con éxito o con error: sin reintentos, así que un fallo no deja esperando) y se rellena con el
+  // precio del par si lo hay y, si no, con la lista. Sin la consulta, `settling` es false y el camino es el de hoy.
   useEffect(() => {
-    if (!pricesPending || Object.keys(priceMap).length === 0) return;
+    if (!pricesPending || Object.keys(priceMap).length === 0 || pair.settling) return;
     setLines((prev) => prev.map((l) => ({
       ...l,
-      purchase_unit_price: l.purchase_unit_price || getSuggestedPrice(l.material_id, "purchase") || 0,
-      sale_unit_price: l.sale_unit_price || getSuggestedPrice(l.material_id, "sale") || 0,
+      purchase_unit_price: l.purchase_unit_price || suggestionFor(l.material_id, "purchase")?.price || 0,
+      sale_unit_price: l.sale_unit_price || suggestionFor(l.material_id, "sale")?.price || 0,
     })));
     setPricesPending(false);
-  }, [pricesPending, priceMap, getSuggestedPrice]);
+  }, [pricesPending, priceMap, pair.settling, suggestionFor]);
 
   const backRoute = remissionId
     ? buildRoute(ROUTES.DISPATCH_REMISSION_DETAIL, { id: remissionId })
@@ -126,16 +141,39 @@ export default function DoubleEntryCreatePage() {
     setLines((prev) => prev.map((l) => l._key === key ? { ...l, [field]: value } : l));
   };
 
+  // «Lista: $X» va flotando bajo el campo, como siempre. El texto del par es largo: va en una fila propia de ancho
+  // completo bajo el renglón (en el flujo, sin descuadrar los campos ni montarse con el del lado vecino a 768).
+  const suggestionNode = (line: LineFormData, side: "purchase" | "sale", field: "purchase_unit_price" | "sale_unit_price") => {
+    const s = suggestionFor(line.material_id, side);
+    if (s?.label) return null;
+    return (
+      <div className="absolute left-0 w-max" style={{ top: "100%" }}>
+        <PriceSuggestion suggestedPrice={s?.price ?? null} onApply={(p) => updateLine(line._key, field, p)} />
+      </div>
+    );
+  };
+  const pairRow = (line: LineFormData) => {
+    const compra = suggestionFor(line.material_id, "purchase");
+    const venta = suggestionFor(line.material_id, "sale");
+    if (!compra?.label && !venta?.label) return null;
+    return (
+      <div className="md:col-span-12 md:row-start-2 flex flex-wrap gap-x-6 gap-y-0.5 md:mt-4" data-testid="pair-suggestions">
+        {compra?.label && <PriceSuggestion suggestedPrice={compra.price} label={`Compra · ${compra.label}`} onApply={(p) => updateLine(line._key, "purchase_unit_price", p)} />}
+        {venta?.label && <PriceSuggestion suggestedPrice={venta.price} label={`Venta · ${venta.label}`} onApply={(p) => updateLine(line._key, "sale_unit_price", p)} />}
+      </div>
+    );
+  };
+
   const handleLineMaterialChange = (key: number, materialId: string) => {
     const line = lines.find((l) => l._key === key);
     updateLine(key, "material_id", materialId);
     if (!line || line.purchase_unit_price === 0) {
-      const sp = getSuggestedPrice(materialId, "purchase");
-      if (sp) updateLine(key, "purchase_unit_price", sp);
+      const sp = suggestionFor(materialId, "purchase");
+      if (sp) updateLine(key, "purchase_unit_price", sp.price);
     }
     if (!line || line.sale_unit_price === 0) {
-      const sp = getSuggestedPrice(materialId, "sale");
-      if (sp) updateLine(key, "sale_unit_price", sp);
+      const sp = suggestionFor(materialId, "sale");
+      if (sp) updateLine(key, "sale_unit_price", sp.price);
     }
   };
 
@@ -312,16 +350,12 @@ export default function DoubleEntryCreatePage() {
                 <div className="md:col-span-2 relative">
                   <Label className={cn("text-xs font-semibold uppercase tracking-wider text-slate-500", lineLabelClass(idx))}>P. Compra</Label>
                   <MoneyInput value={line.purchase_unit_price} onChange={(v) => updateLine(line._key, "purchase_unit_price", v)} decimals={2} />
-                  <div className="absolute left-0 w-max" style={{ top: "100%" }}>
-                    <PriceSuggestion suggestedPrice={getSuggestedPrice(line.material_id, "purchase")} onApply={(p) => updateLine(line._key, "purchase_unit_price", p)} />
-                  </div>
+                  {suggestionNode(line, "purchase", "purchase_unit_price")}
                 </div>
                 <div className="md:col-span-2 relative">
                   <Label className={cn("text-xs font-semibold uppercase tracking-wider text-slate-500", lineLabelClass(idx))}>P. Venta</Label>
                   <MoneyInput value={line.sale_unit_price} onChange={(v) => updateLine(line._key, "sale_unit_price", v)} decimals={2} />
-                  <div className="absolute left-0 w-max" style={{ top: "100%" }}>
-                    <PriceSuggestion suggestedPrice={getSuggestedPrice(line.material_id, "sale")} onApply={(p) => updateLine(line._key, "sale_unit_price", p)} />
-                  </div>
+                  {suggestionNode(line, "sale", "sale_unit_price")}
                 </div>
                 {canViewProfit && (
                   <div className="md:col-span-2 md:text-right md:pt-2 flex md:block items-center justify-between">
@@ -331,6 +365,7 @@ export default function DoubleEntryCreatePage() {
                     </span>
                   </div>
                 )}
+                {pairRow(line)}
               </FormLineGrid>
             );
           })}

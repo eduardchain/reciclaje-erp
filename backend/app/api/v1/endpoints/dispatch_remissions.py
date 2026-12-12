@@ -33,10 +33,14 @@ from app.schemas.dispatch_remission import (
     DoubleEntryCandidate,
     DoubleEntryCandidatesResponse,
     DoubleEntryMismatch,
+    InTransitResponse,
+    InTransitSupplier,
+    InTransitTotals,
     NextNumberResponse,
     LinkedDoubleEntry,
     NoRemissionInfo,
     NoRemissionMarkRequest,
+    PairPricesResponse,
     PendingSaleItem,
     PendingSalesResponse,
     RemissionAnnulRequest,
@@ -208,6 +212,10 @@ def _can_edit_sales(context: dict) -> bool:
     return bool(context["is_admin"]) or "sales.edit" in context["user_permissions"]
 
 
+def _can(context: dict, permission: str) -> bool:
+    return bool(context["is_admin"]) or permission in context["user_permissions"]
+
+
 def _can_configure(context: dict) -> bool:
     return bool(context["is_admin"]) or CONFIGURE in context["user_permissions"]
 
@@ -222,6 +230,48 @@ def get_options(db: Session = Depends(get_db), context=Depends(require_permissio
 @router.get("/next-number", response_model=NextNumberResponse)
 def get_next_number(db: Session = Depends(get_db), context=Depends(require_permission(VIEW))):
     return NextNumberResponse(next_number=service.next_number(db, context["organization_id"]))
+
+
+@router.get("/in-transit", response_model=InTransitResponse, response_model_exclude_unset=True)
+def get_in_transit(
+    supplier_id: Optional[UUID] = Query(None),
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW)),
+):
+    """Valor en camino: lo que cada proveedor tiene en remisiones sin pasa mano vivo (fase 3a).
+
+    Los kilos van con `dispatch_remissions.view`. El VALOR va solo con `double_entries.view_values`:
+    sin el permiso la clave `value` no existe en el JSON (no viaja como null).
+    """
+    with_values = _can(context, "double_entries.view_values")
+    data = service.in_transit(db, context["organization_id"], supplier_id=supplier_id, with_values=with_values)
+    suppliers = []
+    for row in data["suppliers"]:
+        fields = {key: value for key, value in row.items() if not key.startswith("_")}
+        if not with_values:
+            fields.pop("value")
+        suppliers.append(InTransitSupplier(**fields))
+    totals = dict(data["totals"])
+    if not with_values:
+        totals.pop("value")
+    return InTransitResponse(suppliers=suppliers, totals=InTransitTotals(**totals))
+
+
+@router.get("/pair-prices", response_model=PairPricesResponse)
+def get_pair_prices(
+    supplier_id: UUID = Query(...),
+    customer_id: UUID = Query(...),
+    db: Session = Depends(get_db),
+    context=Depends(require_permission("double_entries.create", "double_entries.view")),
+):
+    """Ultimo precio pactado por material para el par proveedor x cliente (fase 3a, entrega B).
+
+    Solo lo piden el formulario de «Nueva doble partida» y «Crear pasa mano» desde una remision:
+    exige los permisos de quien teclea los precios (`create` y `view`), NO `view_values` (que es ver
+    utilidades y margenes). Es una sugerencia de solo lectura; nada se guarda como «precio del par».
+    """
+    items = service.pair_price_list(db, context["organization_id"], supplier_id, customer_id)
+    return PairPricesResponse(items=items)
 
 
 @router.get("/pending-sales", response_model=PendingSalesResponse)

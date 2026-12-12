@@ -315,3 +315,52 @@ export interface RemissionOptions {
   suppliers: NamedOption[];
   customers: NamedOption[];
 }
+
+// ---------------------------------------------------------------- fase 3a: «en camino»
+
+/** Lo que un proveedor tiene en camino. `value` NO existe sin `double_entries.view_values` (ausente, no null). */
+export interface InTransitSupplier {
+  supplier_id: string;
+  supplier_name: string;
+  remissions: number;
+  kg: number;
+  /** Kilos que no se valoraron, por cualquier causa (sin cliente, sin precio, precio 0, material por unidad). */
+  kg_unvalued: number;
+  remissions_no_client: number;
+  lines_no_weight: number;
+  value?: number;
+}
+
+export interface InTransitTotals {
+  suppliers: number;
+  remissions: number;
+  kg: number;
+  kg_unvalued: number;
+  remissions_no_client: number;
+  lines_no_weight: number;
+  value?: number;
+}
+
+export interface InTransitResponse {
+  suppliers: InTransitSupplier[];
+  totals: InTransitTotals;
+}
+
+
+// ------------------------------------------------- fase 3a entrega B: precios del par proveedor × cliente
+
+/** El último precio pactado de un material para el par, de la doble partida más reciente. Un lado sin precio viene en null. */
+export interface PairPrice {
+  material_id: string;
+  purchase_unit_price: number | null;
+  sale_unit_price: number | null;
+  double_entry_id: string;
+  double_entry_number: number;
+  /** Fecha de negocio de esa doble partida, «AAAA-MM-DD». */
+  date: string;
+  days_ago: number;
+}
+
+export interface PairPricesResponse {
+  items: PairPrice[];
+}
