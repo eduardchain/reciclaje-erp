@@ -1,6 +1,8 @@
 import apiClient from "./api";
 import type {
   BillingCompany,
+  DeadFreight,
+  DeadFreightApproveInput,
   BillingCompanyInput,
   DeliveryDestination,
   DeliveryDestinationInput,
@@ -68,6 +70,17 @@ export const dispatchRemissionService = {
 
   attachSale: async (id: string, saleId: string) =>
     (await apiClient.put<Remission>(`${BASE}/${id}/sale`, { sale_id: saleId })).data,
+
+  getDeadFreight: async (id: string) =>
+    (await apiClient.get<DeadFreight>(`${BASE}/${id}/dead-freight`)).data,
+
+  // Cada clave del cuerpo va como propiedad directa (TS no revisa claves de mas
+  // dentro de un spread, #113).
+  approveDeadFreight: async (id: string, input: DeadFreightApproveInput) =>
+    (await apiClient.post<DeadFreight>(`${BASE}/${id}/dead-freight`, {
+      amount: input.amount,
+      payer_id: input.payer_id,
+    })).data,
 
   detachSale: async (id: string) => (await apiClient.delete<Remission>(`${BASE}/${id}/sale`)).data,
 

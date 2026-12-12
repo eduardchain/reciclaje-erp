@@ -44,7 +44,10 @@ export interface DeliveryDestination {
   city: string | null;
   df_base_kg: number | null;
   df_threshold_kg: number | null;
-  df_rate_per_kg: number | null;
+  /** La tarifa es un precio: el servidor NO manda la clave a quien no tiene
+   *  `dispatch_remissions.configure` (fase 4, C1). `undefined` = oculta; `null` =
+   *  el destino no tiene regla. Nunca tratarla como 0. */
+  df_rate_per_kg?: number | null;
   is_active: boolean;
 }
 
@@ -181,6 +184,45 @@ export interface RemissionDoubleEntryResult {
   double_entry_number: number;
   status: "registered" | "liquidated";
   warnings: string[];
+}
+
+export type DeadFreightState =
+  | "no_rule" | "incomplete" | "not_applicable" | "blocked" | "pending" | "approved" | "annulled";
+
+export interface DeadFreightPayer {
+  id: string;
+  name: string;
+}
+
+/** Lectura del flete muerto (fase 4). Las claves de dinero (`amount_*`, `drifted`,
+ *  `movement_id`) solo llegan a quien puede aprobar ese tipo: para logística NO
+ *  existen en la respuesta (no vienen en null). */
+export interface DeadFreight {
+  state: DeadFreightState;
+  kind: "adjustment" | "transfer" | null;
+  base_kg: number | null;
+  threshold_kg: number | null;
+  received_kg: number | null;
+  shortfall_kg: number | null;
+  missing_lines: number;
+  customer_id: string | null;
+  customer_name: string | null;
+  payer_id: string | null;
+  payer_name: string | null;
+  payers: DeadFreightPayer[];
+  reason: string | null;
+  movement_number: number | null;
+  approved_date: string | null;
+  can_approve: boolean;
+  amount_calculated?: number | null;
+  amount_approved?: number | null;
+  drifted?: boolean;
+  movement_id?: string | null;
+}
+
+export interface DeadFreightApproveInput {
+  amount?: number;
+  payer_id?: string;
 }
 
 export interface Remission {

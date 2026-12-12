@@ -29,7 +29,10 @@ const EMPTY_DESTINATION = {
 };
 const EMPTY_COMPANY = { name: "", nit: "", site: "", is_active: true };
 
-type DestinationDraft = typeof EMPTY_DESTINATION & { id: string | null };
+// `rateHidden`: el servidor no mando la tarifa (quien no tiene `configure` no la
+// recibe). No se vuelve 0: al guardar se omite la clave y la tarifa guardada no se
+// toca (O7 de QA 2).
+type DestinationDraft = typeof EMPTY_DESTINATION & { id: string | null; rateHidden?: boolean };
 type CompanyDraft = typeof EMPTY_COMPANY & { id: string | null };
 
 const editDestination = (d: DeliveryDestination): DestinationDraft => ({
@@ -43,6 +46,7 @@ const editDestination = (d: DeliveryDestination): DestinationDraft => ({
   df_base_kg: d.df_base_kg ?? 0,
   df_threshold_kg: d.df_threshold_kg ?? 0,
   df_rate_per_kg: d.df_rate_per_kg ?? 0,
+  rateHidden: d.df_rate_per_kg === undefined,
   is_active: d.is_active,
 });
 
@@ -65,7 +69,7 @@ export default function RemissionCatalogsPage() {
   const [search, setSearch] = useState("");
 
   const rule = destination
-    ? [destination.df_base_kg, destination.df_threshold_kg, destination.df_rate_per_kg]
+    ? [destination.df_base_kg, destination.df_threshold_kg, ...(destination.rateHidden ? [] : [destination.df_rate_per_kg])]
     : [];
   const ruleError =
     rule.some((v) => v > 0) && !rule.every((v) => v > 0)
@@ -76,7 +80,7 @@ export default function RemissionCatalogsPage() {
 
   const submitDestination = () => {
     if (!destination) return;
-    const { id, ...d } = destination;
+    const { id, rateHidden, ...d } = destination;
     saveDestination.mutate(
       {
         id,
@@ -86,7 +90,9 @@ export default function RemissionCatalogsPage() {
           nit: text(d.nit), dv: text(d.dv), address: text(d.address), city: text(d.city),
           df_base_kg: amount(d.df_base_kg),
           df_threshold_kg: amount(d.df_threshold_kg),
-          df_rate_per_kg: amount(d.df_rate_per_kg),
+          // Tarifa oculta: la clave NO va (omitir no cambia lo guardado; mandar
+          // null o 0 lo borraria o chocaria con la regla de los tres datos).
+          ...(rateHidden ? {} : { df_rate_per_kg: amount(d.df_rate_per_kg) }),
           ...(id ? { is_active: d.is_active } : {}),
         },
       },
@@ -165,10 +171,13 @@ export default function RemissionCatalogsPage() {
                 <p className="text-slate-500">
                   {[d.nit && `NIT ${d.nit}${d.dv ? `-${d.dv}` : ""}`, d.address, d.city].filter(Boolean).join(" · ")}
                 </p>
-                {d.df_base_kg !== null && d.df_threshold_kg !== null && d.df_rate_per_kg !== null && (
+                {/* La regla se reconoce por los kilos, no por la tarifa: sin `configure` la
+                    tarifa no llega (undefined) y la regla NO debe desaparecer (O7). */}
+                {d.df_base_kg !== null && d.df_threshold_kg !== null && (
                   <p className="text-xs text-slate-500">
                     Flete muerto: menos de {formatWeight(d.df_threshold_kg)} → (
-                    {formatWeight(d.df_base_kg)} − recibido) × {formatCurrency(d.df_rate_per_kg)}
+                    {formatWeight(d.df_base_kg)} − recibido) ×{" "}
+                    {d.df_rate_per_kg == null ? "tarifa oculta" : formatCurrency(d.df_rate_per_kg)}
                   </p>
                 )}
               </div>
@@ -261,7 +270,11 @@ export default function RemissionCatalogsPage() {
                   </div>
                   <div className="space-y-1">
                     <Label>Tarifa por kg</Label>
-                    <MoneyInput value={destination.df_rate_per_kg} decimals={2} liveChange onChange={(v) => setDestination((p) => p && { ...p, df_rate_per_kg: v })} />
+                    {destination.rateHidden ? (
+                      <p className="text-sm text-slate-500">Tarifa oculta: su rol no la ve. Se conserva la guardada.</p>
+                    ) : (
+                      <MoneyInput value={destination.df_rate_per_kg} decimals={2} liveChange onChange={(v) => setDestination((p) => p && { ...p, df_rate_per_kg: v })} />
+                    )}
                   </div>
                 </div>
                 {ruleError && <p className="text-xs text-red-600">{ruleError}</p>}
