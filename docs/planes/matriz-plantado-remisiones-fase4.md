@@ -74,4 +74,15 @@ No hay infraestructura de pruebas de componentes en el frontend; el e2e es el in
 
 La remisión G del e2e (bodega más UN proveedor) es la única que distingue PF3: la bodega sola tiene 0 proveedores y no separa «1 o más» de «2 o más».
 
+### Enmienda 1 — resultado del primer plantado (se compromete antes de replantar)
+
+El plantado del backend (P1–P32, P13b, P20b) sobre 1af0aa0 dejó **un hueco real**: **P18 no tumbó ningún test**. `TestServiciosCompartidos::test_cruce` y `test_ajuste` comparaban la llamada «sin kwargs» con la de `commit=False` dentro de la MISMA sesión, y un `flush` ya hace visible la fila: no distinguían un default que commitea de uno que no. Se arregla en el test (Z1 y Z2: un `rollback` justo después de la llamada sin kwargs y un `SELECT` nuevo que cuenta las patas, 2 en el cruce y 1 en el ajuste). La predicción de las demás filas no se toca. El P18 de arriba se re-planta con predicción **≥ Z1, Z2** (la v1 incluía Z3, que prueba `commit=False` explícito y no el default) y se parte en dos filas más finas:
+
+| # | Defecto plantado | Predicción |
+|---|---|---|
+| P18a | Solo `create_tp_transfer` con `commit: bool = False` por defecto | = Z1 |
+| P18b | Solo `adjust_tp_debit` con `commit: bool = False` por defecto | = Z2 |
+
+Predicciones que fallaron en el primer plantado, sin reescribir: P30 predijo T12 y X5, que no caen (X5 solo lee la respuesta de la misma petición y T12 hace su propio `commit` en la sesión A; el defecto lo cubren los otros 14 que sí cayeron); P5, P6, P13, P13b y P27 tumbaron tests de más, todos explicados.
+
 **Mutantes equivalentes declarados:** ordenar `supplier_lines` por `position` es redundante si la relación `lines` ya viene ordenada por `position` (se mide con una fila aparte, P24, que sí discrimina por nombre). Dos aprobaciones concurrentes sin `_lock` pero con el índice único: no existe índice único (la firma no es tabla), por eso P11 es la única red de T12.

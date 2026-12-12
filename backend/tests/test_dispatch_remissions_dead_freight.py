@@ -742,10 +742,18 @@ class TestServiciosCompartidos:
             data = ThirdPartyTransferCreate(
                 source_third_party_id=a.id, destination_third_party_id=b.id, amount=Decimal("1000"),
                 date=business_today_noon(), description="cruce", destination_description="otro")
+            ids = [a.id, b.id]
             out = money_movement.create_tp_transfer(db_session, data, org, None, **kwargs)
             if kwargs.get("commit") is False:
                 assert out.id is not None  # flush: ya tiene id, sin commit
                 db_session.commit()
+            if not kwargs:
+                # P18: sin kwargs el servicio COMMITEA, como siempre. En la misma sesion el
+                # flush ya hace visible la fila; solo un rollback distingue las dos cosas.
+                db_session.rollback()
+                persisted = db_session.execute(select(func.count()).select_from(MoneyMovement).where(
+                    MoneyMovement.third_party_id.in_(ids))).scalar_one()
+                assert persisted == 2, "la llamada por defecto no commiteo: las dos patas no sobreviven al rollback"
             db_session.expire_all()
             legs = db_session.execute(select(MoneyMovement).where(
                 MoneyMovement.third_party_id.in_([a.id, b.id])).order_by(MoneyMovement.movement_type)).scalars().all()
@@ -766,10 +774,17 @@ class TestServiciosCompartidos:
             data = ThirdPartyAdjustmentCreate(
                 third_party_id=tp.id, amount=Decimal("500"), adjustment_class="loss",
                 date=business_today_noon(), description="ajuste")
+            tp_id = tp.id
             out = money_movement.adjust_tp_debit(db_session, data, org, None, **kwargs)
             if kwargs.get("commit") is False:
                 assert out.id is not None
                 db_session.commit()
+            if not kwargs:
+                # P18: sin kwargs el servicio COMMITEA (ver test_cruce): sobrevive al rollback.
+                db_session.rollback()
+                persisted = db_session.execute(select(func.count()).select_from(MoneyMovement).where(
+                    MoneyMovement.third_party_id == tp_id)).scalar_one()
+                assert persisted == 1, "la llamada por defecto no commiteo: el ajuste no sobrevive al rollback"
             db_session.expire_all()
             mm = db_session.execute(select(MoneyMovement).where(MoneyMovement.third_party_id == tp.id)).scalar_one()
             results[tag] = (_row(mm), db_session.get(ThirdParty, tp.id).current_balance, (mm.source_type, mm.source_id))
