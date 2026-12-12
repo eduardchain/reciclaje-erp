@@ -70,3 +70,28 @@ Dos precisiones sobre el plan, escritas antes de plantar:
 
 - `D[u]` no tiene defecto propio: es el control de que ninguna hoja elegida mande a «Acceso Denegado»; el plan §7 lo declara así.
 - No hay golden ni plantado de backend de la app: no hay backend de la app (§6, «golden no aplica»); lo único de backend es `G1`, plantada por P4 y P13.
+
+## Enmienda 1 — el rótulo de sección en el índice 0 (commiteada antes de plantar y antes del delta de código)
+
+**Origen.** E2 sobre `b04f2a0` dio 24 OK y 8 FALLA, todas la misma: en bascula, liquidador, sacBascula y sacRevisor (1440 y 390) el menú perdía la línea «OPERACIONES». El rótulo se pinta con `item.section && index > 0` y, sin «Dashboard», la primera entrada visible queda en el índice 0. QA 1 eligió arreglarlo (el criterio de E2 es «idéntico salvo Dashboard»). El código cambia solo en `sectionLabel` de `Sidebar.tsx`: la condición pasa a `item.section && !(collapsed && index === 0)` y el contenedor usa `pt-1` en el índice 0 y `pt-5` en los demás.
+
+**El recolector también cambia (punto (a) de QA 1).** Con alcance, `/` no está en `SCOPE_PATHS`, así que en la base su menú ya empieza en el índice 0 con sección y sin rótulo. Con el arreglo gana «OPERACIONES» arriba. Es aceptado. Por eso `M[recolector]` pasa a esperar **«idéntico a la base más la línea «OPERACIONES» como primera línea»**. Y `M[superSistema]` debe seguir idéntico: `systemNavItems` no tiene `section` (punto (c)).
+
+**Dos checks nuevos del e2e** (se suman a la tabla de siglas):
+
+| Check | Qué mira |
+|---|---|
+| `K[u]@1440` | con el menú **colapsado**: el menú está de verdad colapsado (la `<nav>` no tiene texto) y el primer elemento no trae ni rótulo ni raya (`.border-t`) |
+| `PT[u]@1440,390` | con el menú expandido: **hay** rótulo en el índice 0 si y solo si el usuario tiene una primera entrada con sección, y en ese caso su `padding-top` calculado es 4 px |
+
+«Primera entrada con sección» = bascula, liquidador, sacBascula, sacRevisor y recolector (su primera entrada es Compras o Entradas, sección OPERACIONES). Para los otros ocho (admin, viewer, soloDash, planillador, logistica, sinVistas, sacAnalista, superSistema) el índice 0 no tiene rótulo y `K` y `PT` deben pasar: **el admin queda en el log como control** (punto de QA 1: si K o PT cayeran en el admin, el check estaría viendo otra cosa). `PT` no es vacuo porque afirma las dos direcciones (hay rótulo en los cinco, no lo hay en los ocho).
+
+**Defectos nuevos** (sobre el código con el arreglo):
+
+| # | Defecto plantado | Predicción |
+|---|---|---|
+| P15 | se restaura `index > 0` en `sectionLabel` (el rótulo vuelve a no pintarse en el índice 0) | = `M[bascula]`, `M[liquidador]`, `M[sacBascula]`, `M[sacRevisor]`, `M[recolector]` (QA 1) **y** `PT` de esos cinco, que exige el rótulo: lo declaro antes de correr. `K` no cae. |
+| P16 | la raya (`border-t`) se pinta también en el índice 0 con el menú colapsado | = `K[bascula]`, `K[liquidador]`, `K[sacBascula]`, `K[sacRevisor]`, `K[recolector]` |
+| P17 | el contenedor del rótulo usa `pt-5` también en el índice 0 | = `PT[bascula]`, `PT[liquidador]`, `PT[sacBascula]`, `PT[sacRevisor]`, `PT[recolector]` |
+
+**Efecto de la enmienda sobre las predicciones anteriores** (declarado antes de plantar): `K` y `PT` se suman a la lista de lo que puede caer **de más** en los defectos que cambian qué entrada queda primera o si «Dashboard» sale del menú. Con «≥» ya está permitido. Para P1, `PT` de los cinco puede caer, porque «Dashboard» (sin sección) queda en el índice 0. P4 y P13 pueden hacer caer `PT[soloDash]`, `B` y `M` del mismo usuario. Las filas con «=» (P3, P4, P5, P7, P8, P10) se leen igual: lo que no sea lo predicho se clasifica «de más» y se explica, no se reescribe la predicción.
