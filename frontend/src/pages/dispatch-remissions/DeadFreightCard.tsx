@@ -115,6 +115,7 @@ export function DeadFreightCard({ remission }: { remission: Remission }) {
   const money = data.can_approve;
   const approvedAmount = data.amount_approved ?? null;
   const calculatedAmount = data.amount_calculated ?? null;
+  const atApproval = data.amount_calculated_at_approval ?? null;
 
   return (
     <Card>
@@ -157,12 +158,19 @@ export function DeadFreightCard({ remission }: { remission: Remission }) {
                 `#${data.movement_number}`
               )}
             </p>
+            {/* Monto editado a propósito: informativo, sin «corríjalo». */}
+            {data.amount_edited && (
+              <p className="text-slate-600">
+                Se aprobó con otro monto: el cálculo daba {formatCurrency(atApproval)} al aprobar.
+              </p>
+            )}
+            {/* Solo si el CÁLCULO cambió después de aprobar (p. ej. se corrigió el recibido). */}
             {data.drifted && (
               <p className="flex items-start gap-1.5 text-amber-700">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                 {calculatedAmount === null
-                  ? `El flete aprobado (${formatCurrency(approvedAmount)}) ya no aplica con los datos actuales: corríjalo en Tesorería.`
-                  : `El flete aprobado (${formatCurrency(approvedAmount)}) ya no coincide con el cálculo actual (${formatCurrency(calculatedAmount)}): corríjalo en Tesorería.`}
+                  ? `El flete ya no aplica con los datos actuales${atApproval === null ? "" : ` (al aprobar daba ${formatCurrency(atApproval)})`}: corríjalo en Tesorería.`
+                  : `El cálculo cambió después de aprobar: daba ${formatCurrency(atApproval ?? approvedAmount)} y hoy da ${formatCurrency(calculatedAmount)} (aprobado ${formatCurrency(approvedAmount)}): corríjalo en Tesorería.`}
               </p>
             )}
           </>

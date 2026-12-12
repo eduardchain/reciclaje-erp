@@ -1,4 +1,6 @@
-# Plan — Remisiones, fase 4: el aviso de desfase compara contra el cálculo de la aprobación (v1.0)
+# Plan — Remisiones, fase 4: el aviso de desfase compara contra el cálculo de la aprobación (v1.1)
+
+**v1.1 (GO de QA 1 con C1):** D2 se parametriza en las dos ramas, ajuste y cruce (con la remisión de proveedor para el cruce), y entra la fila PD8: la columna se escribe solo en la rama del ajuste. Tests: D1–D5, X7 ampliado (D6) y uno más, D3b: dejar de aplicar después de aprobar también es desfase.
 
 Autor: Eco Coder 1. Base: develop `15f750d` (la fase 4, integrada). Nivel: **lógica** (cambia un contrato de lectura que solo ve quien aprueba, agrega una columna y su escritura en la misma transacción que crea el movimiento). Decisión de Daniel (11-dic, relatada por el Coordinador): arreglarlo **antes del lunes** de la demo, en un cambio chico aparte.
 
@@ -47,7 +49,7 @@ Con el flete aprobado y la vista con plata:
 ## 6. Tests (backend, en `test_dispatch_remissions_dead_freight.py`, clase nueva `TestDesfase`)
 
 - **D1** aprobar con el monto calculado y cambiar el recibido: `drifted` true, `amount_calculated_at_approval` 1.840.000, `amount_edited` false, `amount_calculated` el nuevo.
-- **D2** aprobar con 500.000 y no tocar nada: `drifted` **false**, `amount_edited` true, `amount_calculated_at_approval` 1.840.000. (La regresión que se arregla.)
+- **D2** (parametrizado en `adjustment` y `transfer`; el cruce usa una remisión con renglón de proveedor) aprobar con 500.000 y no tocar nada: `drifted` **false**, `amount_edited` true, `amount_calculated_at_approval` 1.840.000. (La regresión que se arregla; las dos ramas deben dejar el cálculo guardado.)
 - **D3** aprobar con 500.000 y cambiar el recibido: `drifted` true.
 - **D4** aprobar, cambiar el recibido, anular el movimiento en Tesorería y aprobar de nuevo: la columna toma el cálculo **nuevo** y `drifted` es false.
 - **D5** columna NULL con movimiento vigente (aprobación anterior al cambio, forzada por el ORM): `amount_calculated_at_approval` null, `amount_edited` false, y `drifted` compara contra el aprobado (false sin cambios, true tras editar el recibido).
@@ -65,6 +67,7 @@ Con el flete aprobado y la vista con plata:
 | PD5 | `approve` solo escribe la columna si estaba NULL (no pisa al re-aprobar) | = D4 |
 | PD6 | `amount_edited` siempre falso | = D2 |
 | PD7 | La clave nueva se agrega también a la vista sin plata (logística) | ≥ X1, X3, X7 |
+| PD8 | La columna se escribe solo en la rama del ajuste (no en la del cruce) | = D2[transfer] |
 | PF-D1 | La tarjeta pinta «corríjalo» cuando `amount_edited` (en vez de `drifted`) | = e2e: monto editado aprobado, sin aviso |
 | PF-D2 | La tarjeta no muestra «el cálculo daba $Z al aprobar» cuando `amount_edited` | = e2e: monto editado aprobado, línea informativa |
 | PF-D3 | La tarjeta no pinta el aviso ámbar cuando `drifted` | = e2e: aprobado, se edita el recibido, aviso |

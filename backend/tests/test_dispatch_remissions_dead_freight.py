@@ -581,7 +581,7 @@ class TestPermisos:
         """C1 de QA 1: la ausencia de las claves de dinero vale tambien en los
         estados donde el servidor SI las tiene (movimiento vigente), no solo en
         `pending`. Cada estado lleva su control positivo con quien aprueba."""
-        dinero = {"amount_calculated", "amount_approved", "drifted", "movement_id"}
+        dinero = {"amount_calculated", "amount_approved", "amount_calculated_at_approval", "amount_edited", "drifted", "movement_id"}
         rid = _remission(client, org_headers, rule, [_ln(mat, received="22000")], customer)
         _approve(client, org_headers, rid)
         for etapa in ("approved", "approved con desfase"):
@@ -714,6 +714,107 @@ class TestPosterior:
         r = client.post(f"{URL}/{rid}/annul", headers=annuller, json={"reason": "no salio"})
         assert r.status_code == 200, r.text
         assert "$" not in r.json()["warnings"][0]
+
+
+# ------------------------------- T13: el desfase mide el calculo cambiado ---
+
+class TestDesfase:
+    """El aviso existe para detectar que el CALCULO cambio despues de aprobar (se
+    corrigio el recibido, cambio la regla). Un monto editado a proposito se
+    informa, no se regaña. Se mide contra el calculo guardado al aprobar."""
+
+    @staticmethod
+    def _lines(mat, kind, supplier_a):
+        return [_ln(mat)] if kind == "adjustment" else [_ln(mat, "proveedor", supplier_a)]
+
+    @staticmethod
+    def _edit_received(client, headers, rid, lines, kg):
+        """Reemplaza los renglones con otro recibido (misma forma que al crear)."""
+        edit = client.patch(f"{URL}/{rid}", headers=headers, json={"lines": [{**ln, "received_kg": kg} for ln in lines]})
+        assert edit.status_code == 200, edit.text
+
+    def test_calculo_aprobado_y_cambia_el_recibido_marca_el_desfase(
+        self, client, org_headers, rule, mat, customer,
+    ):
+        lines = [_ln(mat)]
+        rid = _remission(client, org_headers, rule, lines, customer)
+        _approve(client, org_headers, rid)
+        d = _df(client, org_headers, rid)
+        assert (d["drifted"], d["amount_edited"], d["amount_calculated_at_approval"]) == (False, False, 1_840_000.0)
+        self._edit_received(client, org_headers, rid, lines, "25000")
+        d = _df(client, org_headers, rid)
+        assert d["state"] == "approved" and d["drifted"] is True and d["amount_edited"] is False
+        assert (d["amount_approved"], d["amount_calculated_at_approval"], d["amount_calculated"]) == (
+            1_840_000.0, 1_840_000.0, 1_150_000.0)
+
+    @pytest.mark.parametrize("kind", ["adjustment", "transfer"])
+    def test_monto_editado_a_proposito_se_informa_y_no_es_desfase(
+        self, client, org_headers, rule, mat, customer, supplier_a, kind,
+    ):
+        """C1 de QA 1: las dos ramas (ajuste y cruce) dejan el calculo guardado."""
+        rid = _remission(client, org_headers, rule, self._lines(mat, kind, supplier_a), customer)
+        _approve(client, org_headers, rid, amount="500000")
+        d = _df(client, org_headers, rid)
+        assert d["kind"] == kind and d["state"] == "approved"
+        assert d["amount_approved"] == 500_000.0
+        assert d["amount_calculated_at_approval"] == 1_840_000.0
+        assert d["amount_edited"] is True and d["drifted"] is False
+
+    def test_monto_editado_y_despues_cambia_el_recibido_marca_el_desfase(
+        self, client, org_headers, rule, mat, customer,
+    ):
+        lines = [_ln(mat)]
+        rid = _remission(client, org_headers, rule, lines, customer)
+        _approve(client, org_headers, rid, amount="500000")
+        self._edit_received(client, org_headers, rid, lines, "25000")
+        d = _df(client, org_headers, rid)
+        assert d["drifted"] is True and d["amount_edited"] is True
+        assert (d["amount_approved"], d["amount_calculated_at_approval"], d["amount_calculated"]) == (
+            500_000.0, 1_840_000.0, 1_150_000.0)
+
+    def test_dejar_de_aplicar_despues_de_aprobar_es_desfase(
+        self, client, org_headers, rule, mat, customer,
+    ):
+        lines = [_ln(mat)]
+        rid = _remission(client, org_headers, rule, lines, customer)
+        _approve(client, org_headers, rid)
+        self._edit_received(client, org_headers, rid, lines, "29900")  # sobre el umbral: ya no aplica
+        d = _df(client, org_headers, rid)
+        assert d["state"] == "approved" and d["amount_calculated"] is None and d["drifted"] is True
+
+    def test_reaprobar_tras_anular_toma_el_calculo_nuevo(
+        self, client, org_headers, rule, mat, customer, db_session, test_organization,
+    ):
+        lines = [_ln(mat)]
+        rid = _remission(client, org_headers, rule, lines, customer)
+        _approve(client, org_headers, rid)
+        self._edit_received(client, org_headers, rid, lines, "25000")
+        assert _df(client, org_headers, rid)["drifted"] is True
+        mm = _freight_rows(db_session, test_organization.id)[0]
+        r = client.post(f"{MM}/{mm.id}/annul", headers=org_headers, json={"reason": "se corrigio el peso"})
+        assert r.status_code == 200, r.text
+        _approve(client, org_headers, rid)
+        d = _df(client, org_headers, rid)
+        # La columna se PISA con el calculo de la segunda aprobacion: ya no hay desfase.
+        assert d["amount_calculated_at_approval"] == 1_150_000.0 and d["amount_approved"] == 1_150_000.0
+        assert d["drifted"] is False and d["amount_edited"] is False
+
+    def test_aprobacion_anterior_a_la_columna_cae_al_monto_aprobado(
+        self, client, org_headers, rule, mat, customer, db_session,
+    ):
+        """Columna NULL con movimiento vigente (aprobado antes del cambio): se mide
+        contra el monto aprobado y no se informa un calculo que no se guardo."""
+        lines = [_ln(mat)]
+        rid = _remission(client, org_headers, rule, lines, customer)
+        _approve(client, org_headers, rid)
+        db_session.execute(text("UPDATE dispatch_remissions SET dead_freight_calculated_amount = NULL"))
+        db_session.commit()
+        d = _df(client, org_headers, rid)
+        assert d["amount_calculated_at_approval"] is None and d["amount_edited"] is False
+        assert d["drifted"] is False
+        self._edit_received(client, org_headers, rid, lines, "25000")
+        d = _df(client, org_headers, rid)
+        assert d["amount_calculated_at_approval"] is None and d["drifted"] is True
 
 
 # ------------------------- T11: los servicios compartidos, sin los kwargs ---

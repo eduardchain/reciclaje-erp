@@ -488,7 +488,11 @@ class DeadFreightView(BaseModel):
 class DeadFreightMoneyView(DeadFreightView):
     amount_calculated: Optional[float] = None
     amount_approved: Optional[float] = None
-    # El aprobado ya no coincide con el cálculo actual.
+    # El cálculo que había al aprobar (null en aprobaciones anteriores a la columna).
+    amount_calculated_at_approval: Optional[float] = None
+    # Se aprobó con un monto distinto al calculado en ese momento: informativo.
+    amount_edited: bool = False
+    # El cálculo de hoy es distinto del que había al aprobar (o ya no aplica).
     drifted: bool = False
     movement_id: Optional[UUID] = None
 
