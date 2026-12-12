@@ -108,6 +108,35 @@ export interface SaleSummary {
   lines: SaleSummaryLine[];
 }
 
+/** «No lleva remisión»: la venta en puerta o de consumo interno que logística sacó de pendientes. */
+export type NoRemissionReason = "puerta" | "consumo_interno";
+
+export const NO_REMISSION_REASONS: { value: NoRemissionReason; label: string }[] = [
+  { value: "puerta", label: "Venta en puerta" },
+  { value: "consumo_interno", label: "Consumo interno" },
+];
+
+export interface NoRemissionInfo {
+  sale_id: string;
+  reason: NoRemissionReason;
+  reason_label: string;
+  note: string | null;
+  marked_by_name: string | null;
+  marked_at: string;
+}
+
+/** Una venta de «Ventas sin remisión»; en el filtro «No llevan remisión» trae su marca. */
+export interface PendingSaleItem extends SaleSummary {
+  no_remission: NoRemissionInfo | null;
+}
+
+export interface PendingSalesResponse {
+  items: PendingSaleItem[];
+  total: number;
+  /** Las marcadas vivas, sin búsqueda ni fechas (el contador del filtro). */
+  exempt_total: number;
+}
+
 /** Doble partida registrada desde la remisión (sin precios). */
 export interface LinkedDoubleEntry {
   id: string;

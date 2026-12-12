@@ -23,7 +23,9 @@ from app.models.dispatch_remission import (
     DeliveryDestination,
     DispatchRemission,
     DispatchRemissionDoubleEntry,
+    DispatchRemissionExemptSale,
     DispatchRemissionLine,
+    EXEMPT_REASON_LABELS,
 )
 from app.models.double_entry import DoubleEntry, DoubleEntryLine
 from app.models.fleet import Driver
@@ -31,6 +33,7 @@ from app.models.material import Material
 from app.models.sale import Sale, SaleLine
 from app.models.third_party import ThirdParty
 from app.models.third_party_category import ThirdPartyCategory, ThirdPartyCategoryAssignment
+from app.models.user import User
 from app.schemas.dispatch_remission import (
     BillingCompanyCreate,
     BillingCompanyUpdate,
@@ -52,6 +55,7 @@ from app.utils.dates import business_today
 
 LIVE_SALE_INDEX = "uq_dispatch_remissions_live_sale"
 LINK_UNIQUE = "uq_dispatch_remission_double_entries_entry"
+EXEMPT_LIVE_INDEX = "uq_dispatch_remission_exempt_sales_live"
 # «Ventas sin remision»: las liquidadas de estos ultimos dias (las registradas, todas).
 PENDING_LIQUIDATED_DAYS = 30
 # Candidatas a amarrar: dobles partidas a estos dias de la fecha de la remision.
@@ -497,7 +501,12 @@ class DispatchRemissionService:
         self, db: Session, remission: DispatchRemission, sale_id: UUID, organization_id: UUID,
         user_id: UUID, can_edit_sales: bool,
     ) -> list[str]:
-        sale = db.get(Sale, sale_id)
+        # La venta se bloquea ANTES de mirar la marca y la otra remision (C1 de QA 2):
+        # sin esto, marcar y amarrar a la vez podian dejar las dos cosas vivas. Con
+        # `populate_existing` se lee su estado de HOY, no el que ya estaba cargado.
+        sale = db.execute(
+            select(Sale).where(Sale.id == sale_id).with_for_update().execution_options(populate_existing=True)
+        ).scalar_one_or_none()
         if sale is None or sale.organization_id != organization_id:
             raise _err("Venta no encontrada", status.HTTP_404_NOT_FOUND)
         reason = None
@@ -509,6 +518,13 @@ class DispatchRemissionService:
             reason = "viene de una Salida de Plomo"
         if reason:
             raise _err(f"La venta #{sale.sale_number} {reason}: no se amarra", status.HTTP_400_BAD_REQUEST)
+        mark = self._live_mark(db, sale.id, organization_id)
+        if mark is not None:
+            raise _err(
+                f"La venta #{sale.sale_number} esta marcada como «{EXEMPT_REASON_LABELS[mark.reason]}»: "
+                "quite la marca antes de amarrarla.",
+                status.HTTP_409_CONFLICT,
+            )
         other = db.execute(
             select(DispatchRemission).where(
                 DispatchRemission.organization_id == organization_id,
@@ -716,27 +732,171 @@ class DispatchRemissionService:
 
     # ------------------------------------------------------------ lecturas
 
-    def pending_sales(
-        self, db: Session, organization_id: UUID, *, date_from: Optional[date], date_to: Optional[date],
-        search: Optional[str], limit: int,
-    ) -> tuple[list[Sale], int]:
-        """Ventas de bodega sin remision viva: las registradas y las liquidadas recientes."""
-        taken = select(DispatchRemission.sale_id).where(
-            DispatchRemission.organization_id == organization_id,
-            DispatchRemission.sale_id.is_not(None),
-            DispatchRemission.status != "anulada",
+    # ----------------------------------------------------- «No lleva remision»
+
+    @staticmethod
+    def _live_marks(organization_id: UUID):
+        """Las ventas con marca VIVA (sin `released_at`): una sola definicion para la
+        lista, su conteo y la exclusion de pendientes."""
+        return select(DispatchRemissionExemptSale.sale_id).where(
+            DispatchRemissionExemptSale.organization_id == organization_id,
+            DispatchRemissionExemptSale.released_at.is_(None),
         )
-        since = date_from or (business_today() - timedelta(days=PENDING_LIQUIDATED_DAYS))
-        recent = [Sale.status == "liquidated", Sale.date >= _day_start(since)]
-        if date_to:
-            recent.append(Sale.date <= _day_end(date_to))
-        filters = [
+
+    @classmethod
+    def _sale_base_filters(cls, organization_id: UUID) -> list:
+        """Lo que NO cambia entre pendientes y marcadas: ventas de la organizacion que
+        no son de pasa mano ni de una Salida de Plomo. Lista y conteo salen de aqui."""
+        return [
             Sale.organization_id == organization_id,
             Sale.double_entry_id.is_(None),
             Sale.willard_delivery_id.is_(None),
-            Sale.id.not_in(taken),
-            or_(Sale.status == "registered", and_(*recent)),
         ]
+
+    @classmethod
+    def _exempt_filters(cls, organization_id: UUID) -> list:
+        """Las marcadas vivas cuya venta sigue en pie (no cancelada). Sin ventana de fechas."""
+        return [
+            *cls._sale_base_filters(organization_id),
+            Sale.status != "cancelled",
+            Sale.id.in_(cls._live_marks(organization_id)),
+        ]
+
+    def _live_mark(self, db: Session, sale_id: UUID, organization_id: UUID) -> Optional[DispatchRemissionExemptSale]:
+        return db.execute(
+            select(DispatchRemissionExemptSale).where(
+                DispatchRemissionExemptSale.organization_id == organization_id,
+                DispatchRemissionExemptSale.sale_id == sale_id,
+                DispatchRemissionExemptSale.released_at.is_(None),
+            )
+        ).scalars().first()
+
+    def mark_no_remission(
+        self, db: Session, sale_id: UUID, reason: str, note: Optional[str], organization_id: UUID, user_id: UUID,
+        *, commit: bool = True,
+    ) -> DispatchRemissionExemptSale:
+        """Marca la venta como «no lleva remision». NO toca la venta: solo escribe su
+        propia tabla. La venta se bloquea primero (el mismo bloqueo que `_link_sale`).
+        `commit=False` deja la transaccion abierta (con el bloqueo tomado): lo usan las
+        pruebas de la carrera con `_link_sale`."""
+        sale = db.execute(
+            select(Sale)
+            .where(Sale.id == sale_id, Sale.organization_id == organization_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+        if sale is None:
+            raise _err("Venta no encontrada", status.HTTP_404_NOT_FOUND)
+        blocked = None
+        if sale.status == "cancelled":
+            blocked = "esta cancelada"
+        elif sale.double_entry_id is not None:
+            blocked = "es de un pasa mano"
+        elif sale.willard_delivery_id is not None:
+            blocked = "viene de una Salida de Plomo"
+        if blocked:
+            raise _err(f"La venta #{sale.sale_number} {blocked}: no se marca", status.HTTP_400_BAD_REQUEST)
+        other = db.execute(
+            select(DispatchRemission).where(
+                DispatchRemission.organization_id == organization_id,
+                DispatchRemission.sale_id == sale.id,
+                DispatchRemission.status != "anulada",
+            )
+        ).scalars().first()
+        if other is not None:
+            raise _err(
+                f"La venta #{sale.sale_number} ya esta en la remision {_label(other)}: no se marca",
+                status.HTTP_409_CONFLICT,
+            )
+        current = self._live_mark(db, sale.id, organization_id)
+        if current is not None:
+            if current.reason == reason and (current.note or None) == (note or None):
+                return current
+            detail = f" con la nota «{current.note}»" if current.note else ""
+            raise _err(
+                f"La venta #{sale.sale_number} ya esta marcada como «{EXEMPT_REASON_LABELS[current.reason]}»{detail}: "
+                "quite la marca antes de marcarla de otra forma.",
+                status.HTTP_409_CONFLICT,
+            )
+        mark = DispatchRemissionExemptSale(
+            organization_id=organization_id, sale_id=sale.id, reason=reason, note=note or None, created_by=user_id,
+        )
+        db.add(mark)
+        try:
+            db.commit() if commit else db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            if EXEMPT_LIVE_INDEX in str(exc.orig):
+                raise _err("Esa venta ya quedo marcada", status.HTTP_409_CONFLICT)
+            raise
+        if commit:
+            db.refresh(mark)
+        return mark
+
+    def release_no_remission(self, db: Session, sale_id: UUID, organization_id: UUID, user_id: UUID) -> None:
+        """Quita la marca: la fila queda con quien y cuando; la venta vuelve a pendientes."""
+        mark = db.execute(
+            select(DispatchRemissionExemptSale)
+            .where(
+                DispatchRemissionExemptSale.organization_id == organization_id,
+                DispatchRemissionExemptSale.sale_id == sale_id,
+                DispatchRemissionExemptSale.released_at.is_(None),
+            )
+            .with_for_update()
+        ).scalars().first()
+        if mark is None:
+            raise _err("La venta no esta marcada como «no lleva remision»", status.HTTP_404_NOT_FOUND)
+        mark.released_at = datetime.now(timezone.utc)
+        mark.released_by = user_id
+        db.commit()
+
+    def marks_of(self, db: Session, sale_ids: list, organization_id: UUID) -> dict:
+        """La marca viva de cada venta de la pagina, con el nombre de quien la puso."""
+        if not sale_ids:
+            return {}
+        rows = db.execute(
+            select(DispatchRemissionExemptSale, User.full_name)
+            .outerjoin(User, User.id == DispatchRemissionExemptSale.created_by)
+            .where(
+                DispatchRemissionExemptSale.organization_id == organization_id,
+                DispatchRemissionExemptSale.sale_id.in_(sale_ids),
+                DispatchRemissionExemptSale.released_at.is_(None),
+            )
+        ).all()
+        return {mark.sale_id: (mark, name) for mark, name in rows}
+
+    def exempt_total(self, db: Session, organization_id: UUID) -> int:
+        """El numero que rotula el filtro «No llevan remision»: sin busqueda ni fechas
+        (el contador no cambia con los buscadores), con las mismas condiciones de venta
+        que la lista."""
+        return db.execute(
+            select(func.count()).select_from(Sale).where(*self._exempt_filters(organization_id))
+        ).scalar_one()
+
+    def pending_sales(
+        self, db: Session, organization_id: UUID, *, date_from: Optional[date], date_to: Optional[date],
+        search: Optional[str], limit: int, scope: str = "pending",
+    ) -> tuple[list[Sale], int]:
+        """`pending`: ventas de bodega sin remision viva y sin marca (las registradas y
+        las liquidadas recientes). `exempt`: las marcadas «no lleva remision»."""
+        if scope == "exempt":
+            filters = self._exempt_filters(organization_id)
+        else:
+            taken = select(DispatchRemission.sale_id).where(
+                DispatchRemission.organization_id == organization_id,
+                DispatchRemission.sale_id.is_not(None),
+                DispatchRemission.status != "anulada",
+            )
+            since = date_from or (business_today() - timedelta(days=PENDING_LIQUIDATED_DAYS))
+            recent = [Sale.status == "liquidated", Sale.date >= _day_start(since)]
+            if date_to:
+                recent.append(Sale.date <= _day_end(date_to))
+            filters = [
+                *self._sale_base_filters(organization_id),
+                Sale.id.not_in(taken),
+                Sale.id.not_in(self._live_marks(organization_id)),
+                or_(Sale.status == "registered", and_(*recent)),
+            ]
         if search and search.strip():
             like = f"%{search.strip()}%"
             filters.append(or_(

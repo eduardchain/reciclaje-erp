@@ -337,7 +337,7 @@ export default function RemissionFormPage() {
   if (saleId && !pending.isLoading && !sale && !loaded) {
     return (
       <div className="p-8 text-center text-slate-500 space-y-3">
-        <p>Esa venta ya tiene remisión o no se puede amarrar.</p>
+        <p>Esa venta ya tiene remisión, está marcada como que no lleva remisión o no se puede amarrar.</p>
         <Button variant="outline" onClick={() => navigate(backTo)}>Volver</Button>
       </div>
     );

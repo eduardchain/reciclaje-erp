@@ -10,6 +10,7 @@ import type {
   BillingCompanyInput,
   DeadFreightApproveInput,
   DeliveryDestinationInput,
+  NoRemissionReason,
   Remission,
   RemissionCreate,
   RemissionUpdate,
@@ -119,6 +120,37 @@ function useRemissionMutation<V>(
 }
 
 const label = (r: Remission) => `Remisión ${r.doc_type} ${r.number}`;
+
+/**
+ * «No lleva remisión»: marcar y quitar la marca. Solo escribe la tabla propia del módulo
+ * (la venta no cambia), así que invalida el prefijo del módulo y NADA de ventas (O3 de QA 2:
+ * el prefijo, no una llave suelta, para que la lista, el contador, el filtro y el diálogo de
+ * amarrar queden al día).
+ */
+export function useMarkNoRemission() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ saleId, reason, note }: { saleId: string; saleNumber: number; reason: NoRemissionReason; note?: string }) =>
+      dispatchRemissionService.markNoRemission(saleId, { reason, note: note?.trim() || undefined }),
+    onSuccess: (info, vars) => {
+      toast.success(`Venta #${vars.saleNumber} marcada: ${info.reason_label}`);
+      qc.invalidateQueries({ queryKey: [KEY] });
+    },
+    onError: (e: unknown) => toast.error(getApiErrorMessage(e, "Error al marcar la venta")),
+  });
+}
+
+export function useReleaseNoRemission() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ saleId }: { saleId: string; saleNumber: number }) => dispatchRemissionService.releaseNoRemission(saleId),
+    onSuccess: (_, vars) => {
+      toast.success(`Venta #${vars.saleNumber} vuelve a «Ventas sin remisión»`);
+      qc.invalidateQueries({ queryKey: [KEY] });
+    },
+    onError: (e: unknown) => toast.error(getApiErrorMessage(e, "Error al quitar la marca")),
+  });
+}
 
 export function useCreateRemission() {
   return useRemissionMutation(

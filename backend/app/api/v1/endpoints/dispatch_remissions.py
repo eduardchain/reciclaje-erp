@@ -7,15 +7,15 @@ Router gated por `remissions_enabled` (403 tambien para admins). NO entra a
 Ninguna respuesta lleva precios: logistica no tiene `sales.view`.
 """
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_org_flag, require_permission
-from app.models.dispatch_remission import DispatchRemission
+from app.models.dispatch_remission import EXEMPT_REASON_LABELS, DispatchRemission
 from app.models.double_entry import DoubleEntry
 from app.models.sale import Sale
 from app.models.user import User
@@ -35,6 +35,9 @@ from app.schemas.dispatch_remission import (
     DoubleEntryMismatch,
     NextNumberResponse,
     LinkedDoubleEntry,
+    NoRemissionInfo,
+    NoRemissionMarkRequest,
+    PendingSaleItem,
     PendingSalesResponse,
     RemissionAnnulRequest,
     RemissionCreate,
@@ -229,11 +232,57 @@ def list_pending_sales(
     date_to: Optional[date] = Query(None),
     search: Optional[str] = Query(None, max_length=100),
     limit: int = Query(200, ge=1, le=500),
+    scope: Literal["pending", "exempt"] = Query("pending"),
 ):
+    org_id = context["organization_id"]
     rows, total = service.pending_sales(
-        db, context["organization_id"], date_from=date_from, date_to=date_to, search=search, limit=limit
+        db, org_id, date_from=date_from, date_to=date_to, search=search, limit=limit, scope=scope
     )
-    return PendingSalesResponse(items=[_sale_summary(s) for s in rows], total=total)
+    marks = service.marks_of(db, [s.id for s in rows], org_id) if scope == "exempt" else {}
+    items = []
+    for sale in rows:
+        item = PendingSaleItem(**_sale_summary(sale).model_dump())
+        if sale.id in marks:
+            item.no_remission = _no_remission_info(*marks[sale.id])
+        items.append(item)
+    return PendingSalesResponse(items=items, total=total, exempt_total=service.exempt_total(db, org_id))
+
+
+def _no_remission_info(mark, user_name: Optional[str]) -> NoRemissionInfo:
+    return NoRemissionInfo(
+        sale_id=mark.sale_id,
+        reason=mark.reason,
+        reason_label=EXEMPT_REASON_LABELS[mark.reason],
+        note=mark.note,
+        marked_by_name=user_name,
+        marked_at=mark.created_at,
+    )
+
+
+@router.put("/sales/{sale_id}/no-remission", response_model=NoRemissionInfo)
+def mark_no_remission(
+    sale_id: UUID,
+    data: NoRemissionMarkRequest,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    """Marca la venta como «no lleva remision» (venta en puerta o consumo interno).
+    No toca la venta. Repetir lo mismo no cambia nada; marcarla de otra forma, 409."""
+    org_id = context["organization_id"]
+    mark = service.mark_no_remission(db, sale_id, data.reason, data.note, org_id, context["user_id"])
+    name = service.marks_of(db, [sale_id], org_id).get(sale_id, (mark, None))[1]
+    return _no_remission_info(mark, name)
+
+
+@router.delete("/sales/{sale_id}/no-remission", status_code=status.HTTP_204_NO_CONTENT)
+def release_no_remission(
+    sale_id: UUID,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(MANAGE)),
+):
+    """Quita la marca: la venta vuelve a «Ventas sin remision». La fila queda."""
+    service.release_no_remission(db, sale_id, context["organization_id"], context["user_id"])
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/billing-companies", response_model=list[BillingCompanyResponse])
