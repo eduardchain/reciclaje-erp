@@ -490,9 +490,12 @@ export default function Sidebar({ mode = "desktop", onNavigate }: SidebarProps =
               const hasChildren = item.children && item.children.length > 0;
               const isExpanded = expanded[item.name] || (hasChildren && isActive(item.path));
 
-              // Separador de seccion
-              const sectionLabel = item.section && index > 0 ? (
-                <div className={cn("pt-5 pb-2", collapsed ? "px-0" : "px-3")}>
+              // Separador de seccion. El indice 0 ya no es siempre el Dashboard (quien no
+              // ve reportes no lo tiene), asi que su primera entrada tambien lleva el
+              // titulo de su seccion; menos aire arriba (pt-1) y, con el menu colapsado,
+              // sin la raya, que quedaria pegada al primer icono.
+              const sectionLabel = item.section && !(collapsed && index === 0) ? (
+                <div className={cn(index === 0 ? "pt-1 pb-2" : "pt-5 pb-2", collapsed ? "px-0" : "px-3")}>
                   {!collapsed && (
                     <span className="text-[10px] font-semibold uppercase tracking-widest text-slate-500">
                       {item.section}
