@@ -171,3 +171,38 @@ En la ronda 1b la org nueva quedó con dos «Depreciación»: el cargador la cre
 | P74 | dos «Depreciación» detienen | `            if len(existentes) > 1:` → `            if False:` | exacto: LO test_dos_depreciaciones_detienen |
 | P75 | material inactivo no recibe carga | `              for p in plan.de(fase) if p.tipo == "increase" and p.payload["codigo"] in inactivos]` → `              for p in plan.de(fase) if False]` | exacto: LO test_material_inactivo_en_la_org_detiene_sin_escribir |
 | P76 | tercero o cuenta en «resto» (cond. 1) | `             if fase == "resto" and p.tipo in ("third_party", "account")]` → `             if False]` | exacto: LO test_tercero_o_cuenta_en_resto_detiene |
+
+## Adenda 6 (D1 de la pasada 2 de QA 2: el instante del origen), antes de plantar
+
+Árbol de referencia: `f66a9ac`. Desde la ronda 2 el manifiesto llevaba en `archivado_en` el instante de la archivada de ESA ronda, no el del origen. Ahora `ronda_remota.sh` exige `--origen-archivado-en` sin `--archivar-origen` y lo rechaza con ella. `clonar_config_sac.py` compara el instante contra el nombre del origen, en `--leer` y en `--manifiesto`. El instante de la ronda va en `ronda_anterior_archivada_en`.
+
+Corren CC y RR completos en cada fila. Los parametrizados nuevos, en orden:
+- `test_leer_con_el_instante_del_origen_pasa_y_solo_hace_get[*]`: el instante del origen, el mismo en UTC y el mismo segundo con otros microsegundos.
+- `test_leer_con_otro_instante_sale_con_2_sin_volcado_ni_escrituras[*]`: +1 s, −1 s, y la misma hora de reloj con `+00:00`.
+- `test_main_valida_los_instantes_antes_de_entrar[*]`: [0] ronda anterior sin zona, [1] ronda anterior con `--leer`, [2] `--archivado-en` con `--aplicar`, [3] `--archivado-en` sin zona con `--leer`.
+- `test_instante_del_origen_sin_zona_o_mal_formado_no_arranca[*]`: sin zona, con espacio, «ayer» y vacío.
+
+| P | Ítem | Defecto plantado | Cae |
+|---|---|---|---|
+| R11 | exigir la bandera sin `--archivar-origen` | `  if [ -z "$ORIGEN_ARCHIVADO_EN" ]; then` → `  if false; then` | exacto: RR test_sin_archivar_origen_falta_el_instante_del_origen_y_no_llama_a_nada (sigue saliendo con 2, pero por el formato y no por «Falta») |
+| R12 | rechazarla con `--archivar-origen` | `if [ ${#ARCHIVAR_ORIGEN[@]} -gt 0 ] && [ -n "$ORIGEN_ARCHIVADO_EN" ]; then` → `if false; then` | exacto: RR test_instante_del_origen_con_archivar_origen_se_rechaza |
+| R13 | el manifiesto lleva el instante de la ronda en `archivado_en` | `  MANIFIESTO_INSTANTE=(--archivado-en "$ORIGEN_ARCHIVADO_EN" --ronda-anterior-archivada-en "$ARCHIVADO_EN")` → `  MANIFIESTO_INSTANTE=(--archivado-en "$ARCHIVADO_EN")` | exacto: RR test_el_orden_con_el_clonado_y_el_manifiesto |
+| R14 | el `--leer` del paso 0 sin el instante | `  LEER_INSTANTE=(--archivado-en "$ORIGEN_ARCHIVADO_EN")` → `  LEER_INSTANTE=()` | exacto: RR test_el_orden_con_el_clonado_y_el_manifiesto |
+| R15 | formato con zona | `  if ! [[ "$ORIGEN_ARCHIVADO_EN" =~` → `  if false && [[ "$ORIGEN_ARCHIVADO_EN" =~` | exacto: RR test_instante_del_origen_sin_zona_o_mal_formado_no_arranca, los 3 no vacíos; el vacío no cae (lo corta «Falta») |
+| P77 | el chequeo del nombre siempre pasa | `    if nombre_origen == esperado:` → `    if True:` | exacto: CC test_leer_con_otro_instante_sale_con_2_sin_volcado_ni_escrituras[*] (3), test_leer_con_instante_sobre_un_origen_sin_archivar_sale_con_2, test_manifiesto_con_el_instante_de_la_ronda_en_vez_del_origen_sale_con_2 |
+| P78 | sin el chequeo en `--leer`; queda solo el de `--manifiesto` | `            verificar_instante_del_origen(cfg["org"]["nombre"], instante(args.archivado_en, "--archivado-en"))` → `            pass` | exacto: CC test_leer_con_otro_instante_sale_con_2_sin_volcado_ni_escrituras[*] (3), test_leer_con_instante_sobre_un_origen_sin_archivar_sale_con_2 |
+| P79 | sin el chequeo en `--manifiesto` | `        verificar_instante_del_origen(origen["org"]["nombre"], archivado)` → `        pass` | exacto: CC test_manifiesto_con_el_instante_de_la_ronda_en_vez_del_origen_sale_con_2 |
+| P80 | sin pasar a hora de Bogotá antes del strftime | `    esperado = archivar.nombre_archivada(archivado_en.astimezone(ZONA_ARCHIVADO))` → `    esperado = archivar.nombre_archivada(archivado_en)` | exacto: CC test_leer_con_el_instante_del_origen_pasa_y_solo_hace_get[UTC], test_leer_con_otro_instante_sale_con_2_sin_volcado_ni_escrituras[+00:00] |
+| P81 | `ronda_anterior_archivada_en` no llega al manifiesto | `        archivado, distintos, anterior)` → `        archivado, distintos, None)` | exacto: CC test_manifiesto_lleva_el_instante_del_origen_y_aparte_el_de_la_ronda |
+| P82 | ronda anterior con un origen leído sin archivar | `    elif anterior is not None:` → `    elif False:` | exacto: CC test_manifiesto_de_un_origen_leido_sin_archivar |
+| P83 | zona de `--ronda-anterior-archivada-en` en main | `        instante(args.ronda_anterior_archivada_en, "--ronda-anterior-archivada-en")` → `        pass` | exacto: CC test_main_valida_los_instantes_antes_de_entrar[0] |
+| P84 | `--archivado-en` solo con `--leer` o `--manifiesto` | `        if not (args.leer or args.manifiesto):` → `        if False:` | exacto: CC test_main_valida_los_instantes_antes_de_entrar[2] |
+
+Qué test ve que el corte de P78 ocurre ANTES de archivar:
+- En Python, los 4 casos de P78: con el chequeo, `--leer` sale con 2 sin escribir el volcado.
+- En la ronda, RR test_leer_que_rechaza_el_instante_corta_antes_de_archivar: si `--leer` sale con 2, no hay `--modo archivar` ni `--org-vacia`.
+- RR test_el_orden_con_el_clonado_y_el_manifiesto (R14): el `--leer` del paso 0 recibe el instante.
+
+Ningún test une las tres cosas en una corrida real. Eso lo muestra el control negativo de la ronda 2 sobre corte2, con 13:16:48.
+
+Límite conocido: el nombre tiene resolución de 1 s, así que dos instantes dentro del mismo segundo pasan los dos (tercer caso de `test_leer_con_el_instante_del_origen_pasa_y_solo_hace_get`).
