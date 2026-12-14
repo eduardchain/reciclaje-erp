@@ -155,3 +155,19 @@ Los tests que solo miraban el exit 4 ahora afirman en el informe el texto de SU 
 |---|---|---|---|
 | P68 | base_kind en comparar | `("retenciones", ("tasa", "base", "activa"), "falla"),` → `("retenciones", ("tasa", "activa"), "falla"),` | exacto: CC test_base_kind_distinto_cae_en_comparar |
 | P69 | permisos de rol en comparar | `("roles", ("es_sistema", "permisos"), "falla"),` → `("roles", ("es_sistema",), "falla"),` | ≥: CC test_rol_de_sistema_distinto_es_falla_si_un_miembro_lo_usa |
+
+## Adenda 5 (ronda 1b: el cargador contra lo que ya copió el clonado), antes de plantar
+
+En la ronda 1b la org nueva quedó con dos «Depreciación»: el cargador la creaba con un POST incondicional en «resto», y el clonado ya la había copiado de prod. El barrido de todos los POST del cargador por fase está en `barrido_post_cargador.log`, con el comando. De «resto», pueden chocar con lo clonado la categoría de material (antes iba por nombre exacto; ahora va por clave), la categoría de gasto (get-or-create por clave, solo si es raíz, indirecta y activa) y la carga sobre un material inactivo. Las condiciones son de QA 1. Terceros y cuentas van en «saldos», antes del clonado; si alguno cae en «resto», detiene.
+
+`LO` = `tests/test_load_sac_opening.py`, completo en cada fila (incluye TestConciliacionCorte30Nov).
+
+| P | Ítem | Defecto plantado | Cae |
+|---|---|---|---|
+| P70 | categoría de material por clave | `            if clave(p.nombre) in cats_mat:` → `            if p.nombre in cats_mat:` | ≥: LO TestMateriales::test_categoria_escrita_distinto_no_se_duplica, test_aplicar_no_crea_una_categoria_que_ya_existe |
+| P71 | «Depreciación» se reusa | `            if existentes:\n                c = existentes[0]` → `            if False:\n                c = existentes[0]` | ≥: LO test_depreciacion_que_ya_existe_se_reusa_y_el_activo_la_lleva, test_depreciacion_con_otra_forma_detiene_sin_escribir (los 3) |
+| P72 | el activo lleva la reusada (cond. 2) | `                cat_dep = c["id"]  # los activos de esta fase van a la que ya existe` → `                pass` | exacto: LO test_depreciacion_que_ya_existe_se_reusa_y_el_activo_la_lleva |
+| P73 | raíz, indirecta y activa (cond. 3 y 4) | `                if c.get("parent_id") or c.get("is_direct_expense") or not c.get("is_active", True):` → `                if False:` | exacto: LO test_depreciacion_con_otra_forma_detiene_sin_escribir (los 3) |
+| P74 | dos «Depreciación» detienen | `            if len(existentes) > 1:` → `            if False:` | exacto: LO test_dos_depreciaciones_detienen |
+| P75 | material inactivo no recibe carga | `              for p in plan.de(fase) if p.tipo == "increase" and p.payload["codigo"] in inactivos]` → `              for p in plan.de(fase) if False]` | exacto: LO test_material_inactivo_en_la_org_detiene_sin_escribir |
+| P76 | tercero o cuenta en «resto» (cond. 1) | `             if fase == "resto" and p.tipo in ("third_party", "account")]` → `             if False]` | exacto: LO test_tercero_o_cuenta_en_resto_detiene |

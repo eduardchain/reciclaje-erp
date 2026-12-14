@@ -532,6 +532,83 @@ class TestMateriales:
         (mat,) = [b for p, b in api.posts if p == "/materials/"]
         assert mat["category_id"] == _uid("Categoria de prueba")
 
+    def test_categoria_escrita_distinto_no_se_duplica(self, monkeypatch):
+        """Barrido de la ronda 1b (pieza C): el clonado copia la categoria con el
+        nombre de prod; el libro la escribe distinto. Se reconoce por clave."""
+        monkeypatch.setitem(L.MATERIALES_NUEVOS, "TST-NUE", ("MATERIAL DE PRUEBA", "Categoría De Prueba"))
+        plan = _plan(Inventario=[_inv("TST-NUE", "Juan Mina", 1, 1)])
+        api = self._resto(cats_extra=["CATEGORIA DE PRUEBA"])
+        L.aplicar(plan, "resto", api)
+        assert not [p for p, _ in api.posts if p == "/material-categories/"]
+        (mat,) = [b for p, b in api.posts if p == "/materials/"]
+        assert mat["category_id"] == _uid("CATEGORIA DE PRUEBA")
+
+    @staticmethod
+    def _con_activo():
+        return _plan(**{"Activos fijos": [_activo()]})
+
+    def _con_depreciacion(self, **campos):
+        api = self._resto()
+        cat = {"name": "DEPRECIACION", "id": _uid("dep-prod"), "parent_id": None,
+               "is_direct_expense": False, "is_active": True, **campos}
+        api.gets["/expense-categories"] = {"items": [cat], "total": 1}
+        return api
+
+    def test_depreciacion_que_ya_existe_se_reusa_y_el_activo_la_lleva(self):
+        """Ronda 1b: el clonado copio «Depreciación» de prod. No se crea otra, y
+        el activo queda con el id de la que existe (cat_dep, QA 1)."""
+        plan = self._con_activo()
+        assert _pasos(plan, "expense_category")
+        api = self._con_depreciacion()
+        L.aplicar(plan, "resto", api)
+        assert not [p for p, _ in api.posts if p == "/expense-categories/"]
+        (act,) = [b for p, b in api.posts if p == "/fixed-assets/"]
+        assert act["expense_category_id"] == _uid("dep-prod")
+
+    def test_depreciacion_que_falta_se_crea_y_el_activo_la_lleva(self):
+        # Control positivo del anterior
+        api = self._resto()
+        L.aplicar(self._con_activo(), "resto", api)
+        (pos,) = [i for i, (p, _) in enumerate(api.posts) if p == "/expense-categories/"]
+        (act,) = [b for p, b in api.posts if p == "/fixed-assets/"]
+        assert act["expense_category_id"] == _uid(f"/expense-categories/{pos + 1}")
+
+    @pytest.mark.parametrize("campos", [{"parent_id": "otro"}, {"is_direct_expense": True},
+                                        {"is_active": False}])
+    def test_depreciacion_con_otra_forma_detiene_sin_escribir(self, campos):
+        api = self._con_depreciacion(**campos)
+        with pytest.raises(SystemExit, match="raíz, indirecta"):
+            L.aplicar(self._con_activo(), "resto", api)
+        assert not [p for p, _ in api.posts if p in ("/expense-categories/", "/fixed-assets/")]
+
+    def test_dos_depreciaciones_detienen(self):
+        api = self._con_depreciacion()
+        api.gets["/expense-categories"]["items"].append(
+            {"name": "Depreciación", "id": _uid("otra"), "parent_id": None, "is_direct_expense": False})
+        with pytest.raises(SystemExit, match="2 categorías de gasto"):
+            L.aplicar(self._con_activo(), "resto", api)
+
+    def test_material_inactivo_en_la_org_detiene_sin_escribir(self):
+        """El clonado copia de baja los codigos obsoletos de prod; el libro no
+        puede cargar inventario sobre uno de esos (pregunta de QA 2)."""
+        api = self._resto()
+        for m in api.gets["/materials"]["items"]:
+            if m["code"] == "PLO-LIN":
+                m["is_active"] = False
+        plan = _plan(Inventario=[_inv("PLO-LIN", "Juan Mina", 10, 5543)])
+        assert not _pasos(plan, "material")  # del seeder: solo el increase lo nombra
+        with pytest.raises(SystemExit, match="PLO-LIN esta inactivo"):
+            L.aplicar(plan, "resto", api)
+        assert api.posts == [] and api.puts == []
+
+    def test_tercero_o_cuenta_en_resto_detiene(self):
+        plan = _plan(Inventario=[_inv("PLO-LIN", "Juan Mina", 10, 5543)])
+        plan.pasos.append(L.Paso("resto", "third_party", "X", {"categorias": []}, origen="Terceros fila 9"))
+        api = self._resto()
+        with pytest.raises(SystemExit, match="third_party «X»"):
+            L.aplicar(plan, "resto", api)
+        assert api.posts == []
+
     def test_bodega_de_transito_no_recibe_carga(self):
         plan = _plan(Inventario=[_inv("PLO-LIN", "Juan Mina - Transito", 10, 1)])
         assert plan.errores and "tránsito" in plan.errores[0]

@@ -1061,6 +1061,7 @@ TOPES = {
     "/inventory/adjustments": 1000,
     "/materials": 500,
     "/material-categories": 500,
+    "/expense-categories": 500,
     "/business-units": 500,
     "/warehouses": 500,
     "/kg-ledger/accounts": 500,  # sin paginacion: el parametro se ignora
@@ -1125,6 +1126,9 @@ def _verificar_referencias(plan: Plan, fase: str, cats_tp, bodegas, materiales, 
     de la primera escritura: un faltante a mitad del bucle dejaria la org cargada a
     medias, y el KeyError no diria que falta."""
     nacen = {"tp_category": set(cats_tp), "material_category": set(cats_mat), "material": set(materiales)}
+    # La categoria de material va por clave (como el clonado, pieza C): sin
+    # mayusculas, tildes ni espacios.
+    llave = {"material_category": clave}
     faltan: list[str] = []
 
     def pide(que: str, nombre: str, existe: bool, paso: Paso) -> None:
@@ -1134,12 +1138,12 @@ def _verificar_referencias(plan: Plan, fase: str, cats_tp, bodegas, materiales, 
     for p in plan.de(fase):
         b = p.payload
         if p.tipo in nacen:
-            nacen[p.tipo].add(p.nombre)
+            nacen[p.tipo].add(llave.get(p.tipo, str)(p.nombre))
         if p.tipo == "third_party":
             for c in b["categorias"]:
                 pide("Categoría de tercero", c, c in nacen["tp_category"], p)
         elif p.tipo == "material":
-            pide("Categoría de material", b["categoria"], b["categoria"] in nacen["material_category"], p)
+            pide("Categoría de material", b["categoria"], clave(b["categoria"]) in nacen["material_category"], p)
             pide("Unidad de negocio", b["un"], b["un"] in uns, p)
         elif p.tipo == "increase":
             pide("Material", b["codigo"], b["codigo"] in nacen["material"], p)
@@ -1150,16 +1154,37 @@ def _verificar_referencias(plan: Plan, fase: str, cats_tp, bodegas, materiales, 
         raise SystemExit("No se escribió nada. Faltan en la organización:\n  " + "\n  ".join(faltan))
 
 
+def _verificar_choques_con_el_clonado(plan: Plan, fase: str, inactivos: set[str]) -> None:
+    """Barrido de la ronda 1b (pieza C), antes de la primera escritura:
+    - un tercero o una cuenta en «resto» detiene: llevan su saldo en
+      initial_balance, que solo se aplica al CREAR (#55); en «resto» el clonado
+      ya pudo traerlo, y ni reusarlo ni duplicarlo es correcto (QA 1, cond. 1);
+    - un material que en la org esta INACTIVO (el clonado copia de baja los
+      codigos obsoletos de prod) no recibe carga: se nombra y se detiene."""
+    malos = [f"{p.tipo} «{p.nombre}» ({p.origen})" for p in plan.de(fase)
+             if fase == "resto" and p.tipo in ("third_party", "account")]
+    malos += [f"material {p.payload['codigo']} esta inactivo en la org (lo pide {p.origen}: {p.nombre})"
+              for p in plan.de(fase) if p.tipo == "increase" and p.payload["codigo"] in inactivos]
+    if malos:
+        raise SystemExit("No se escribió nada. Choques con lo que ya tiene la org:\n  " + "\n  ".join(malos))
+
+
 def aplicar(plan: Plan, fase: str, api) -> None:
     _precondiciones(api, fase)
     cats_tp = {c["name"]: c["id"] for c in _items(api.get("/third-party-categories/flat"))}
     bodegas = {w["name"]: w["id"] for w in _todos(api, "/warehouses")}
-    materiales = {m["code"]: m["id"] for m in _todos(api, "/materials")}
-    cats_mat = {c["name"]: c["id"] for c in _todos(api, "/material-categories")}
+    mats = _todos(api, "/materials")  # sin is_active: trae tambien los inactivos
+    materiales = {m["code"]: m["id"] for m in mats}
+    inactivos = {m["code"] for m in mats if not m.get("is_active", True)}
+    # Por clave, no por nombre exacto: en la SAC nueva el clonado (pieza C) ya
+    # copio las categorias de prod, y un nombre escrito distinto en el libro
+    # crearia una segunda.
+    cats_mat = {clave(c["name"]): c["id"] for c in _todos(api, "/material-categories")}
     uns = {b["name"]: b["id"] for b in _todos(api, "/business-units")}
     cuentas_kg = {a["code"]: a["id"] for a in _todos(api, "/kg-ledger/accounts")} if fase == "resto" else {}
     cat_dep: Optional[str] = None
     _verificar_referencias(plan, fase, cats_tp, bodegas, materiales, cats_mat, uns, cuentas_kg)
+    _verificar_choques_con_el_clonado(plan, fase, inactivos)
 
     hechos = 0
     for p in plan.de(fase):
@@ -1175,10 +1200,10 @@ def aplicar(plan: Plan, fase: str, api) -> None:
         elif p.tipo == "account":
             api.post("/money-accounts/", body, label=p.nombre)
         elif p.tipo == "material_category":
-            if p.nombre in cats_mat:
+            if clave(p.nombre) in cats_mat:
                 continue
             r = api.post("/material-categories/", body, label=p.nombre)
-            cats_mat[p.nombre] = r["id"]
+            cats_mat[clave(p.nombre)] = r["id"]
         elif p.tipo == "material":
             if p.nombre in materiales:
                 # A5: ya existe por codigo (en la SAC nueva lo trae el clonado,
@@ -1186,12 +1211,31 @@ def aplicar(plan: Plan, fase: str, api) -> None:
                 logging.info(f"  material {p.nombre}: ya existe, no se crea")
                 continue
             perfil = body.pop("perfil")
-            body["category_id"] = cats_mat[body.pop("categoria")]
+            body["category_id"] = cats_mat[clave(body.pop("categoria"))]
             body["business_unit_id"] = uns[body.pop("un")]
             r = api.post("/materials/", body, label=p.nombre)
             materiales[p.nombre] = r["id"]
             api.put(f"/material-kg-profiles/{r['id']}", perfil, label=f"perfil-{p.nombre}")
         elif p.tipo == "expense_category":
+            # Get-or-create por clave: en la SAC nueva el clonado (pieza C) ya
+            # copio «Depreciación» de prod; un POST sin mirar la duplicaba (el
+            # backend no lo impide) y la ronda se detenia en el segundo --comparar.
+            # El listado sin is_active trae tambien las inactivas: una inactiva
+            # con el mismo nombre se nombra y detiene (no se reusa ni se duplica).
+            existentes = [c for c in _todos(api, "/expense-categories") if clave(c["name"]) == clave(p.nombre)]
+            if len(existentes) > 1:
+                raise SystemExit(f"La org tiene {len(existentes)} categorías de gasto «{p.nombre}»: "
+                                 + ", ".join(str(c["id"]) for c in existentes) + ". Se corrige a mano.")
+            if existentes:
+                c = existentes[0]
+                if c.get("parent_id") or c.get("is_direct_expense") or not c.get("is_active", True):
+                    raise SystemExit(
+                        f"La categoría de gasto «{c['name']}» ({c['id']}) ya existe pero no es raíz, indirecta "
+                        f"y activa (padre={c.get('parent_id')}, directa={c.get('is_direct_expense')}, "
+                        f"activa={c.get('is_active', True)}). Los activos no se cuelgan de ella. Se corrige a mano.")
+                cat_dep = c["id"]  # los activos de esta fase van a la que ya existe
+                logging.info(f"  categoría de gasto {p.nombre}: ya existe, no se crea")
+                continue
             r = api.post("/expense-categories/", body, label=p.nombre)
             cat_dep = r["id"]
         elif p.tipo == "increase":
