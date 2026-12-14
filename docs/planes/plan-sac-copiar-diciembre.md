@@ -131,18 +131,17 @@ En tres casos (TU BATERIA, CAROLINA OCHOA y SAMUEL CORREA) el libro trae exactam
 - **Q-90**, en palabras de Daniel después de hablar con Johana: la deuda y los kilos de las 22 Entradas de noviembre sin liquidar «Sí, ya están» en el balance del 30-nov (b).
 - **C1** sugiere lo contrario para las 41 que se liquidaron del 1 al 7-dic. Un ejemplo limpio es **NOHELIS NUÑEZ**: compra a crédito por $8.257.660, con 0 en el libro y 0 en el as-of al 30-nov de la archivada.
 - **Puede ser que el libro traiga esa deuda en otra línea**, por ejemplo agrupada o con otro nombre. La medición compara por tercero, así que no lo vería. El plan no asume ni que la deuda está ni que falta: lo contesta Johana.
-- **Lo que mide la hoja** (QA 2, `qa-2-paso2-diciembre/hoja_30nov_compras_por_liquidar.md`, sha `f59550a4…0b4f`, sobre la hoja de la ronda 2 `91ae5353…`):
-  - las 5 filas «COMPRAS POR LIQUIDAR» del inventario (BAT-G07, BAT-G3, SCR-MOTO, SCR-SG y POL-DUC) tienen cantidad 0 y valor 0;
-  - la hoja «Entradas por liquidar» no tiene filas;
-  - el inventario (1.992.688.089) y las cuentas por pagar (21.630.042.130) cuadran con el balance, con diferencia 0.
+- **Lo que se midió** (todo es evidencia de una ausencia):
+  - **En nuestra hoja de carga de la ronda 2** (`91ae5353…`; QA 2, `qa-2-paso2-diciembre/hoja_30nov_compras_por_liquidar.md`, sha `f59550a4…0b4f`): las 5 filas «COMPRAS POR LIQUIDAR» del inventario (BAT-G07, BAT-G3, SCR-MOTO, SCR-SG y POL-DUC) tienen cantidad 0 y valor 0; la pestaña «Entradas por liquidar» no tiene filas; y el inventario (1.992.688.089) y las cuentas por pagar (21.630.042.130) cuadran con el balance, con diferencia 0.
+  - **En el Excel original de Johana** (`corte-30nov/xlsx/balance_30nov.xlsx`, medido por el Coordinador): la cadena «LIQUID» no aparece en ninguna celda.
 
-  O sea, el balance de Johana al 30-nov no trae ninguna compra por liquidar, y el sistema tenía **63** a esa fecha: las 22 pendientes y las 41 que se liquidaron del 1 al 7-dic. Hay dos lecturas, y el plan no elige:
+  O sea, el balance de Johana al 30-nov no trae ninguna línea de compras por liquidar, y el sistema tenía **63** a esa fecha: las 22 pendientes y las 41 que se liquidaron del 1 al 7-dic. Hay dos lecturas, y el plan no elige:
   - **(i) Están causadas, con inventario y deuda,** pero la deuda está en otra línea o con otro nombre. Por ejemplo, BODEGA BOGOTA abre con +146,6 M a favor de SAC y tiene $85,5 M de compras de noviembre a crédito.
   - **(ii) Solo está el inventario,** contado en bodega, y la deuda quedó afuera. Es lo que sugiere C1 por proveedor.
 
   «Ya están» (Q-90) es compatible con (i).
 
-**La pregunta a Johana** (texto de QA 2, que va con N5 y el ejemplo de NOHELIS NUÑEZ):
+**La pregunta a Johana es la Q-96** del inventario de preguntas (develop `625418e`). Va con N5 y con el ejemplo de NOHELIS NUÑEZ. El texto de QA 2 que la originó:
 > «Al 30-nov su balance no tiene compras por liquidar. Las compras de noviembre que el sistema liquidó del 1 al 7-dic (y las 22 que siguen pendientes), ¿están causadas en su balance con su deuda? Si sí, ¿en qué cuenta o con qué tercero?»
 
 **El caso, en una frase:** la nueva recibe el inventario de esas compras (la hoja lo cuenta) sin la deuda que lo pagó. Si no se hace nada, queda con al menos $170,9 M menos por pagar a 23 proveedores, más lo que falte en los 7 parciales. Y los 27 pagos de contado no se pueden decidir aparte: copiar los pagos sin las compras, o las compras sin los pagos, descuadra a esos proveedores por construcción.
@@ -415,7 +414,7 @@ Sigue al §8 del paso 1, sin pausa entre los dos, dentro de la ventana de D7:
 ## 11. Preguntas
 
 **A Johana** (por Daniel; es la única pregunta abierta, y lleva también N5):
-- **D-P** (§3.2): primero, la pregunta a **Johana** (por Daniel): si su balance al 30-nov debe traer la deuda de las compras de noviembre que liquidó del 1 al 7 de diciembre. Con su respuesta, Daniel elige: en el escenario A, (1b), recomendada, o (1a); en el escenario B, (2) o (3). Va junto con la confirmación de la lectura «documento de origen» (N5).
+- **D-P** (§3.2): primero, la pregunta a **Johana** (por Daniel), que es la **Q-96**: si su balance al 30-nov trae la deuda de las compras de noviembre que el sistema liquidó del 1 al 7 de diciembre, y en qué cuenta o con qué tercero. Con su respuesta, Daniel elige: en el escenario A, (1b), recomendada, o (1a); en el escenario B, (2) o (3). Va junto con la confirmación de la lectura «documento de origen» (N5).
 
 **Respondidas por Daniel el 14-dic:** D-A (a), D-B y D-C (a); ver §0.
 
