@@ -477,6 +477,10 @@ def test_cuadre_con_una_fila_alterada_da_exit_4(tmp_path, archivos):
     assert rc == 4
     md = (tmp_path / "s" / "cruce.md").read_text()
     assert "NO CUADRA" in md and "| Cuentas por cobrar |" in md
+    # El diagnostico: el aviso dice la CAUSA y nombra el rubro alterado (con los dos
+    # puntos, para que no lo satisfaga «Cuentas por cobrar a socios»).
+    avisos = [ln for ln in md.splitlines() if ln.startswith("- Cuentas por cobrar: la fila TOTAL del libro")]
+    assert len(avisos) == 1 and "no es la suma de sus filas" in avisos[0]
 
 
 def test_informe_trae_los_sha256_de_las_tres_entradas(archivos):
