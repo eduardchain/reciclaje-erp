@@ -1,4 +1,4 @@
-# Plan: cobrarle el faltante de una Entrada a una o varias personas al liquidarla (Q-84) (v1.3)
+# Plan: cobrarle el faltante de una Entrada a una o varias personas al liquidarla (Q-84) (v1.4)
 
 Pedido de Johana (Q-84): «¿Hay forma de en la misma compra cobrarles?» (reunión del 1-dic, L268–270). Se lo cobra a los trabajadores que contaron mal, «de acuerdo al precio que se compran» (L293). El 14-dic, vía Daniel, lo pidió para «el conductor». Daniel decidió el 14-dic: «Planear ya, construir después». Este plan no se construye hasta que pase el cambio de SAC (paso 2 del corte, Coder 2), porque ese script usa la liquidación de la Entrada.
 
@@ -11,6 +11,8 @@ Nivel: **lógica**.
 **v1.2:** Daniel decidió O1–O4 el 14-dic por ventanita (vía Coordinador), las cuatro con la opción recomendada (§7). Se suma la precisión de QA 1 en su GO de la v1.1 sobre `last_liquidation_instant` (D5). No cambia nada más.
 
 **v1.3 (adenda):** Daniel decidió el 14-dic sumar crear personas desde la tarjeta, porque el faltante se cobra **al conductor y a los ayudantes en partes iguales** (Q-84, ea2c383) y en SAC no existen como terceros. Se agrega D9 (§2), el diálogo en §4, el reparto automático en partes iguales en D2, T16 y las filas P16 y PF6–PF11. Sin cambios en el backend.
+
+**v1.4:** condición C1 del GO de QA 1 sobre la v1.3 (`plan_v1.3_veredicto.md`, sha256 1eaed04e…f4aa). El reparto automático sigue también al valor del faltante; la precarga llega con el reparto apagado y el borrador guarda si estaba encendido. Se suman PF12 y PF13, y la nota N1: el botón exige además `third_parties.view`, y E-sin-permiso usa el rol de sistema «liquidador». No cambia ninguna decisión de Daniel.
 
 ## 1. Lo que se leyó y se midió (código y datos, no memoria)
 
@@ -64,6 +66,11 @@ Nivel: **lógica**.
 - Con varios materiales faltantes, el cobro es **por Entrada, no por material**: un monto por persona, y la descripción nombra los materiales («1 BAT-G07, 12 kg SCR-SG»).
 - El reparto entre personas es en partes iguales, en centavos; el residuo va a la primera fila. El monto digitado es la verdad (#79 F1).
 - **v1.3, partes iguales por defecto:** mientras nadie edite un monto, la tarjeta reparte sola. Cada vez que se agrega, quita o elige una persona (incluida una recién creada, D9), el valor del faltante se vuelve a repartir entre las filas que tienen persona. Si se edita un monto a mano, el reparto automático se apaga y «Repartir en partes iguales» lo vuelve a aplicar y a encender. Es la regla de Daniel (conductor y ayudantes en partes iguales) sin quitar el caso de cobrar distinto.
+- **v1.4 (C1 de QA 1), el reparto automático sigue al VALOR, no solo a las personas.** Mientras esté encendido, se recalcula también cada vez que cambia `shortage_value`, por ejemplo al cambiar el Precio base o el reparto de un material. Si no, los montos quedarían viejos: cobrarían de menos en silencio o darían el 422 del tope.
+  - La pantalla calcula el valor con la misma fórmula que el servidor (C1 de la v1.1).
+  - Con el reparto apagado los montos no se tocan, y el tope de O2 sigue siendo la red.
+- **La precarga de una re-liquidación llega con el reparto APAGADO:** los montos guardados son la verdad. Encenderlo los repartiría de nuevo sin que nadie lo pidiera. El botón lo vuelve a encender.
+- **El borrador** (`shortageCharges`) guarda también si el reparto estaba encendido. Un borrador sin ese dato revive con el reparto apagado y sus montos tal cual (la dirección conservadora).
 - El tope está en O2.
 
 **D3. Solo hay cobro si la Entrada tiene faltante.**
@@ -137,7 +144,7 @@ Nivel: **lógica**.
   - El diálogo ofrece las categorías `generic` activas y **preselecciona la que se llama «Empleados»** (`normalize_entity_name`, la misma comparación del alcance). Si no hay ninguna `generic` activa, avisa «créela en Configuración → Terceros» y no crea: falla cerrado, como el de proveedores.
   - Un tercero `generic` con saldo positivo cae en «Otras Cuentas por Cobrar» (`generic_receivable`), que desde #166 también sale en el Excel del Balance Detallado.
 - **La persona creada queda elegida en esa fila.** `onCreated(id, name)` pone el id en la fila y el nombre se pinta antes de que vuelva la lista invalidada (`["third-parties"]`), como en #122. Entra al reparto en partes iguales (D2 v1.3).
-- **Permiso.** Crear exige `third_parties.create`. Sin ese permiso el botón **no se pinta**, y quien liquida elige entre los terceros que ya existen; los nuevos se crean en Terceros. Medido: en SAC hoy solo liquidan los admin (345 compras de Entradas) y la recolectora, y los dos roles tienen `third_parties.create`. Ningún miembro activo de SAC liquida sin ese permiso. El rol de sistema «liquidador» sí tiene `purchases.liquidate` sin `third_parties.create`, pero hoy no tiene miembros en SAC: es el caso del botón oculto.
+- **Permiso.** Crear exige `third_parties.create`, y el diálogo lista categorías con `GET /third-party-categories/flat`, que exige `third_parties.view` (N1 de QA 1). El botón se pinta solo con **los dos** permisos (el admin pasa por bypass). Sin ellos el botón **no se pinta**, y quien liquida elige entre los terceros que ya existen; los nuevos se crean en Terceros. Medido: en SAC hoy solo liquidan los admin (345 compras de Entradas) y la recolectora, y los dos roles tienen `third_parties.create`. Ningún miembro activo de SAC liquida sin ese permiso. El rol de sistema «liquidador» sí tiene `purchases.liquidate` sin `third_parties.create`, pero hoy no tiene miembros en SAC: es el caso del botón oculto.
 - **Alcance de recolector (#129):** la tarjeta no se pinta con alcance (D6), así que el botón tampoco. No cambia nada del alta con alcance (`scoped_create_categories`).
 - **Costo declarado:** la persona se crea en el acto, fuera de la transacción de la liquidación. Si después no se liquida, el tercero queda creado con saldo 0, igual que el proveedor creado desde la liquidación (#122).
 - **Backend:** sin cambios. `POST /third-parties` y `/similar` ya existen, y un `generic` pasa `_validate_accrual_counterpart` (no es provisión, ni sistema, ni titular).
@@ -232,6 +239,8 @@ Dirigidas: el grep de la superficie tocada (`liquidate`, `_revert_entrada_liquid
 | PF9 | (v1.3) El botón se pinta sin `third_parties.create` | e2e E-sin-permiso |
 | PF10 | (v1.3) La categoría preseleccionada es la primera `generic` y no «Empleados» | e2e E-crear (afirma la categoría del tercero creado por API) |
 | PF11 | (v1.3) `CreateSupplierDialog` cambia con el predicado extraído (sin `match` = similar) | e2e de #131 repetido |
+| PF12 | (v1.4) El reparto encendido no recalcula al cambiar el Precio base | e2e E-valor (afirma los montos nuevos) |
+| PF13 | (v1.4) La precarga llega con el reparto encendido | e2e E-valor (re-liquidar con montos distintos) |
 
 ## 7. Decidido por Daniel (14-dic, ventanita, vía Coordinador): las cuatro con la recomendada
 
@@ -254,14 +263,15 @@ Dirigidas: el grep de la superficie tocada (`liquidate`, `_revert_entrada_liquid
 
 ## 8. Gates (al construir)
 
-- Plantado P1–P16 + PF1–PF11 contra la matriz commiteada.
+- Plantado P1–P16 + PF1–PF13 contra la matriz commiteada.
 - Dirigidas con predicción escrita antes.
 - e2e a 1440 y 390: tarjeta, partes iguales, borrador, detalle, estado de cuenta de la persona, el sugerido del borde .xx5 (C1), y un usuario sin `treasury.view_obligations` que ve la lista entera y el 400 del servidor al elegir a un titular (C4).
 - e2e de D9 (v1.3), a 1440 y 390:
   - **E-crear:** conductor y dos ayudantes nuevos, los tres creados desde la tarjeta; cada uno queda elegido en su fila; el faltante se reparte en tres partes iguales con el residuo en la primera; el tercero queda en «Empleados» (leído por API).
   - **E-exact:** un nombre ya existente bloquea crear y «Usar este» lo elige.
   - **E-similar:** «Crear igual» crea.
-  - **E-sin-permiso:** un rol con `purchases.liquidate` y sin `third_parties.create` no ve el botón y elige entre los existentes.
+  - **E-sin-permiso:** con el rol de sistema «liquidador» real (tiene `purchases.liquidate` y `third_parties.view`, no `third_parties.create`), no ve el botón y elige entre los existentes.
+  - **E-valor (v1.4):** con tres personas y el reparto encendido, cambiar el Precio base reparte el valor nuevo en partes iguales. Re-liquidar una Entrada con montos guardados distintos los precarga tal cual, con el reparto apagado.
   - El e2e de #131 (`CreateSupplierDialog`) se repite y da 7/7.
 - Golden medido (D7).
 - Parity no aplica: cero migraciones con la recomendación de O1.
