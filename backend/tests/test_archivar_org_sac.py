@@ -813,3 +813,114 @@ class TestPerfilKgSoloSiFalta:
                            [c for c in self.CODIGOS if c != nuevo])
         assert [b["code"] for p, b in api.posts if p == "/materials/"] == [nuevo]
         assert self._perfiles(api) == [f"/material-kg-profiles/m-{nuevo}"]
+
+
+# ============================================================================
+# T15 y T15b: --baja-final-paso2 (plan del paso 2, §10 paso 7)
+# ============================================================================
+
+class TestBajaFinalPaso2:
+    """La baja del ORIGEN solo con evidencia: gate en verde con su sha, volcado
+    con su sha y las orgs de manifiestos y log coincidentes (N4)."""
+
+    def _evidencia(self, tmp_path, fallas=0, origen_log=ORIGEN, nueva_log=NUEVA, origen_m1=ORIGEN,
+                   gate_org_origen=ORIGEN):
+        import hashlib
+        import json
+
+        def sha(p):
+            return hashlib.sha256(p.read_bytes()).hexdigest()
+        m1 = tmp_path / "manifiesto.json"
+        m1.write_text(json.dumps({"org_origen": {"id": origen_m1}, "org_nueva": {"id": NUEVA}}))
+        vol = tmp_path / "volcado_diciembre.json"
+        vol.write_text('{"version": 1}')
+        log = tmp_path / "gate.log"
+        log.write_text(f"GATE PASO 2\norigen: {origen_log}\nnueva: {nueva_log}\nvolcado: x\n"
+                       f"excluidos: 1 filas\ndesde: 2026-12-01\n...\nRESULTADO: {fallas} fallas\n")
+        m2 = tmp_path / "m2.json"
+        m2.write_text(json.dumps({
+            "cabecera": {"org_origen": ORIGEN, "org_nueva": NUEVA,
+                         "manifiesto_paso1": {"ruta": str(m1), "sha256": sha(m1)},
+                         "volcado": {"ruta": str(vol), "sha256": sha(vol)}},
+            "gate": {"log": str(log), "sha256": sha(log), "fallas": fallas, "org_origen": gate_org_origen,
+                     "org_nueva": NUEVA}}))
+        return m2, log, vol, m1
+
+    def _api(self):
+        usuarios = [_usuario("u1", "hugo@sac.com", [(ORIGEN, "admin"), (NUEVA, "admin")])]
+        return FakeApi([_origen(), _org(NUEVA, "SAC"), _org(OTRA, "RECICLAJES NACIONALES S.A.S")], usuarios)
+
+    def test_t15_con_la_evidencia_en_verde_da_de_baja_el_origen(self, tmp_path):
+        m2, log, _, _ = self._evidencia(tmp_path)
+        final = A.verificar_baja_final_paso2(ORIGEN, ORIGEN, str(m2), str(log))
+        api = self._api()
+        A.dar_de_baja(api, ORIGEN, apply=True, copiar=False, origen_id=ORIGEN, final_paso2=final)
+        assert api.deletes == [f"http://localhost:8000{seed.API_PREFIX}/system/organizations/{ORIGEN}"]
+
+    def test_t15_sin_la_bandera_el_origen_sigue_negado(self):
+        with pytest.raises(SystemExit, match="es el origen"):
+            A.dar_de_baja(self._api(), ORIGEN, apply=True, copiar=False, origen_id=ORIGEN)
+
+    def test_t15_sin_gate_se_niega(self, tmp_path):
+        m2, log, _, _ = self._evidencia(tmp_path)
+        log.unlink()
+        with pytest.raises(SystemExit, match="No existe el log del gate"):
+            A.verificar_baja_final_paso2(ORIGEN, ORIGEN, str(m2), str(log))
+
+    def test_t15_sin_gate_registrado_se_niega(self, tmp_path):
+        import json
+        m2, log, _, _ = self._evidencia(tmp_path)
+        d = json.loads(m2.read_text())
+        del d["gate"]
+        m2.write_text(json.dumps(d))
+        with pytest.raises(SystemExit, match="no registra ningun gate"):
+            A.verificar_baja_final_paso2(ORIGEN, ORIGEN, str(m2), str(log))
+
+    def test_t15_con_el_gate_en_rojo_se_niega(self, tmp_path):
+        m2, log, _, _ = self._evidencia(tmp_path, fallas=2)
+        with pytest.raises(SystemExit, match="no esta en verde"):
+            A.verificar_baja_final_paso2(ORIGEN, ORIGEN, str(m2), str(log))
+
+    def test_t15_con_el_sha_del_gate_distinto_se_niega(self, tmp_path):
+        m2, log, _, _ = self._evidencia(tmp_path)
+        log.write_text(log.read_text().replace("RESULTADO: 0 fallas", "RESULTADO: 0 fallas "))
+        with pytest.raises(SystemExit, match="sha256 del log del gate"):
+            A.verificar_baja_final_paso2(ORIGEN, ORIGEN, str(m2), str(log))
+
+    def test_t15_sin_volcado_o_con_su_sha_distinto_se_niega(self, tmp_path):
+        m2, log, vol, _ = self._evidencia(tmp_path)
+        vol.write_text('{"version": 2}')
+        with pytest.raises(SystemExit, match="volcado"):
+            A.verificar_baja_final_paso2(ORIGEN, ORIGEN, str(m2), str(log))
+        vol.unlink()
+        with pytest.raises(SystemExit, match="No existe el volcado"):
+            A.verificar_baja_final_paso2(ORIGEN, ORIGEN, str(m2), str(log))
+
+    def test_t15_el_manifiesto_tiene_que_nombrar_ese_origen(self, tmp_path):
+        m2, log, _, _ = self._evidencia(tmp_path)
+        with pytest.raises(SystemExit):
+            A.verificar_baja_final_paso2(VIEJA, VIEJA, str(m2), str(log))
+        with pytest.raises(SystemExit, match="misma org"):
+            A.verificar_baja_final_paso2(ORIGEN, VIEJA, str(m2), str(log))
+
+    @pytest.mark.parametrize("cambio", [{"origen_log": VIEJA}, {"nueva_log": OTRA}, {"origen_m1": VIEJA},
+                                        {"gate_org_origen": VIEJA}])
+    def test_t15b_con_las_orgs_distintas_se_niega(self, tmp_path, cambio):
+        m2, log, _, _ = self._evidencia(tmp_path, **cambio)
+        with pytest.raises(SystemExit, match="N4"):
+            A.verificar_baja_final_paso2(ORIGEN, ORIGEN, str(m2), str(log))
+
+    def test_t15b_la_sac_activa_tiene_que_ser_la_nueva_del_manifiesto(self, tmp_path):
+        m2, log, _, _ = self._evidencia(tmp_path)
+        final = A.verificar_baja_final_paso2(ORIGEN, ORIGEN, str(m2), str(log))
+        final["cabecera"]["org_nueva"] = "otra-sac"
+        with pytest.raises(SystemExit, match="N4"):
+            A.dar_de_baja(self._api(), ORIGEN, apply=True, copiar=False, origen_id=ORIGEN, final_paso2=final)
+
+    def test_t15_si_la_baja_desactiva_a_alguien_se_detiene(self, tmp_path):
+        m2, log, _, _ = self._evidencia(tmp_path)
+        final = A.verificar_baja_final_paso2(ORIGEN, ORIGEN, str(m2), str(log))
+        usuarios = [_usuario("u1", "hugo@sac.com", [(ORIGEN, "admin"), (NUEVA, "admin")])]
+        api = FakeApi([_origen(), _org(NUEVA, "SAC")], usuarios, huerfanos=1)
+        with pytest.raises(SystemExit, match="desactivó 1"):
+            A.dar_de_baja(api, ORIGEN, apply=True, copiar=False, origen_id=ORIGEN, final_paso2=final)

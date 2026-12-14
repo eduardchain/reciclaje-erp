@@ -147,10 +147,79 @@ def archivar(api, apply: bool, ahora: datetime, origen_id: str, archivar_origen:
     return r
 
 
-def dar_de_baja(api, org_id: str, apply: bool, copiar: bool, origen_id: str) -> None:
-    if str(org_id) == str(origen_id):
+def _sha256(ruta: Path) -> str:
+    import hashlib
+    return hashlib.sha256(Path(ruta).read_bytes()).hexdigest()
+
+
+def verificar_baja_final_paso2(org_id: str, origen_id: str, ruta_m2: str, ruta_gate: str) -> dict:
+    """E2 del plan del paso 2 (§10, paso 7): la baja del ORIGEN solo con
+    evidencia. Devuelve el manifiesto del paso 2 si todo cuadra; si no, se
+    niega y dice por que. Las condiciones:
+
+    - el manifiesto del paso 2 nombra esta org como origen;
+    - el log del gate existe, su sha256 es el que registro el manifiesto y
+      dice 0 fallas (en el manifiesto Y en su ultima linea);
+    - el volcado de diciembre existe con su sha256;
+    - N4, las orgs coinciden: la origen y la nueva del log del gate son las del
+      manifiesto del paso 2, y la origen del manifiesto del paso 1 (con su
+      sha256) es la misma org que se da de baja.
+    """
+    import json
+
+    org_id, origen_id = str(org_id), str(origen_id)
+    if org_id != origen_id:
+        raise SystemExit("--baja-final-paso2 es para dar de baja el ORIGEN: --org-id y --origen-id "
+                         "tienen que ser la misma org.")
+    p2 = Path(ruta_m2)
+    if not p2.exists():
+        raise SystemExit(f"No existe el manifiesto del paso 2 {ruta_m2}. No se da de baja.")
+    m2 = json.loads(p2.read_text())
+    cab = m2.get("cabecera") or {}
+    if str(cab.get("org_origen")) != org_id:
+        raise SystemExit(f"El manifiesto del paso 2 nombra como origen a {cab.get('org_origen')}, no a {org_id}.")
+    gate = m2.get("gate")
+    if not gate:
+        raise SystemExit("El manifiesto del paso 2 no registra ningun gate (--comparar). No se da de baja.")
+    pg = Path(ruta_gate)
+    if not pg.exists():
+        raise SystemExit(f"No existe el log del gate {ruta_gate}. No se da de baja.")
+    if _sha256(pg) != gate.get("sha256"):
+        raise SystemExit("El sha256 del log del gate no es el que registro el manifiesto del paso 2.")
+    lineas = pg.read_text().strip().splitlines()
+    if gate.get("fallas") != 0 or not lineas or lineas[-1].strip() != "RESULTADO: 0 fallas":
+        raise SystemExit(f"El gate no esta en verde (fallas={gate.get('fallas')}, ultima linea "
+                         f"«{lineas[-1] if lineas else ''}»). No se da de baja.")
+    cabecera_log = dict(x.split(": ", 1) for x in lineas[:6] if ": " in x)
+    if cabecera_log.get("origen") != org_id or cabecera_log.get("nueva") != str(cab.get("org_nueva")):
+        raise SystemExit(f"N4: el log del gate es de origen {cabecera_log.get('origen')} y nueva "
+                         f"{cabecera_log.get('nueva')}; el manifiesto del paso 2 dice {org_id} y "
+                         f"{cab.get('org_nueva')}.")
+    if str(gate.get("org_origen")) != org_id or str(gate.get("org_nueva")) != str(cab.get("org_nueva")):
+        raise SystemExit("N4: las orgs del gate registrado no son las de la cabecera del manifiesto del paso 2.")
+    vol = cab.get("volcado") or {}
+    if not vol.get("ruta") or not Path(vol["ruta"]).exists():
+        raise SystemExit(f"No existe el volcado de diciembre {vol.get('ruta')}. No se da de baja.")
+    if _sha256(Path(vol["ruta"])) != vol.get("sha256"):
+        raise SystemExit("El sha256 del volcado de diciembre no es el que registro el manifiesto del paso 2.")
+    m1 = cab.get("manifiesto_paso1") or {}
+    if not m1.get("ruta") or not Path(m1["ruta"]).exists():
+        raise SystemExit(f"No existe el manifiesto del paso 1 {m1.get('ruta')}. No se da de baja.")
+    if _sha256(Path(m1["ruta"])) != m1.get("sha256"):
+        raise SystemExit("El sha256 del manifiesto del paso 1 no es el que registro el manifiesto del paso 2.")
+    origen_m1 = (json.loads(Path(m1["ruta"]).read_text()).get("org_origen") or {}).get("id")
+    if str(origen_m1) != org_id:
+        raise SystemExit(f"N4: el manifiesto del paso 1 es de la org {origen_m1}, no de {org_id}.")
+    logging.info(f"Baja final del paso 2: gate {gate['sha256'][:12]}… en verde, volcado y manifiestos "
+                 f"verificados; origen {org_id}, nueva {cab.get('org_nueva')}.")
+    return m2
+
+
+def dar_de_baja(api, org_id: str, apply: bool, copiar: bool, origen_id: str,
+                final_paso2: dict | None = None) -> None:
+    if str(org_id) == str(origen_id) and final_paso2 is None:
         # N1: en las rondas nunca se da de baja el origen; la baja final de prod
-        # es del plan del paso 2 (adenda 1 del plan del corte al 30-nov).
+        # va con --baja-final-paso2 (plan del paso 2, §10).
         raise SystemExit(f"La org {org_id} es el origen: no se da de baja. No se sigue.")
     orgs = {str(o["id"]): o for o in _orgs(api)}
     vieja = orgs.get(str(org_id))
@@ -164,6 +233,9 @@ def dar_de_baja(api, org_id: str, apply: bool, copiar: bool, origen_id: str) -> 
     if not vieja.get("is_active", True):
         raise SystemExit(f"La org «{vieja['name']}» ya está dada de baja.")
     nueva = org_activa(api)
+    if final_paso2 is not None and str(nueva["id"]) != str(final_paso2["cabecera"]["org_nueva"]):
+        raise SystemExit(f"N4: la «{seed.ORG_NAME}» activa es {nueva['id']} y el manifiesto del paso 2 "
+                         f"copio a {final_paso2['cabecera']['org_nueva']}. No se da de baja.")
     usuarios = api.get("/system/users")
     en_nueva = {u["id"] for u in miembros(usuarios, nueva["id"])}
     # SIN excepcion para superusuarios (B2 de QA, 10-nov): el backend
@@ -508,6 +580,11 @@ def main() -> None:
                              "«SAC» activa es el origen")
     parser.add_argument("--copiar-miembros", action="store_true",
                         help="Con --modo baja: agrega a la nueva los miembros que le falten")
+    parser.add_argument("--baja-final-paso2", action="store_true",
+                        help="Con --modo baja: da de baja el ORIGEN despues del paso 2 (§10), solo con "
+                             "--manifiesto-paso2 y --gate en verde")
+    parser.add_argument("--manifiesto-paso2", help="Con --baja-final-paso2: el manifiesto del paso 2")
+    parser.add_argument("--gate", help="Con --baja-final-paso2: el log del gate (--comparar)")
     parser.add_argument("--apply", action="store_true", help="Escribir (default: solo imprime)")
     parser.add_argument("--api-url", default=seed.BASE_URL)
     parser.add_argument("--superuser-email", default=os.environ.get("SEED_SU_EMAIL"))
@@ -524,6 +601,14 @@ def main() -> None:
         raise SystemExit(f"--modo {args.modo} necesita --origen-id (A10)")
     if args.archivar_origen and args.modo != "archivar":
         raise SystemExit("--archivar-origen solo va con --modo archivar")
+    if args.baja_final_paso2 and args.modo != "baja":
+        raise SystemExit("--baja-final-paso2 solo va con --modo baja")
+    if args.baja_final_paso2 and not (args.manifiesto_paso2 and args.gate):
+        raise SystemExit("--baja-final-paso2 necesita --manifiesto-paso2 y --gate")
+    final_paso2 = None
+    if args.baja_final_paso2:
+        # Antes de tocar la API: si la evidencia no cuadra, no se hace ni el login.
+        final_paso2 = verificar_baja_final_paso2(args.org_id, args.origen_id, args.manifiesto_paso2, args.gate)
     if not args.superuser_email or not args.superuser_password:
         raise SystemExit("Faltan credenciales: SEED_SU_EMAIL / SEED_SU_PASSWORD en el entorno")
     api = seed.APIClient(dry_run=False, base_url=args.api_url)
@@ -538,7 +623,7 @@ def main() -> None:
     elif args.modo == "restaurar":
         restaurar(api, args.org_id, args.apply)
     else:
-        dar_de_baja(api, args.org_id, args.apply, args.copiar_miembros, args.origen_id)
+        dar_de_baja(api, args.org_id, args.apply, args.copiar_miembros, args.origen_id, final_paso2)
 
 
 if __name__ == "__main__":
