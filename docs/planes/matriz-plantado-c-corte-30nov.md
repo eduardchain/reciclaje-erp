@@ -134,3 +134,15 @@ Filas nuevas, escritas antes de plantar, sobre el árbol del delta de la pasada 
 | P | Ítem | Defecto plantado | Cae |
 |---|---|---|---|
 | P67 | C1, vía #131 | `                if name_match_kind(nuevo["nombre"], nombre):` → `                if False:` | 0 (equivalente): todo par que la #131 ve también lo ve la vía laxa (palabras contenidas), salvo el texto de la vía en el mensaje, que ningún test afirma |
+
+## Adenda 3 (resultado del plantado de 2c64696), antes de re-plantar
+
+Resultado: 75 de 77 filas en la diagonal; log `plantado_c.log`, que cierra con `git diff` vacío. P7 y P67 salieron equivalentes, como estaba predicho. Las predicciones de arriba no se reescriben.
+- **P12 cayó en la dirección peligrosa**: 0 caídas, cuando se predijo `exacto: test_nombre_viejo_y_nuevo_juntos_es_falla`. El «Willard S.A» que el test agrega en la nueva también lo atrapa el cruce de gemelos de C1 (#131, «Willard S.A» ~ «Willard S.A» de prod), que da exit 4 por su cuenta. El test solo miraba el exit, así que el caso real seguía cubierto pero el test ya no distinguía la falla C8a. Arreglo: el test afirma la falla con «C8a» en el informe.
+- **P14 no se plantó**: el literal aparece 2 veces. Es un error del instrumento, no del código.
+
+| P | Ítem | Defecto plantado | Cae |
+|---|---|---|---|
+| P12 (re) | C8a en comparar, con el test reforzado | el mismo de arriba | exacto: CC test_nombre_viejo_y_nuevo_juntos_es_falla |
+| P12' | control: C1 apagado y C8a intacto | `    _cruzar_gemelos(solo_destino, pares_prod, distintos, res)` → `    pass` | ≥: CC test_gemelo_de_una_sola_palabra_sale_sin_la_equivalencia, test_gemelo_por_nit_con_digito_de_verificacion, test_distintos_a_proposito_se_declaran; y NO cae test_nombre_viejo_y_nuevo_juntos_es_falla (C8a sola lo sostiene) |
+| P14b | settings, literal único | `        vo, vd = traducir(o.get(k)), traducir(d.get(k))\n        if vo != vd:` → `        vo, vd = traducir(o.get(k)), traducir(d.get(k))\n        if False:` | exacto: CC test_setting_distinto_es_falla |

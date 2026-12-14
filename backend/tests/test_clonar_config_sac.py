@@ -1023,7 +1023,11 @@ def test_nombre_viejo_y_nuevo_juntos_es_falla(tmp_path):
     e = escenario()
     _ronda(e, tmp_path)
     e.b.agregar("third-parties", e.d, name="Willard S.A", category_ids=[])
-    assert _comparar(e, tmp_path) == C.EXIT_DIFERENCIAS
+    assert _comparar(e, tmp_path, informe=str(tmp_path / "i.json")) == C.EXIT_DIFERENCIAS
+    # la falla C8a por su nombre: el cruce de gemelos (C1) tambien la da, y sin
+    # esto el test no distinguiria la una de la otra (P12 del plantado)
+    fallas = json.loads((tmp_path / "i.json").read_text())["fallas"]
+    assert any("Willard S.A" in x and "C8a" in x for x in fallas)
 
 
 def test_terceros_faltantes_se_crean_en_cero_y_la_marca_se_copia(tmp_path):

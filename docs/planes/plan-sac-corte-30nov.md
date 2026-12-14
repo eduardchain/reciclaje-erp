@@ -638,7 +638,7 @@ Decisiones del Coordinador del 14-dic, tomadas sobre la pasada 1 de C (veredicto
 - WILLARD VENTAS → WILLARD va por archivo: `~/sac-evidencia/2026-12-14/corte-30nov/equivalencias_ronda1.json`. Cada ronda lo pasa con `--equivalencias` (y `--distintos`) a `ronda_remota.sh`, que los manda a todas las corridas del clonado. Cada modo deja en su log el sha256 de los dos archivos, y el manifiesto lleva su contenido.
 - **La evidencia:** al 31-oct, WILLARD VENTAS de prod tiene 620.216.424, que es exacto la fila «WILLARD» del libro.
 - `name_match_kind` (#131) no ve este par, porque «WILLARD» es una sola palabra de 7 letras. Por eso el cruce de C1 se suma a las equivalencias y no las reemplaza.
-- **Cinco pares parecidos más** (ABELARDO, ADALBERTO AVILA, ALVARO DIAZ, PCSHEK, RECORTES Y METALES) no se equiparan hasta que Johana confirme en la llamada. En la ronda 1 quedan los dos.
+- **Los pares parecidos que quedan distintos** no se equiparan hasta que Johana confirme en la llamada (Q-94). En la ronda 1 quedan los dos. La lista vale lo que diga el archivo, no esta adenda: `distintos_ronda1.json`, sha256 894903c4…6784, con 6 pares (ABELARDO, ADALBERTO AVILA, ALVARO DIAZ, PCSHEK, RECORTES Y METALES y ECOGREEN ~ ASOCIACION ECOGREEN RECYCLING). La v1 de 5 pares quedó como `distintos_ronda1_v1_268c4f17.json`.
   - Los saca el cruce de C1, y para la ronda 1 se declaran por archivo: `--distintos ~/sac-evidencia/2026-12-14/corte-30nov/distintos_ronda1.json`, con la forma `{"motivo": …, "pares": [{"prod": …, "libro": …}]}` (Q-94).
 
 **3. LUIS FERNANDO PAEZ:** los dos activos del origen se funden en uno solo en la nueva (`--fundir-duplicados` en la ronda). Va a la llamada para confirmar que es la misma persona.
