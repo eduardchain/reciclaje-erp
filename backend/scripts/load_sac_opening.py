@@ -8,7 +8,7 @@ nomina reales.
 
 Una ronda local, en orden (G1 del plan — los saldos van ANTES que los maestros,
 porque `initial_balance` solo se puede poner al CREAR un tercero o una cuenta, y
-el seeder siembra Willard S.A y Caja Circunvalar):
+el seeder siembra al titular de Willard y Caja Circunvalar):
 
     1. seed_sac_org.py --apply --reset --org-vacia
     2. load_sac_opening.py --file carga.xlsx --fase saldos --ensayo --apply
@@ -79,6 +79,10 @@ SECCION_RUBRO = {
     "por cobrar": "Cuentas por cobrar",
     "socio por cobrar": "Cuentas por cobrar a socios",
     "por pagar": "Cuentas por pagar",
+    # A1 / D8 del plan del corte al 30-nov: la seccion nueva del libro va dentro
+    # de las cuentas por pagar (el sistema la pone en pasivos: socio con saldo
+    # negativo); el informe la muestra en una linea aparte.
+    "socio por pagar": "Cuentas por pagar",
     "sin saldo": None,
 }
 
@@ -96,8 +100,15 @@ TIPO_CATEGORIAS = {
     # impuestos y retenciones del sistema (Q-56), que no se crean por la API.
     "pasivo": ["Pasivo"],
 }
-TIPO_WILLARD = "willard (se suman en un tercero)"
-WILLARD = "Willard S.A"
+#: A2 del plan del corte al 30-nov: el libro ya trae a Willard separado (12-nov),
+#: asi que cada fila entra como su propio tercero. El Tipo viejo que los sumaba
+#: en uno es un error con nombre, no un Tipo desconocido.
+TIPO_WILLARD_VIEJO = "willard (se suman en un tercero)"
+
+#: A3: los grupos material-bodega con saldo neto <= 0 van a este pasivo (12-nov:
+#: «no llevamos inventario negativo»), por la suma de sus valores.
+INVENTARIO_POR_LIQUIDAR = "INVENTARIO POR LIQUIDAR"
+MOTIVO_POR_LIQUIDAR = f"va a {INVENTARIO_POR_LIQUIDAR}"
 
 #: Categorias de tercero que la carga crea si faltan (G2). Las de
 #: `create_organization` (Proveedor Material, Cliente, Socios, Pasivo...) ya
@@ -113,15 +124,20 @@ CATEGORIA_INTERESES = "Pasivo"
 
 TIPO_CUENTA = {"efectivo": "cash", "banco": "bank", "digital": "digital"}
 
-#: Materiales que la carga crea (G7). Todos en kg y `lead_product='none'`:
-#: marcar uno de mas reabre el defecto de #103.
+#: Materiales fuera del seeder que la carga necesita (G7). Todos en kg y
+#: `lead_product='none'`: marcar uno de mas reabre el defecto de #103.
 #: (codigo, nombre, categoria de material)
+#: A5 del plan del corte al 30-nov: `aplicar` NO crea uno que ya existe por
+#: codigo (en la SAC nueva llegan por el clonado, antes de «resto»). ABS-TRI y
+#: las dos cajas acrilicas se crearon en prod el 26-nov (Q-78); el nombre de
+#: aca solo se usa si la org no los tiene. Salen PLO-ANT, EST-PLA y ESC-EST: el
+#: libro del 30-nov ya no los trae.
 MATERIALES_NUEVOS = {
     "PLO-BAL": ("PLOMO BALANCIN", "Plomo"),
-    "PLO-ANT": ("PLOMO ANTIMONIAL", "Plomo"),
-    "EST-PLA": ("ESTAÑO PLANTA", "Estaño"),
     "TAP-MUP": ("TAPAS DE MOTO Y UPS", "Plomo"),
-    "ESC-EST": ("ESCORIA DE ESTAÑO", "Estaño"),
+    "ABS-TRI": ("ABS TRITURADO", "Plomo"),
+    "CAJ-ACR-G": ("CAJAS ACRILICAS GRANDES", "Plomo"),
+    "CAJ-ACR-P": ("CAJAS ACRILICAS PEQUEÑAS", "Plomo"),
 }
 UN_MATERIALES_NUEVOS = "UN1 Reciclaje Plomo"
 CATEGORIA_DEPRECIACION = "Depreciación"
@@ -216,6 +232,9 @@ PESTANAS: dict[str, dict[str, str]] = {
 }
 #: Pestanas que no son tabla: se leen por etiqueta en la columna A.
 PESTANAS_ETIQUETA = ("Kilos", "Inicio")
+#: A4 del plan del corte al 30-nov: ya no se abren Entradas (Q-90, 12-nov). La
+#: pestana puede faltar; si viene, tiene que venir vacia.
+PESTANAS_OPCIONALES = {"Entradas por liquidar"}
 
 
 class ErrorDeLibro(Exception):
@@ -343,6 +362,9 @@ def leer_libro(path: str) -> dict[str, list[dict]]:
     for nombre, spec in PESTANAS.items():
         real = nombres.get(norm(nombre))
         if real is None:
+            if nombre in PESTANAS_OPCIONALES:
+                libro[nombre] = []
+                continue
             raise ErrorDeLibro(f"Falta la pestaña «{nombre}»")
         libro[nombre] = _leer_tabla(wb[real], nombre, spec)
     for nombre in PESTANAS_ETIQUETA:
@@ -367,7 +389,8 @@ class Paso:
     #: Lo que el sistema tiene que mostrar despues (con el signo del sistema:
     #: + nos debe / activo, - le debemos).
     esperado: Optional[Decimal] = None
-    #: Piezas por rubro cuando una entidad suma filas de varios rubros (Willard).
+    #: Lo esperado por rubro (hoy siempre un solo rubro: desde A2 ninguna entidad
+    #: suma filas de dos rubros).
     piezas: dict = field(default_factory=dict)
     origen: str = ""    # "Terceros fila 12", para el informe
 
@@ -401,12 +424,11 @@ class Plan:
     traspasos: list[tuple[str, str, int, Decimal, Optional[str]]] = field(default_factory=list)
     #: Cruces internos del Sheet: (descripcion, a, b).
     cruces: list[tuple[str, Decimal, Decimal]] = field(default_factory=list)
-    #: Compras sin liquidar por (codigo, bodega): lo que Inventario descuenta (con
-    #: su signo, negativo) y lo que Entradas abre. Tienen que ser opuestos exactos.
-    por_liquidar_inventario: dict[tuple[str, str], Decimal] = field(default_factory=dict)
     #: Cuentas de dinero cargadas, por clave del nombre en el balance: (saldo, cuenta).
     cuentas_cargadas: dict[str, tuple[Decimal, str]] = field(default_factory=dict)
-    por_liquidar_entradas: dict[tuple[str, str], Decimal] = field(default_factory=dict)
+    #: A1/D8: total de Johana de la seccion «socio por pagar» (signo del sistema),
+    #: para su linea aparte en el informe. None si el libro no la trae.
+    socios_por_pagar: Optional[Decimal] = None
 
     def de(self, fase: str) -> list[Paso]:
         return [p for p in self.pasos if p.fase == fase]
@@ -459,11 +481,6 @@ def _plan_inicio(plan: Plan, filas: list[dict]) -> None:
 
 def _plan_terceros(plan: Plan, filas: list[dict]) -> None:
     del_seeder = _seeder_terceros()
-    willard = Paso(
-        fase="saldos", tipo="third_party", nombre=WILLARD, payload={}, esperado=Decimal("0"),
-        origen="Terceros (filas Willard sumadas)",
-    )
-    hay_willard = False
     for f in filas:
         nombre, fila = texto(f["nombre"]), f["_fila"]
         if not nombre:
@@ -480,6 +497,8 @@ def _plan_terceros(plan: Plan, filas: list[dict]) -> None:
             continue
         entra = _entra(f["entra"])
         tipo = norm(f["tipo"])
+        if seccion == "socio por pagar":
+            plan.socios_por_pagar = (plan.socios_por_pagar or Decimal("0")) + saldo
 
         if entra == "ver hoja creditos":
             plan.traspasos.append(("Créditos", nombre, fila, saldo, rubro))
@@ -494,11 +513,11 @@ def _plan_terceros(plan: Plan, filas: list[dict]) -> None:
             plan.exclusiones.append(Exclusion("Terceros", fila, nombre, rubro, saldo, motivo))
             continue
 
-        if tipo == TIPO_WILLARD:
-            hay_willard = True
-            willard.esperado += saldo
-            if rubro:
-                willard.piezas[rubro] = willard.piezas.get(rubro, Decimal("0")) + saldo
+        if tipo == TIPO_WILLARD_VIEJO:
+            plan.errores.append(
+                f"Terceros fila {fila} ({nombre}): el Tipo «{texto(f['tipo'])}» ya no existe (12-nov): "
+                "cada fila de Willard entra como su propio tercero; ponga el Tipo de esta fila"
+            )
             continue
         if not tipo:
             _incompleta(plan, "Terceros", fila, nombre, rubro, saldo, "Tipo")
@@ -528,14 +547,6 @@ def _plan_terceros(plan: Plan, filas: list[dict]) -> None:
             "saldos", "third_party", nombre_sistema, payload, rubro, saldo,
             {rubro: saldo} if rubro else {}, f"Terceros fila {fila}",
         ))
-
-    if hay_willard:
-        _, cats = _seeder_terceros()[clave(WILLARD)]
-        willard.payload = {
-            "name": WILLARD, "initial_balance": str(willard.esperado), "categorias": cats,
-        }
-        willard.rubro = "Cuentas por cobrar" if willard.esperado >= 0 else "Cuentas por pagar"
-        plan.pasos.append(willard)
 
 
 def _plan_creditos(plan: Plan, filas: list[dict]) -> None:
@@ -671,10 +682,24 @@ def _bodega(plan: Plan, nombre: str, pestana: str, fila: int) -> Optional[str]:
     return b
 
 
+def _cero_escrito(celda: Any) -> bool:
+    """La celda trae un 0 escrito (numero o texto), no vacia ni «-»."""
+    if celda is None or isinstance(celda, bool):
+        return False
+    if isinstance(celda, (int, float, Decimal)):
+        return True
+    return str(celda).strip().replace("$", "").replace(" ", "") not in ("", "-", "—")
+
+
 def _plan_inventario(plan: Plan, filas: list[dict]) -> set[str]:
-    """Devuelve los codigos de materiales nuevos que hacen falta."""
+    """Devuelve los codigos de materiales nuevos que hacen falta.
+
+    A3: un grupo material-bodega con saldo neto <= 0 no se carga como entrada;
+    su valor va al pasivo INVENTARIO POR LIQUIDAR (fase saldos), por la suma.
+    El cruce exige que ese pasivo sea igual a lo que el inventario excluye."""
     grupos: "OrderedDict[tuple[str, str], dict]" = OrderedDict()
     nuevos: set[str] = set()
+    en_cero = 0
     for f in filas:
         nombre, fila = texto(f["material_balance"]), f["_fila"]
         if not nombre:
@@ -686,13 +711,23 @@ def _plan_inventario(plan: Plan, filas: list[dict]) -> set[str]:
         except ValueError as e:
             plan.errores.append(f"Inventario fila {fila} ({etiqueta}): {e}")
             continue
+        if cantidad == 0 and _cero_escrito(f["cantidad"]):
+            # C3 de QA 1: una fila con un 0 ESCRITO no mueve nada y suele
+            # arrastrar decisiones del corte anterior («Ver hoja Entradas», un
+            # material que ya no existe). Se salta ANTES de validar «¿Entra?» y
+            # el material. Una celda vacia o «-» sigue como antes (a_decimal la
+            # lee como 0 desde la ronda 1) y un negativo tambien.
+            en_cero += 1
+            continue
         valor = cantidad * precio
         entra = _entra(f["entra"])
-        # Compra sin liquidar: el material ya esta en la bodega de Johana, pero la
-        # compra todavia no. Se DESCUENTA de su bodega, porque la entrada abierta lo
-        # suma al liquidarse; cargarlo bruto lo contaria dos veces.
-        por_liquidar = entra == "ver hoja entradas"
-        if entra != "si" and not por_liquidar:
+        if entra == "ver hoja entradas":
+            plan.errores.append(
+                f"Inventario fila {fila} ({etiqueta}): «Ver hoja Entradas» ya no existe (Q-90): no se "
+                "abren Entradas; marque la fila «Sí» o «No»"
+            )
+            continue
+        if entra != "si":
             if entra == "ver hoja kilos":
                 motivo = "Va por Kilos: el sistema la muestra como deuda en plomo valorada"
             else:
@@ -701,12 +736,6 @@ def _plan_inventario(plan: Plan, filas: list[dict]) -> set[str]:
                 "Inventario", fila, etiqueta, "Inventario", valor, motivo,
                 en_el_sistema="Inventario" if entra == "ver hoja kilos" else None,
             ))
-            continue
-        if por_liquidar and not (texto(f["material"]) and texto(f["bodega"])):
-            plan.errores.append(
-                f"Inventario fila {fila} ({etiqueta}): «Ver hoja Entradas» sin material o bodega; "
-                "no se sabe de qué bodega descontar la compra"
-            )
             continue
         if not texto(f["material"]) or not texto(f["bodega"]):
             _incompleta(plan, "Inventario", fila, etiqueta, "Inventario", valor, "material o bodega")
@@ -717,22 +746,25 @@ def _plan_inventario(plan: Plan, filas: list[dict]) -> set[str]:
             continue
         if codigo in MATERIALES_NUEVOS:
             nuevos.add(codigo)
-        if por_liquidar:
-            k = (codigo, bodega)
-            plan.por_liquidar_inventario[k] = plan.por_liquidar_inventario.get(k, Decimal("0")) + cantidad
         g = grupos.setdefault((codigo, bodega), {"cantidad": Decimal("0"), "valor": Decimal("0"), "filas": []})
         g["cantidad"] += cantidad
         g["valor"] += valor
         g["filas"].append(fila)
 
+    if en_cero:
+        plan.avisos.append(f"Inventario: {en_cero} filas en cantidad 0 no se miran (ni «¿Entra?» ni el "
+                           "material): no mueven nada")
+    por_liquidar = Decimal("0")
     for (codigo, bodega), g in grupos.items():
         filas_txt = ", ".join(str(n) for n in g["filas"])
         if g["cantidad"] <= 0:
             plan.exclusiones.append(Exclusion(
                 "Inventario", g["filas"][0], f"{codigo} @ {bodega} (filas {filas_txt})",
                 "Inventario", g["valor"],
-                f"Saldo neto {g['cantidad']}: un saldo inicial negativo o en cero no se carga como entrada",
+                f"Saldo neto {g['cantidad']}: no se carga como entrada, {MOTIVO_POR_LIQUIDAR}",
+                en_el_sistema="Cuentas por pagar",
             ))
+            por_liquidar += g["valor"]
             continue
         cantidad = g["cantidad"].quantize(KG_Q, rounding=ROUND_HALF_UP)
         costo = (g["valor"] / g["cantidad"]).quantize(COSTO_Q, rounding=ROUND_HALF_UP)
@@ -744,6 +776,20 @@ def _plan_inventario(plan: Plan, filas: list[dict]) -> set[str]:
              "notes": f"Carga inicial al {plan.corte.isoformat()} (Inventario filas {filas_txt})"},
             "Inventario", esperado, {"Inventario": esperado}, f"Inventario filas {filas_txt}",
         ))
+    if por_liquidar:
+        monto = _cuantos(por_liquidar)
+        plan.pasos.append(Paso(
+            "saldos", "third_party", INVENTARIO_POR_LIQUIDAR,
+            {"name": INVENTARIO_POR_LIQUIDAR, "initial_balance": str(monto), "categorias": ["Pasivo"]},
+            "Cuentas por pagar", monto, {"Cuentas por pagar": monto},
+            "Inventario (grupos con saldo neto <= 0)",
+        ))
+        # Cruce: el pasivo contra lo que el inventario EXCLUYE con ese motivo,
+        # sumado por otro camino (las exclusiones, no el acumulador de arriba).
+        excluido = sum((e.monto for e in plan.exclusiones
+                        if e.pestana == "Inventario" and e.motivo.endswith(MOTIVO_POR_LIQUIDAR)), Decimal("0"))
+        plan.cruces.append((f"{INVENTARIO_POR_LIQUIDAR} vs grupos del inventario con saldo neto <= 0",
+                            _cuantos(excluido), monto))
     return nuevos
 
 
@@ -900,53 +946,16 @@ def _cruzar_depreciacion(plan: Plan, repartida: Decimal) -> None:
     ))
 
 
-def _plan_entradas(plan: Plan, filas: list[dict]) -> set[str]:
-    ordenes: "OrderedDict[str, dict]" = OrderedDict()
-    nuevos: set[str] = set()
+def _plan_entradas(plan: Plan, filas: list[dict]) -> None:
+    """A4 (Q-90, 12-nov): ya no se abren Entradas. Una fila en la pestana es un
+    error: si se ignorara, una compra sin liquidar desapareceria en silencio."""
     for f in filas:
         numero, fila = texto(f["numero"]), f["_fila"]
-        if not numero:
-            continue
-        try:
-            cantidad = a_decimal(f["cantidad"])
-            fecha = a_fecha(f["fecha"])
-        except ValueError as e:
-            plan.errores.append(f"Entradas fila {fila} ({numero}): {e}")
-            continue
-        codigo = _codigo_material(plan, texto(f["material"]), "Entradas", fila)
-        bodega = _bodega(plan, texto(f["bodega"]), "Entradas", fila)
-        if codigo is None or bodega is None or fecha is None:
-            if fecha is None:
-                plan.errores.append(f"Entradas fila {fila} ({numero}): sin fecha")
-            continue
-        if cantidad <= 0:
-            plan.errores.append(f"Entradas fila {fila} ({numero}): cantidad {cantidad} no positiva")
-            continue
-        if codigo in MATERIALES_NUEVOS:
-            nuevos.add(codigo)
-        o = ordenes.setdefault(numero, {
-            "fecha": fecha, "bodega": bodega, "origen": texto(f["origen"]), "lineas": [], "filas": [],
-        })
-        if o["fecha"] != fecha or o["bodega"] != bodega:
-            plan.errores.append(f"Entradas: la compra {numero} trae fechas o bodegas distintas entre filas")
-            continue
-        if any(ln["codigo"] == codigo for ln in o["lineas"]):
-            plan.errores.append(f"Entradas: la compra {numero} repite el material {codigo}")
-            continue
-        o["lineas"].append({"codigo": codigo, "quantity": str(cantidad.quantize(KG_Q))})
-        o["filas"].append(fila)
-        k = (codigo, bodega)
-        plan.por_liquidar_entradas[k] = plan.por_liquidar_entradas.get(k, Decimal("0")) + cantidad
-    for numero, o in ordenes.items():
-        plan.pasos.append(Paso(
-            "resto", "inbound_order", f"Compra {numero}",
-            {"inbound_type": "purchase", "bodega": o["bodega"], "date": o["fecha"].isoformat(),
-             "remission_number": numero, "lineas": o["lineas"],
-             "notes": f"Compra {numero} del sistema anterior, sin liquidar al corte "
-                      f"{plan.corte.isoformat()}. Origen en el balance: {o['origen']}."},
-            None, Decimal(len(o["lineas"])), {}, f"Entradas filas {', '.join(map(str, o['filas']))}",
-        ))
-    return nuevos
+        if numero:
+            plan.errores.append(
+                f"Entradas fila {fila} ({numero}): ya no se abren Entradas (Q-90); la pestaña tiene "
+                "que ir vacía"
+            )
 
 
 def _cruzar_traspasos_a_cuentas(plan: Plan) -> None:
@@ -975,23 +984,6 @@ def _cruzar_traspasos_a_cuentas(plan: Plan) -> None:
             plan.cruces.append((f"{nombre}: Terceros vs Cuentas", saldo, cargada[0]))
 
 
-def _cruzar_compras_por_liquidar(plan: Plan) -> None:
-    """Lo que Inventario descuenta por compras sin liquidar tiene que ser EXACTO lo
-    que Entradas abre, por material y bodega. Si no, al liquidar las entradas el
-    stock del sistema se separa del de Johana justo por la diferencia."""
-    for k in sorted(set(plan.por_liquidar_inventario) | set(plan.por_liquidar_entradas)):
-        descuenta = -plan.por_liquidar_inventario.get(k, Decimal("0"))
-        abre = plan.por_liquidar_entradas.get(k, Decimal("0"))
-        etiqueta = f"{k[0]} @ {k[1]}"
-        if descuenta.quantize(KG_Q) != abre.quantize(KG_Q):
-            plan.errores.append(
-                f"Compras sin liquidar de {etiqueta}: Inventario descuenta {descuenta} y "
-                f"Entradas abre {abre}"
-            )
-        else:
-            plan.cruces.append((f"Compra sin liquidar {etiqueta}: Inventario vs Entradas", descuenta, abre))
-
-
 def armar_plan(libro: dict[str, list[dict]], corte: date, ensayo: bool, muestra: bool = False) -> Plan:
     plan = Plan(corte=corte, ensayo=ensayo, muestra=muestra)
     _plan_inicio(plan, libro["Inicio"])
@@ -1002,8 +994,14 @@ def armar_plan(libro: dict[str, list[dict]], corte: date, ensayo: bool, muestra:
     nuevos = _plan_inventario(plan, libro["Inventario"])
     _plan_kilos(plan, libro["Kilos"])
     _plan_activos(plan, libro["Activos fijos"])
-    nuevos |= _plan_entradas(plan, libro["Entradas por liquidar"])
-    _cruzar_compras_por_liquidar(plan)
+    _plan_entradas(plan, libro["Entradas por liquidar"])
+    # A6 (D5): cuantos activos van con valores de EJEMPLO, para que el informe
+    # lo diga en una linea.
+    if plan.muestra:
+        marcados = sum(1 for p in plan.pasos if p.tipo == "fixed_asset" and p.nombre.endswith(SUFIJO_MUESTRA))
+        if marcados:
+            plan.avisos.append(f"Activos fijos: {marcados} van marcados «(MUESTRA)», con valores de ejemplo "
+                               "(D5, Q-52)")
 
     # Maestros que la carga necesita: van antes de lo que los usa.
     maestros: list[Paso] = []
@@ -1037,7 +1035,7 @@ def armar_plan(libro: dict[str, list[dict]], corte: date, ensayo: bool, muestra:
                 plan.errores.append(f"Nombre repetido ({tipo}): «{p.nombre}» ({vistos[k]} y {p.origen})")
             vistos[k] = p.origen
     # Aca habia un tope de 500 terceros: el seeder leia una sola pagina y con
-    # mas crearia un segundo Willard S.A (N1). Ya no hace falta: existing_by
+    # mas crearia un segundo titular de Willard (N1). Ya no hace falta: existing_by
     # pagina hasta el total y se detiene si no llega (list_all).
     return plan
 
@@ -1098,7 +1096,7 @@ def _precondiciones(api, fase: str) -> None:
                 "La fase «saldos» necesita una org VACÍA (seed_sac_org.py --org-vacia; en local "
                 "con --reset, contra un servidor remoto archivando antes la org anterior): "
                 f"hay {len(terceros)} terceros, {len(cuentas)} cuentas y {len(bodegas)} bodegas. "
-                "Si el seeder ya corrió, el saldo de Willard S.A y de Caja Circunvalar no se puede poner."
+                f"Si el seeder ya corrió, el saldo de {seed.WILLARD_TITULAR} y de Caja Circunvalar no se puede poner."
             )
         return
     bodegas = {clave(w["name"]) for w in _todos(api, "/warehouses")}
@@ -1148,10 +1146,6 @@ def _verificar_referencias(plan: Plan, fase: str, cats_tp, bodegas, materiales, 
             pide("Bodega", b["bodega"], b["bodega"] in bodegas, p)
         elif p.tipo == "kg_movement":
             pide("Cuenta kg", b["codigo"], b["codigo"] in cuentas_kg, p)
-        elif p.tipo == "inbound_order":
-            pide("Bodega", b["bodega"], b["bodega"] in bodegas, p)
-            for ln in b["lineas"]:
-                pide("Material", ln["codigo"], ln["codigo"] in nacen["material"], p)
     if faltan:
         raise SystemExit("No se escribió nada. Faltan en la organización:\n  " + "\n  ".join(faltan))
 
@@ -1181,9 +1175,16 @@ def aplicar(plan: Plan, fase: str, api) -> None:
         elif p.tipo == "account":
             api.post("/money-accounts/", body, label=p.nombre)
         elif p.tipo == "material_category":
+            if p.nombre in cats_mat:
+                continue
             r = api.post("/material-categories/", body, label=p.nombre)
             cats_mat[p.nombre] = r["id"]
         elif p.tipo == "material":
+            if p.nombre in materiales:
+                # A5: ya existe por codigo (en la SAC nueva lo trae el clonado,
+                # con SU perfil y SU formula): no se crea ni se toca.
+                logging.info(f"  material {p.nombre}: ya existe, no se crea")
+                continue
             perfil = body.pop("perfil")
             body["category_id"] = cats_mat[body.pop("categoria")]
             body["business_unit_id"] = uns[body.pop("un")]
@@ -1207,13 +1208,6 @@ def aplicar(plan: Plan, fase: str, api) -> None:
         elif p.tipo == "fixed_asset":
             body["expense_category_id"] = cat_dep
             api.post("/fixed-assets/", body, label=p.nombre)
-        elif p.tipo == "inbound_order":
-            body["warehouse_id"] = bodegas[body.pop("bodega")]
-            body["lines"] = [
-                {"material_id": materiales[ln["codigo"]], "quantity": ln["quantity"]}
-                for ln in body.pop("lineas")
-            ]
-            api.post("/inbound-orders", body, label=p.nombre)
         else:
             raise SystemExit(f"Paso de tipo desconocido: {p.tipo}")
         hechos += 1
@@ -1288,10 +1282,6 @@ def comparar_entidades(plan: Plan, sistema: dict) -> tuple[list[Comparacion], li
     for codigo, valor in valor_material.items():
         comps.append(Comparacion(f"Valor de {codigo}", "Inventario", valor,
                                  sistema["valor_material"].get(codigo), UNO))
-    n_entradas = sum(1 for p in plan.pasos if p.tipo == "inbound_order")
-    if n_entradas:
-        comps.append(Comparacion("Entradas abiertas", None, Decimal(n_entradas),
-                                 sistema.get("entradas"), Decimal("0")))
 
     sobrantes: list[tuple[str, Decimal]] = []
     for grupo, etiqueta in (("terceros", "Tercero"), ("cuentas", "Cuenta"), ("activos", "Activo")):
@@ -1335,14 +1325,6 @@ def explicar_rubros(plan: Plan) -> dict[str, list[tuple[str, Decimal]]]:
         exp[e.rubro].append((desc, e.monto))
         if e.en_el_sistema:
             exp[e.en_el_sistema].append((f"{desc} (Johana lo tiene en {e.rubro})", -e.monto))
-    for p in plan.pasos:
-        # Una entidad que suma filas de dos rubros (Willard) queda NETA en uno solo.
-        if len(p.piezas) > 1:
-            destino = p.rubro
-            for rubro, pieza in p.piezas.items():
-                if rubro != destino:
-                    exp[rubro].append((f"{p.nombre}: se carga neto en un solo tercero ({destino})", pieza))
-                    exp[destino].append((f"{p.nombre}: absorbe la pieza de {rubro}", -pieza))
     return exp
 
 
@@ -1381,7 +1363,6 @@ def leer_sistema(api, plan: Plan) -> dict:
     s["balance_corte"] = api.get("/reports/balance-sheet", {"as_of_date": plan.corte.isoformat()})
     deuda = s["balance"]["assets"].get("lead_debt_willard") or {}
     s["deuda_plomo"] = Decimal(str(deuda["value"])) if deuda.get("value") is not None else None
-    s["entradas"] = Decimal(str(api.get("/inbound-orders", {"limit": 1}).get("total", 0)))
     hoy = datetime.now(ZoneInfo("America/Bogota")).date()
     pyg = api.get("/reports/profit-and-loss", {"date_from": "2000-01-01", "date_to": hoy.isoformat()})
     s["utilidad"] = Decimal(str(pyg["net_profit"]))
@@ -1454,6 +1435,10 @@ def informe(plan: Plan, s: dict, fuente: str) -> tuple[str, int]:
         detalle = "; ".join(f"{r} {_centavos(x)}" for r, x in redondeos)
         l.append(f"\nHasta $1 por rubro se tolera como redondeo y no cuenta como falla. "
                  f"Con centavos: {detalle}.")
+    if plan.socios_por_pagar is not None:
+        # A1/D8: va dentro de las cuentas por pagar; se muestra aparte.
+        l.append(f"\nDe las cuentas por pagar de Johana, cuentas por pagar a socios: "
+                 f"{_plata(plan.socios_por_pagar)}.")
     l.append(f"\nActivos del balance que no cayeron en ningún rubro: {_plata(sin_rubro)} (tiene que ser 0).\n")
     for r in RUBROS:
         if exp[r]:

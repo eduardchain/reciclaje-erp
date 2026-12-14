@@ -23,6 +23,8 @@ seed = A.seed
 
 AHORA = datetime(2020, 1, 31, 18, 5)
 VIEJA, NUEVA, OTRA = "org-vieja", "org-nueva", "org-costa"
+#: La SAC de origen (A10): archivada en la ronda 1, sigue activa y no se toca.
+ORIGEN = "org-origen"
 
 
 def _usuario(uid, email, orgs, superuser=False):
@@ -105,25 +107,30 @@ def _org(oid, nombre, activa=True):
 
 
 ARCHIVADA = A.nombre_archivada(AHORA)
+ARCHIVADA_ORIGEN = A.nombre_archivada(datetime(2020, 1, 1, 9, 0, 0))
+
+
+def _origen(activa=True):
+    return _org(ORIGEN, ARCHIVADA_ORIGEN, activa)
 
 
 class TestArchivar:
     def test_renombra_la_unica_sac_activa(self):
-        api = FakeApi([_org(VIEJA, "SAC"), _org(OTRA, "RECICLAJES NACIONALES S.A.S")], [])
-        A.archivar(api, apply=True, ahora=AHORA)
-        assert api.patches == [(f"/system/organizations/{VIEJA}", {"name": "SAC (archivada 2020-01-31 1805)"})]
+        api = FakeApi([_org(VIEJA, "SAC"), _origen(), _org(OTRA, "RECICLAJES NACIONALES S.A.S")], [])
+        A.archivar(api, apply=True, ahora=AHORA, origen_id=ORIGEN)
+        assert api.patches == [(f"/system/organizations/{VIEJA}", {"name": "SAC (archivada 2020-01-31 180500)"})]
 
     def test_sin_apply_no_escribe(self):
-        api = FakeApi([_org(VIEJA, "SAC")], [])
-        A.archivar(api, apply=False, ahora=AHORA)
+        api = FakeApi([_org(VIEJA, "SAC"), _origen()], [])
+        A.archivar(api, apply=False, ahora=AHORA, origen_id=ORIGEN)
         assert api.patches == []
 
     def test_si_el_renombre_no_quedo_falla_fuerte(self):
         # El seeder crearia despues una segunda «SAC» activa al lado de esta.
-        api = FakeApi([_org(VIEJA, "SAC")], [])
+        api = FakeApi([_org(VIEJA, "SAC"), _origen()], [])
         api.patch = lambda path, body, label="": _org(VIEJA, "SAC")
         with pytest.raises(SystemExit, match="no quedó"):
-            A.archivar(api, apply=True, ahora=AHORA)
+            A.archivar(api, apply=True, ahora=AHORA, origen_id=ORIGEN)
 
     @pytest.mark.parametrize("orgs", [
         [],
@@ -131,9 +138,9 @@ class TestArchivar:
         [_org(VIEJA, "SAC"), _org(NUEVA, "SAC")],
     ])
     def test_se_niega_si_no_hay_exactamente_una(self, orgs):
-        api = FakeApi(orgs, [])
+        api = FakeApi(orgs + [_origen()], [])
         with pytest.raises(SystemExit, match="UNA org activa"):
-            A.archivar(api, apply=True, ahora=AHORA)
+            A.archivar(api, apply=True, ahora=AHORA, origen_id=ORIGEN)
         assert api.patches == []
 
 
@@ -145,7 +152,7 @@ class TestBaja:
     def test_con_todos_en_la_nueva_da_de_baja(self):
         api = self._api([_usuario("u1", "hugo@sac.com", [(VIEJA, "admin"), (NUEVA, "admin")]),
                          _usuario("su", "admin@x", [(VIEJA, "admin"), (NUEVA, "admin")], superuser=True)])
-        A.dar_de_baja(api, VIEJA, apply=True, copiar=False)
+        A.dar_de_baja(api, VIEJA, apply=True, copiar=False, origen_id=ORIGEN)
         assert api.deletes == [f"http://localhost:8000{seed.API_PREFIX}/system/organizations/{VIEJA}"]
         assert api.posts == []
         assert all(u["is_active"] for u in api.usuarios)
@@ -162,12 +169,12 @@ class TestBaja:
         api = self._api([_usuario("u1", "hugo@sac.com", [(VIEJA, "admin"), (NUEVA, "admin")]),
                          _usuario("su", "admin@x", [(VIEJA, "admin")], superuser=True)])
         with pytest.raises(SystemExit, match="admin@x"):
-            A.dar_de_baja(api, VIEJA, apply=True, copiar=False)
+            A.dar_de_baja(api, VIEJA, apply=True, copiar=False, origen_id=ORIGEN)
         assert api.deletes == [] and all(u["is_active"] for u in api.usuarios)
 
     def test_superusuario_se_copia_como_cualquiera(self):
         api = self._api([_usuario("su", "admin@x", [(VIEJA, "admin")], superuser=True)])
-        A.dar_de_baja(api, VIEJA, apply=True, copiar=True)
+        A.dar_de_baja(api, VIEJA, apply=True, copiar=True, origen_id=ORIGEN)
         assert api.posts == [("/system/users/su/add-to-org", {"organization_id": NUEVA, "role_id": "rol-admin"})]
         assert len(api.deletes) == 1 and api.usuarios[0]["is_active"] is True
 
@@ -175,12 +182,12 @@ class TestBaja:
         api = self._api([_usuario("u1", "hugo@sac.com", [(VIEJA, "admin"), (NUEVA, "admin")]),
                          _usuario("u2", "david@sac.com", [(VIEJA, "bascula_sac")])])
         with pytest.raises(SystemExit, match="david@sac.com"):
-            A.dar_de_baja(api, VIEJA, apply=True, copiar=False)
+            A.dar_de_baja(api, VIEJA, apply=True, copiar=False, origen_id=ORIGEN)
         assert api.deletes == [] and api.posts == []
 
     def test_copiar_miembros_los_agrega_con_su_rol_antes_de_la_baja(self):
         api = self._api([_usuario("u2", "david@sac.com", [(VIEJA, "bascula_sac")])])
-        A.dar_de_baja(api, VIEJA, apply=True, copiar=True)
+        A.dar_de_baja(api, VIEJA, apply=True, copiar=True, origen_id=ORIGEN)
         assert api.posts == [("/system/users/u2/add-to-org",
                               {"organization_id": NUEVA, "role_id": "rol-bas"})]
         assert len(api.deletes) == 1
@@ -188,29 +195,29 @@ class TestBaja:
     def test_copiar_sin_el_rol_en_la_nueva_detiene(self):
         api = self._api([_usuario("u2", "x@sac.com", [(VIEJA, "rol_que_no_existe")])])
         with pytest.raises(SystemExit, match="no tiene el rol"):
-            A.dar_de_baja(api, VIEJA, apply=True, copiar=True)
+            A.dar_de_baja(api, VIEJA, apply=True, copiar=True, origen_id=ORIGEN)
         assert api.deletes == [] and api.posts == []
 
     @pytest.mark.parametrize("nombre", ["SAC", "RECICLAJES NACIONALES S.A.S", "SAC pruebas"])
     def test_solo_da_de_baja_una_org_archivada(self, nombre):
         api = self._api([], nombre_vieja=nombre)
         with pytest.raises(SystemExit, match="solo se da de baja una org archivada"):
-            A.dar_de_baja(api, VIEJA, apply=True, copiar=False)
+            A.dar_de_baja(api, VIEJA, apply=True, copiar=False, origen_id=ORIGEN)
         assert api.deletes == []
 
     def test_ya_inactiva_no_se_vuelve_a_dar_de_baja(self):
         api = self._api([], vieja_activa=False)
         with pytest.raises(SystemExit, match="ya está dada de baja"):
-            A.dar_de_baja(api, VIEJA, apply=True, copiar=False)
+            A.dar_de_baja(api, VIEJA, apply=True, copiar=False, origen_id=ORIGEN)
 
     def test_si_la_baja_desactiva_a_alguien_falla_fuerte(self):
         api = self._api([], huerfanos=2)
         with pytest.raises(SystemExit, match="desactivó 2"):
-            A.dar_de_baja(api, VIEJA, apply=True, copiar=False)
+            A.dar_de_baja(api, VIEJA, apply=True, copiar=False, origen_id=ORIGEN)
 
     def test_sin_apply_no_escribe(self):
         api = self._api([_usuario("u2", "david@sac.com", [(VIEJA, "bascula_sac")])])
-        A.dar_de_baja(api, VIEJA, apply=False, copiar=True)
+        A.dar_de_baja(api, VIEJA, apply=False, copiar=True, origen_id=ORIGEN)
         assert api.deletes == [] and api.posts == []
 
 
@@ -254,6 +261,105 @@ class TestRestaurar:
         api.patch = lambda path, body, label="": _org(VIEJA, "SAC", activa=False)
         with pytest.raises(SystemExit, match="no quedó"):
             A.restaurar(api, VIEJA, apply=True)
+
+
+# ---------------------------------------------------------------------------
+# A10, A11 y C14 (plan del corte al 30-nov): el origen por id, nombre unico
+# ---------------------------------------------------------------------------
+
+class TestOrigenPorId:
+    """A10: desde la ronda 2 la «SAC» activa es la nueva de la ronda anterior;
+    el origen se lee y se protege por id, nunca por nombre. C14: archivar el
+    origen exige una bandera explicita, y la bandera solo vale con el origen."""
+
+    def test_revisar_lee_la_org_del_id_y_no_la_activa(self):
+        # La «SAC» activa es la nueva (NUEVA); el origen ya esta archivado.
+        r = _como_el_seeder()
+        r[f"/organizations/{ORIGEN}"] = r.pop(f"/organizations/{VIEJA}")
+        usuarios = [_usuario(f"u{i}", u["email"], [(ORIGEN, u["role"])]) for i, u in enumerate(seed.USERS)]
+        api = FakeApiRevisar(usuarios=usuarios, respuestas=r,
+                             orgs=[_origen(), _org(NUEVA, "SAC"), _org(OTRA, "RECICLAJES NACIONALES S.A.S")])
+        assert A.revisar(api, ORIGEN) == []
+        assert set(api.lecturas_con_org) == {ORIGEN}
+
+    @pytest.mark.parametrize("orgs, que", [
+        ([_org(NUEVA, "SAC")], "No existe la org a revisar"),
+        ([_origen(activa=False), _org(NUEVA, "SAC")], "está dada de baja"),
+    ])
+    def test_revisar_con_un_id_inexistente_o_inactivo_se_detiene(self, orgs, que):
+        api = FakeApiRevisar(orgs=orgs)
+        with pytest.raises(SystemExit, match=que):
+            A.revisar(api, ORIGEN)
+        assert api.lecturas_con_org == []
+
+    def test_archivar_el_origen_sin_la_bandera_se_niega(self):
+        api = FakeApi([_org(ORIGEN, "SAC")], [])
+        with pytest.raises(SystemExit, match="exige --archivar-origen"):
+            A.archivar(api, apply=True, ahora=AHORA, origen_id=ORIGEN)
+        assert api.patches == []
+
+    def test_archivar_el_origen_con_la_bandera_lo_renombra_y_lo_escribe_en_el_log(self, caplog):
+        api = FakeApi([_org(ORIGEN, "SAC")], [])
+        with caplog.at_level("INFO"):
+            A.archivar(api, apply=True, ahora=AHORA, origen_id=ORIGEN, archivar_origen=True)
+        assert api.patches == [(f"/system/organizations/{ORIGEN}", {"name": ARCHIVADA})]
+        assert f"ARCHIVAR ORIGEN (--archivar-origen): la activa es el origen {ORIGEN}" in caplog.text
+        # C11: el instante del archivado queda en el log
+        assert f"instante {AHORA.isoformat()}" in caplog.text
+
+    def test_la_bandera_con_otra_sac_activa_se_niega(self):
+        api = FakeApi([_org(NUEVA, "SAC"), _origen()], [])
+        with pytest.raises(SystemExit, match="solo vale si la «SAC» activa es el origen"):
+            A.archivar(api, apply=True, ahora=AHORA, origen_id=ORIGEN, archivar_origen=True)
+        assert api.patches == []
+
+    @pytest.mark.parametrize("orgs, que", [
+        ([_org(NUEVA, "SAC")], "No existe la org de origen"),
+        ([_org(NUEVA, "SAC"), _origen(activa=False)], "está dada de baja"),
+    ])
+    def test_archivar_con_un_origen_inexistente_o_inactivo_se_detiene(self, orgs, que):
+        api = FakeApi(orgs, [])
+        with pytest.raises(SystemExit, match=que):
+            A.archivar(api, apply=True, ahora=AHORA, origen_id=ORIGEN)
+        assert api.patches == []
+
+    def test_la_baja_se_niega_con_el_id_de_origen(self):
+        api = FakeApi([_origen(), _org(NUEVA, "SAC")], [])
+        with pytest.raises(SystemExit, match="es el origen"):
+            A.dar_de_baja(api, ORIGEN, apply=True, copiar=False, origen_id=ORIGEN)
+        assert api.deletes == [] and api.posts == []
+
+
+class TestNombreUnico:
+    """A11: dos archivadas en el mismo minuto tienen nombres distintos, y no se
+    pisa un nombre que ya existe, activa o no (include_inactive)."""
+
+    def test_dos_archivadas_en_el_mismo_minuto_tienen_nombres_distintos(self):
+        assert A.nombre_archivada(datetime(2026, 12, 14, 10, 5, 1)) != \
+            A.nombre_archivada(datetime(2026, 12, 14, 10, 5, 2))
+
+    @pytest.mark.parametrize("activa", [True, False])
+    def test_con_el_nombre_ya_tomado_se_niega_sin_escribir(self, activa):
+        api = FakeApi([_org(VIEJA, "SAC"), _origen(), _org("org-otra-arch", ARCHIVADA, activa)], [])
+        with pytest.raises(SystemExit, match="Ya existe una org"):
+            A.archivar(api, apply=True, ahora=AHORA, origen_id=ORIGEN)
+        assert api.patches == []
+
+
+class TestMainExigeLosIds:
+    @pytest.mark.parametrize("args, que", [
+        (["--modo", "revisar"], "--modo revisar necesita --org-id"),
+        (["--modo", "archivar"], "--modo archivar necesita --origen-id"),
+        (["--modo", "baja", "--org-id", VIEJA], "--modo baja necesita --origen-id"),
+        (["--modo", "baja", "--org-id", VIEJA, "--origen-id", ORIGEN, "--archivar-origen"],
+         "--archivar-origen solo va con --modo archivar"),
+    ])
+    def test_sin_el_id_no_arranca(self, monkeypatch, args, que):
+        monkeypatch.setenv("SEED_SU_PASSWORD", "x")
+        monkeypatch.setattr(sys, "argv", ["archivar", *args, "--superuser-email", "a@b"])
+        monkeypatch.setattr(seed.APIClient, "login", lambda self, e, p: pytest.fail("hizo login"))
+        with pytest.raises(SystemExit, match=que):
+            A.main()
 
 
 # ---------------------------------------------------------------------------
@@ -407,8 +513,8 @@ def _usuarios_del_seeder():
 class FakeApiRevisar(FakeApi):
     """Ademas de /system, responde las lecturas de la org y anota con que org."""
 
-    def __init__(self, usuarios=None, respuestas=None, fallan=(), remoto=False):
-        super().__init__([_org(VIEJA, "SAC"), _org(OTRA, "RECICLAJES NACIONALES S.A.S")],
+    def __init__(self, usuarios=None, respuestas=None, fallan=(), remoto=False, orgs=None):
+        super().__init__(orgs or [_org(VIEJA, "SAC"), _org(OTRA, "RECICLAJES NACIONALES S.A.S")],
                          _usuarios_del_seeder() if usuarios is None else usuarios)
         if remoto:
             self.base_url, self.is_local = "https://api.ejemplo.test", False
@@ -441,7 +547,7 @@ def _primer(r, ruta):
 class TestRevisar:
     def test_sin_diferencias_no_avisa_nada(self):
         api = FakeApiRevisar()
-        assert A.revisar(api) == []
+        assert A.revisar(api, VIEJA) == []
         # Todas las lecturas de la org con el id de la SAC, nada escrito, y el
         # header de org se limpia al salir.
         assert set(api.lecturas_con_org) == {VIEJA} and api.org_id is None
@@ -484,7 +590,7 @@ class TestRevisar:
          "willard_sede_drosses = bodega Circunvalar; la nueva nace con bodega Juan Mina", 1),
     ])
     def test_cada_diferencia_se_avisa(self, cambio, esperado, cuantos):
-        avisos = A.revisar(FakeApiRevisar(respuestas=_con(cambio)))
+        avisos = A.revisar(FakeApiRevisar(respuestas=_con(cambio)), VIEJA)
         assert any(esperado in a for a in avisos), avisos
         assert len(avisos) == cuantos, avisos
 
@@ -493,7 +599,7 @@ class TestRevisar:
             _usuario("x", "contadora@sac.com", [(VIEJA, "contador")]),
             _usuario("su", "admin@x", [(VIEJA, "admin")], superuser=True),
         ]
-        texto = "\n".join(A.revisar(FakeApiRevisar(usuarios=usuarios)))
+        texto = "\n".join(A.revisar(FakeApiRevisar(usuarios=usuarios), VIEJA))
         assert "Usuario del seeder hugo@sac.com no existe" in texto
         assert "contadora@sac.com (contador) no está en el seeder" in texto
         assert "rol «contador»" in texto
@@ -503,7 +609,7 @@ class TestRevisar:
     def test_un_listado_que_falla_o_viene_incompleto_se_avisa_y_no_corta(self):
         r = _como_el_seeder()
         r["/service-tariffs/current"] = {"items": [], "total": 5}
-        texto = "\n".join(A.revisar(FakeApiRevisar(respuestas=r, fallan={"/transfers", "/roles"})))
+        texto = "\n".join(A.revisar(FakeApiRevisar(respuestas=r, fallan={"/transfers", "/roles"}), VIEJA))
         assert "No se pudo leer /transfers" in texto
         assert "No se pudo leer completo /roles" in texto
         assert "se leyeron 0 de 5" in texto
@@ -523,14 +629,14 @@ class TestRevisarFormulas:
             _formula_de_tipo(r, "drosses_to_lead")["parameters"].update(
                 label="Seco pinza",
                 alternatives=[{"label": "Seco escurrido", "lead_percentage": 0.01}])
-        assert A.revisar(FakeApiRevisar(respuestas=_con(cambio))) == []
+        assert A.revisar(FakeApiRevisar(respuestas=_con(cambio)), VIEJA) == []
 
     def test_bateria_con_material_reference_no_es_distinta(self):
         # El codigo anterior tomaba "el unico valor" y con dos claves la daba
         # distinta en falso: arreglo de paso, sostenido aca
         def cambio(r):
             _formula_de_tipo(r, "battery_to_lead")["parameters"].update(material_reference="07")
-        assert A.revisar(FakeApiRevisar(respuestas=_con(cambio))) == []
+        assert A.revisar(FakeApiRevisar(respuestas=_con(cambio)), VIEJA) == []
 
 
 class TestSeederNoCreaUsuariosEnRemoto:
@@ -579,21 +685,21 @@ class TestTercerosDePruebaSoloEnLocal:
     """Daniel, 10-nov: la carga de muestra en prod no trae los PRUEBA-*."""
 
     def test_el_catalogo_comun_no_tiene_terceros_de_prueba(self):
-        assert [t[0] for t in seed.THIRD_PARTIES] == ["Willard S.A", "Green Loop"]
+        assert [t[0] for t in seed.THIRD_PARTIES] == [seed.WILLARD_TITULAR, "Green Loop"]
         assert all(t[0].startswith("PRUEBA - ") for t in seed.THIRD_PARTIES_LOCAL)
 
     def test_revisar_remoto_avisa_los_prueba_que_la_nueva_no_tendra(self):
         r = _como_el_seeder()
         r["/third-parties"]["items"].append({"name": "PRUEBA - Cliente Nacional", "current_balance": 0})
         r["/third-parties"]["total"] += 1
-        avisos = A.revisar(FakeApiRevisar(respuestas=r, remoto=True))
+        avisos = A.revisar(FakeApiRevisar(respuestas=r, remoto=True), VIEJA)
         assert avisos == ["1 terceros que el seeder no siembra: PRUEBA - Cliente Nacional"], avisos
 
     def test_revisar_local_no_los_avisa(self):
         r = _como_el_seeder()
         r["/third-parties"]["items"].append({"name": "PRUEBA - Cliente Nacional", "current_balance": 0})
         r["/third-parties"]["total"] += 1
-        assert A.revisar(FakeApiRevisar(respuestas=r)) == []
+        assert A.revisar(FakeApiRevisar(respuestas=r), VIEJA) == []
 
 
 class TestVerificarUsuarios:
@@ -634,3 +740,76 @@ class TestVerificarUsuarios:
                             [{"email": u["email"]} for u in seed.USERS])
         monkeypatch.setattr(seed.SacSeeder, "run", lambda self, **kw: pytest.fail("corrió el seeder"))
         seed.main()
+
+
+class FakeMaterialesApi:
+    """Backend falso para `create_materials`. `/material-kg-profiles` responde
+    como el endpoint real: `items` + `total`, sin paginar, un perfil por
+    material que lo tenga (activo o no)."""
+
+    def __init__(self, existentes, con_perfil):
+        self.dry_run = False
+        self.existentes = list(existentes)
+        self.con_perfil = list(con_perfil)
+        self.posts: list[tuple[str, dict]] = []
+        self.puts: list[tuple[str, dict]] = []
+
+    def existing_by(self, path, key):
+        assert (path, key) == ("/materials", "code")
+        return {c: {"code": c, "id": f"m-{c}", "is_active": True} for c in self.existentes}
+
+    def get(self, path, params=None):
+        if path == "/material-conversion-formulas":
+            return {"items": [], "total": 0}
+        if path == "/material-kg-profiles":
+            items = [{"material_id": f"m-{c}", "compra_regular": True, "willard_world": "none",
+                      "lead_product": "none"} for c in self.con_perfil]
+            return {"items": items, "total": len(items)}
+        raise AssertionError(f"GET inesperado {path}")
+
+    def post(self, path, body, label=""):
+        self.posts.append((path, body))
+        return {"id": f"m-{body.get('code', len(self.posts))}"}
+
+    def put(self, path, body, label=""):
+        self.puts.append((path, body))
+        return {}
+
+    def delete(self, path):
+        raise AssertionError(f"DELETE inesperado {path}")
+
+
+class TestPerfilKgSoloSiFalta:
+    """A8 (plan del corte al 30-nov): el seeder escribe el perfil kg SOLO si el
+    material no tiene uno. El PUT incondicional revertia lo que alguien cambio a
+    mano (SCR-LSB) y podia borrar lo que trae el clonado."""
+
+    CODIGOS = [m[0] for m in seed.MATERIALS]
+
+    def _correr(self, existentes, con_perfil):
+        api = FakeMaterialesApi(existentes, con_perfil)
+        s = seed.SacSeeder(api, "x")
+        s.business_units = {"UN1 Reciclaje Plomo": "un1", "UN2 Maquila Willard": "un2"}
+        s.material_categories = {c: f"cat-{c}" for c in seed.MATERIAL_CATEGORIES}
+        s.create_materials()
+        return api
+
+    def _perfiles(self, api):
+        return [p for p, _ in api.puts if p.startswith("/material-kg-profiles/")]
+
+    def test_con_perfil_no_se_toca(self):
+        api = self._correr(self.CODIGOS, self.CODIGOS)
+        assert self._perfiles(api) == []
+
+    def test_solo_el_que_no_tiene_perfil_recibe_el_del_seeder(self):
+        sin = "PLO-LIN"
+        api = self._correr(self.CODIGOS, [c for c in self.CODIGOS if c != sin])
+        assert api.puts == [(f"/material-kg-profiles/m-{sin}",
+                             {"compra_regular": True, "willard_world": "none", "lead_product": "crudo"})]
+
+    def test_un_material_nuevo_recibe_su_perfil(self):
+        nuevo = "PLO-PUR"
+        api = self._correr([c for c in self.CODIGOS if c != nuevo],
+                           [c for c in self.CODIGOS if c != nuevo])
+        assert [b["code"] for p, b in api.posts if p == "/materials/"] == [nuevo]
+        assert self._perfiles(api) == [f"/material-kg-profiles/m-{nuevo}"]

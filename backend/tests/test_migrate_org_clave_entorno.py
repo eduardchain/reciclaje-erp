@@ -227,7 +227,9 @@ class TestMigrateOrg:
 def _args_otros(script: str, tmp_path: Path) -> list[str]:
     return {
         "seed_sac_org.py": ["--api-url", NADIE_ESCUCHA],
-        "archivar_org_sac.py": ["--modo", "revisar", "--api-url", NADIE_ESCUCHA],
+        # --org-id (A10, corte al 30-nov): sin el, el control cortaria antes de
+        # llegar al login, por otra razon.
+        "archivar_org_sac.py": ["--modo", "revisar", "--org-id", "org-x", "--api-url", NADIE_ESCUCHA],
         "load_sac_opening.py": ["--file", str(tmp_path / "no.xlsx"), "--corte", "2026-10-31",
                                 "--fase", "saldos", "--api-url", NADIE_ESCUCHA],
         # Sin --superuser-email (O3): con required=True y los dos flags, argparse no
