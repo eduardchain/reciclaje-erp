@@ -75,7 +75,8 @@ FILAS_EXCLUIDOS = {
     "comision_entrada_anterior": "§3.1 Sus comisiones del recolector",
     "ajuste_descuadre_entrada_anterior": "§3.1 Sus ajustes de descuadre",
     "entrada_anterior_cerrada_o_anulada": "§3.1 Lo de noviembre anulado o cerrado en diciembre",
-    "traslado_anterior": "§3.1 Lo de noviembre anulado en diciembre (traslado #10 y sus efectos)",
+    "traslado_anterior": ("§3.1 Traslados de noviembre con efecto en diciembre: el #10 anulado el 2-dic y las "
+                          "recepciones o resoluciones en diciembre de los traslados de noviembre en camino"),
     "anulado_sin_remision": "§6 D-B: anulado sin remision, no se copia",
 }
 
@@ -170,6 +171,30 @@ def instante(valor: Any) -> datetime:
 def sha256_de(ruta: Path) -> str:
     import hashlib
     return hashlib.sha256(Path(ruta).read_bytes()).hexdigest()
+
+
+def huella_script() -> dict:
+    """H3 (pasada 1 de QA 2): que el log y el manifiesto digan QUE codigo corrio.
+    El sha256 de este archivo, y el commit si hay git a mano (con «sucio» si el
+    archivo difiere del commit)."""
+    import subprocess
+
+    ruta = Path(__file__).resolve()
+    out = {"archivo": ruta.name, "sha256": sha256_de(ruta), "commit": None, "sucio": None}
+    try:
+        cwd = str(ruta.parent)
+        out["commit"] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd, capture_output=True,
+                                       text=True, check=True).stdout.strip() or None
+        sucio = subprocess.run(["git", "status", "--porcelain", "--", ruta.name], cwd=cwd,
+                               capture_output=True, text=True, check=True).stdout.strip()
+        out["sucio"] = bool(sucio)
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return out
+
+
+def texto_huella(h: dict) -> str:
+    return f"{h['archivo']} sha256 {h['sha256']} commit {h.get('commit')}" + (" (SUCIO)" if h.get("sucio") else "")
 
 
 def escribir_atomico(ruta: Path, datos: Any) -> None:
@@ -744,6 +769,7 @@ class Lector:
             "conteos": {tipo: dict(Counter(estado_doc(tipo, d) for d in docs)) for tipo, docs in detalle.items()},
             "foto": foto,
             "referencia_traslados_anteriores_pendientes": pendientes_nov,
+            "script": huella_script(),
         }
         excl = {"version": VERSION, "origen": {"id": self.origen_id}, "desde": desde, "filas": excluidos}
         return volcado, excl
@@ -848,6 +874,10 @@ def foto_de(api, org_id: str, desde: str) -> dict:
         "kg": {k: str(v) for k, v in kg.items() if v != 0},
         "movimientos_kg": kg_movs,
         "pnl": pnl,
+        "ajustes": [{"id": str(a["id"]), "reason": a.get("reason"), "status": a.get("status"),
+                     "adjustment_type": a.get("adjustment_type"), "total_value": a.get("total_value"),
+                     "date": a.get("date")}
+                    for a in listar(api, "/inventory/adjustments") if dia(a.get("date")) >= desde],
     }
 
 
@@ -855,8 +885,13 @@ def foto_de(api, org_id: str, desde: str) -> dict:
 # §3.4 CLASIFICADOR DE EFECTOS
 # ============================================================================
 
-RE_ENTRADA = re.compile(r"[Ee]ntrada #(\d+)")
-RE_TRASLADO = re.compile(r"[Tt]raslado #(\d+)")
+#: H1 (pasada 1 de QA 2): los textos EXACTOS con que el servidor nombra un
+#: ajuste nacido de un documento (inbound_order.py «Descuadre de entrada #N»,
+#: transfer.py «Merma traslado #N» / «Excedente traslado #N»). Con fullmatch:
+#: un ajuste manual que solo MENCIONE una Entrada o un traslado no es su hijo,
+#: y tiene que detener (§4.9), no excluirse en silencio.
+RE_ENTRADA = re.compile(r"Descuadre de entrada #(\d+)")
+RE_TRASLADO = re.compile(r"(?:Merma|Excedente) traslado #(\d+)")
 
 
 class Clasificador:
@@ -921,12 +956,12 @@ class Clasificador:
         if a is None:
             return None
         razon = a.get("reason") or ""
-        m = RE_ENTRADA.search(razon)
+        m = RE_ENTRADA.fullmatch(razon)
         if m:
             e = self.entrada_num.get(int(m.group(1)))
             if e is not None:
                 return self._doc_entrada(e["id"], "ajuste", str(aj_id), "ajuste_descuadre_entrada_anterior")
-        m = RE_TRASLADO.search(razon)
+        m = RE_TRASLADO.fullmatch(razon)
         if m:
             t = self.traslado_num.get(int(m.group(1)))
             if t is not None:
@@ -1152,10 +1187,16 @@ class Aplicador:
             viejo = {k: self.m2["cabecera"].get(k) for k in cab}
             if viejo != cab:
                 raise SystemExit(f"--retomar: la cabecera del manifiesto del paso 2 no coincide: {viejo} vs {cab}")
+            # N3: un gate viejo no describe lo que va a quedar despues de retomar.
+            gate_viejo = self.m2.pop("gate", None)
+            if gate_viejo:
+                self.m2.setdefault("gates_descartados", []).append(gate_viejo)
+            self.m2["cabecera"].setdefault("scripts_retomar", []).append(huella_script())
         else:
             if self.ruta_m2.exists():
                 raise SystemExit(f"{self.ruta_m2} ya existe: para seguir una copia a medias use --retomar.")
-            self.m2 = {"version": VERSION, "cabecera": {**cab, "iniciado_en": self.ahora()},
+            self.m2 = {"version": VERSION, "cabecera": {**cab, "iniciado_en": self.ahora(),
+                                                        "script": huella_script()},
                        "documentos": {},
                        "referencia_traslados_anteriores_pendientes":
                            volcado.get("referencia_traslados_anteriores_pendientes", [])}
@@ -1319,6 +1360,13 @@ class Aplicador:
             raise Parada(f"Traslado #{d.get('transfer_number')}: antes de «{paso}» la nueva esta en "
                          f"«{actual.get('status')}» (§7). Recibir y resolver no se mandan dos veces.", [m["id_nuevo"]])
         cuerpo = payload_recibir(d, par) if paso == "recibir" else payload_resolver(d, par)
+        if paso == "resolver":
+            # N2: la API no dice si se justifico o se corrigio; se manda «correct»
+            # (los efectos solo dependen de la cantidad final). La tarea de
+            # discrepancia de la nueva queda «corrected» y con la nota de la copia.
+            m.setdefault("declarado", []).append(
+                "resolucion copiada como «correct» con la cantidad final de la archivada: la tarea de "
+                "discrepancia de la nueva queda «corrected» y con la nota de la copia")
         r = self.api.post(f"{RUTA['traslado']}/{m['id_nuevo']}/{'receive' if paso == 'recibir' else 'resolve'}",
                           cuerpo, label=f"{paso} traslado")
         m["pasos"][paso] = {"en": self.ahora(), "adoptado": False}
@@ -1533,9 +1581,18 @@ class Gate:
             self.log(f"    hueco nueva: {h.get('gap_from')}..{h.get('gap_to')} ({h.get('count')} numeros)")
         self.declaradas.append(f"G5: huecos de la nueva {len(huecos_n)} contra {len(huecos_v)} de la archivada (D-C)")
 
-    def g6(self, pnl_v: dict, pnl_n: dict, sedes_tr: dict[str, str], hubo_merma: bool):
+    def g6(self, pnl_v: dict, pnl_n: dict, sedes_tr: dict[str, str], merma_v: Decimal = Decimal(0),
+           merma_n: Decimal = Decimal(0)):
+        """H2: la merma y el excedente de los traslados copiados salen del
+        promedio de cada org y van DECLARADOS; el resto de `adjustment_net` se
+        compara exacto (un descuadre mal copiado falla aunque haya merma)."""
         self.log("== G6 P&L de diciembre")
         exc = self.excluido("pnl")
+        if merma_v != merma_n:
+            linea = f"G6 total merma/excedente de los traslados copiados: archivada {merma_v}, nueva {merma_n} " \
+                    f"(sale del promedio de cada org)"
+            self.declaradas.append(linea)
+            self.log(f"  declarada: {linea}")
         for clave, pv in pnl_v.items():
             if clave == "total":
                 pn, nombre, restar = pnl_n.get("total"), "total", exc
@@ -1554,6 +1611,9 @@ class Gate:
                     continue
                 esperado = dec(valor) - restar.get(campo, Decimal(0))
                 real = dec(pn.get(campo))
+                if clave == "total" and campo == "adjustment_net":
+                    esperado -= merma_v
+                    real -= merma_n
                 if abs(esperado - real) <= Decimal("0.01"):
                     continue
                 linea = f"G6 {nombre} {campo}: archivada {dec(valor)} - excluido {restar.get(campo, Decimal(0))} " \
@@ -1561,7 +1621,7 @@ class Gate:
                 if campo in PNL_DERIVADAS:
                     linea = f"G6 {nombre} {campo} (subtotal: suma lineas declaradas y excluidas, que se " \
                             f"comparan aparte): archivada {dec(valor)}, nueva {real}"
-                if campo in PNL_DECLARADAS or campo in PNL_DERIVADAS or (hubo_merma and campo == "adjustment_net"):
+                if campo in PNL_DECLARADAS or campo in PNL_DERIVADAS:
                     self.declaradas.append(linea)
                     self.log(f"  declarada: {linea}")
                 else:
@@ -1578,6 +1638,22 @@ class Gate:
                 malos += 1
                 self.falla(f"G2b tercero {i}: corrido {corrido} vs vivo {r.get('current_balance')}")
         self.log(f"  terceros revisados: {len(terceros)}, diferencias: {malos}")
+
+
+def merma_traslados(ajustes: list[dict], numeros: set[int], desde: str) -> Decimal:
+    """H2: el valor (con signo, como `adjustment_net`) de la merma y el
+    excedente de los traslados `numeros`: ajustes confirmados desde `desde`
+    con el texto EXACTO del servidor. Sale del promedio de cada org."""
+    total = Decimal(0)
+    for a in ajustes:
+        m = RE_TRASLADO.fullmatch(a.get("reason") or "")
+        if not m or int(m.group(1)) not in numeros:
+            continue
+        if a.get("status") != "confirmed" or dia(a.get("date")) < desde:
+            continue
+        signo = 1 if a.get("adjustment_type") == "increase" else -1
+        total += signo * dec(a.get("total_value"))
+    return total
 
 
 def leer_archivada_viva(api, volcado) -> dict[str, dict]:
@@ -1600,6 +1676,23 @@ def creados_despues(api, instante_archivado: datetime) -> list[str]:
     return out
 
 
+def cabecera_gate(origen: str, nueva: str, sha_volcado: str, n_excluidos: int, volcado: dict,
+                  huella: dict) -> list[str]:
+    """La cabecera del log. archivar_org_sac.verificar_baja_final_paso2 lee
+    «origen:» y «nueva:» de las primeras 6 lineas: no se mueven de lugar. H3:
+    el codigo que corrio el gate, y el que leyo el volcado."""
+    leido = volcado.get("script") or {}
+    return [
+        "GATE PASO 2 (plan-sac-copiar-diciembre §9)",
+        f"origen: {origen}",
+        f"nueva: {nueva}",
+        f"script: {texto_huella(huella)}",
+        f"volcado: {sha_volcado} (leido con {leido.get('sha256')} commit {leido.get('commit')})",
+        f"excluidos: {n_excluidos} filas",
+        f"desde: {volcado['desde']}  corrido en: {datetime.now(ZONA).isoformat()}",
+    ]
+
+
 def correr_gate(api, volcado, sha_volcado, excluidos, m1, ruta_m2: Path, ruta_log: Path) -> int:
     m2 = json.loads(Path(ruta_m2).read_text())
     cab = m2["cabecera"]
@@ -1607,12 +1700,9 @@ def correr_gate(api, volcado, sha_volcado, excluidos, m1, ruta_m2: Path, ruta_lo
         raise SystemExit("El volcado no es el que registro el manifiesto del paso 2.")
     origen, nueva = cab["org_origen"], cab["org_nueva"]
     g = Gate(volcado, excluidos, m1, m2)
-    g.log("GATE PASO 2 (plan-sac-copiar-diciembre §9)")
-    g.log(f"origen: {origen}")
-    g.log(f"nueva: {nueva}")
-    g.log(f"volcado: {sha_volcado}")
-    g.log(f"excluidos: {len(excluidos['filas'])} filas")
-    g.log(f"desde: {volcado['desde']}  corrido en: {datetime.now(ZONA).isoformat()}")
+    huella = huella_script()
+    for linea in cabecera_gate(origen, nueva, sha_volcado, len(excluidos["filas"]), volcado, huella):
+        g.log(linea)
 
     api.org_id = origen
     fv = foto_de(api, origen, volcado["desde"])
@@ -1641,9 +1731,10 @@ def correr_gate(api, volcado, sha_volcado, excluidos, m1, ruta_m2: Path, ruta_lo
     g.comparar_deltas("G4", "kg", fv["kg"], fn["kg"], fv, fn)
     g.g5(tal_v, tal_n)
     sedes = {k: g.tr.mapas["bodega"].get(k) for k in fv["pnl"] if k != "total"}
-    hubo_merma = any("traslado" in (m.get("notes") or "").lower() and m.get("reference_type") == "adjustment"
-                     for m in fn["movimientos_inventario"])
-    g.g6(fv["pnl"], fn["pnl"], sedes, hubo_merma)
+    nums_v = {t["transfer_number"] for t in volcado["documentos"]["traslado"]}
+    nums_n = {v["numero_nuevo"] for v in m2["documentos"].values() if v["tipo"] == "traslado"}
+    g.g6(fv["pnl"], fn["pnl"], sedes, merma_traslados(fv["ajustes"], nums_v, volcado["desde"]),
+         merma_traslados(fn["ajustes"], nums_n, volcado["desde"]))
     g.log("== G7 creado en la archivada despues del archivado")
     if despues:
         for x in despues:
@@ -1654,13 +1745,17 @@ def correr_gate(api, volcado, sha_volcado, excluidos, m1, ruta_m2: Path, ruta_lo
     for v in m2["documentos"].values():
         for a in v.get("avisos") or []:
             g.log(f"  {v['tipo']} #{v.get('numero_viejo')} -> nuevo #{v.get('numero_nuevo')}: {a}")
+    for v in m2["documentos"].values():
+        for d in v.get("declarado") or []:
+            g.declaradas.append(f"{v['tipo']} #{v.get('numero_viejo')} -> nuevo #{v.get('numero_nuevo')}: {d}")
     g.log("== Declaradas")
     for d in g.declaradas:
         g.log(f"  {d}")
     g.log(f"RESULTADO: {len(g.fallas)} fallas")
     Path(ruta_log).write_text("\n".join(g.lineas) + "\n")
     m2["gate"] = {"log": str(ruta_log), "sha256": sha256_de(Path(ruta_log)), "fallas": len(g.fallas),
-                  "org_origen": origen, "org_nueva": nueva, "corrido_en": datetime.now(ZONA).isoformat()}
+                  "org_origen": origen, "org_nueva": nueva, "corrido_en": datetime.now(ZONA).isoformat(),
+                  "script": huella}
     escribir_atomico(Path(ruta_m2), m2)
     print("\n".join(g.lineas))
     return EXIT_GATE if g.fallas else 0

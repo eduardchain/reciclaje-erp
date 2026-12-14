@@ -479,6 +479,29 @@ class TestAplicar:
         # El de la misma sede nace recibido: no se le manda recibir.
         assert len(recibir) == 2
 
+    def test_n2_la_resolucion_queda_declarada_en_el_manifiesto(self, tmp_path):
+        api = FakeNueva()
+        t = traslado(2, "11071", status="received", recibido="90.0000", resuelto="95.0000")
+        rec = {"T2": {"recibir": "2026-12-04T10:00:00-05:00", "resolver": "2026-12-05T10:00:00-05:00"}}
+        aplicador(tmp_path, api, volcado(traslados=[t], recepciones=rec)).correr()
+        (d,) = leer_m2(tmp_path)["documentos"]["traslado:T2"]["declarado"]
+        assert "correct" in d and "corrected" in d
+
+    def test_n3_retomar_quita_el_gate_viejo(self, tmp_path):
+        api = FakeNueva()
+        v = volcado(entradas=[entrada(1, "16530")])
+        aplicador(tmp_path, api, v).correr()
+        m = leer_m2(tmp_path)
+        m["gate"] = {"sha256": "viejo", "fallas": 0}
+        (tmp_path / "m2.json").write_text(json.dumps(m))
+        aplicador(tmp_path, api, v, retomar=True).correr()
+        m = leer_m2(tmp_path)
+        assert "gate" not in m and m["gates_descartados"] == [{"sha256": "viejo", "fallas": 0}]
+
+    def test_h3_el_manifiesto_dice_que_codigo_copio(self, tmp_path):
+        aplicador(tmp_path, FakeNueva(), volcado(entradas=[entrada(1, "16530")])).correr()
+        assert leer_m2(tmp_path)["cabecera"]["script"]["sha256"] == C.sha256_de(pathlib.Path(C.__file__))
+
     def test_intra_sede_que_en_la_nueva_nace_en_transito_detiene(self, tmp_path):
         api = FakeNueva()  # sin pares intra: la nueva no tiene la sede configurada
         t = traslado(3, "11072", status="received", dos_pasos=False, recibido="100.0000")
@@ -667,6 +690,29 @@ class TestExcluidos:
         assert f["efectos"]["materiales"] == {"M1|W1": "-3.0"}
         assert f["efectos"]["pnl"] == {"adjustment_net": "-1000.5"}
 
+    @pytest.mark.parametrize("razon", ["Ajuste manual por entrada #208 mal pesada", "descuadre de entrada #208",
+                                       "Descuadre de entrada #208 (corregido)", "Ajuste merma traslado #10"])
+    def test_h1_un_ajuste_que_solo_menciona_la_entrada_detiene(self, razon):
+        aj = {"id": "AJ9", "adjustment_number": 300, "date": "2026-12-09T07:00:00-05:00",
+              "adjustment_type": "decrease", "total_value": 10, "reason": razon, "status": "confirmed"}
+        t10 = {**traslado(10, "10931"), "dispatch_date": "2026-11-02T07:00:00-05:00"}
+        c = _clasificador([self.E_NOV], [self.P_NOV], ajustes=[aj], traslados=[t10])
+        mov = {"reference_type": "adjustment", "reference_id": "AJ9", "material_id": "M1", "warehouse_id": "W1",
+               "quantity": -1.0, "created_at": "2026-12-09T10:00:00-05:00"}
+        with pytest.raises(C.Parada, match="§3.1"):
+            c.excluidos(_foto(movs=[mov]))
+
+    @pytest.mark.parametrize("razon", ["Merma traslado #10", "Excedente traslado #10"])
+    def test_h1_la_merma_de_un_traslado_de_noviembre_va_a_su_fila(self, razon):
+        aj = {"id": "AJ8", "adjustment_number": 301, "date": "2026-12-03T07:00:00-05:00",
+              "adjustment_type": "decrease", "total_value": 10, "reason": razon, "status": "confirmed"}
+        t10 = {**traslado(10, "10931"), "dispatch_date": "2026-11-02T07:00:00-05:00"}
+        c = _clasificador([self.E_NOV], [self.P_NOV], ajustes=[aj], traslados=[t10])
+        mov = {"reference_type": "adjustment", "reference_id": "AJ8", "material_id": "M1", "warehouse_id": "W1",
+               "quantity": -1.0, "created_at": "2026-12-03T10:00:00-05:00"}
+        (f,) = c.excluidos(_foto(movs=[mov]))
+        assert (f["tipo"], f["fila"], f["origen"]["numero"]) == ("ajuste", "traslado_anterior", 10)
+
     def test_t12_pago_de_contado_de_compra_excluida(self):
         mm = {"id": "MM1", "movement_number": 142, "movement_type": "payment_to_supplier", "purchase_id": "PNOV",
               "account_id": "K1", "amount": "201600", "status": "confirmed", "date": "2026-12-01T07:00:00-05:00"}
@@ -782,9 +828,52 @@ class TestGate:
                                      "pnl": {"adjustment_net": "-370301.6"}}}])
         pv = {"total": {"adjustment_net": -370301.6, "transformation_profit": -100.0, "sales_revenue": 0.0}}
         pn = {"total": {"adjustment_net": 0.0, "transformation_profit": -90.0, "sales_revenue": 5.0}}
-        g.g6(pv, pn, {}, hubo_merma=False)
+        g.g6(pv, pn, {})
         assert len(g.fallas) == 1 and "sales_revenue" in g.fallas[0]
         assert any("transformation_profit" in d for d in g.declaradas)
+
+    FILA_DESCUADRE = {"tipo": "ajuste", "id_viejo": "A1", "fila": "ajuste_descuadre_entrada_anterior",
+                      "efectos": {"terceros": {}, "cuentas": {}, "materiales": {}, "kg": {},
+                                  "pnl": {"adjustment_net": "-370301.6"}}}
+
+    def test_h2_merma_presente_no_tapa_un_descuadre_distinto(self):
+        # Archivada: -370.301,6 excluido + merma -1.000 + un descuadre copiado de -50.
+        # Nueva: merma -1.200 (otro promedio) y el descuadre copiado mal (-80).
+        g = self._gate([self.FILA_DESCUADRE])
+        pv = {"total": {"adjustment_net": -370301.6 - 1000 - 50}}
+        pn = {"total": {"adjustment_net": -1200 - 80}}
+        g.g6(pv, pn, {}, merma_v=C.Decimal("-1000"), merma_n=C.Decimal("-1200"))
+        assert len(g.fallas) == 1 and "adjustment_net" in g.fallas[0]
+
+    def test_h2_la_merma_sola_se_declara(self):
+        g = self._gate([self.FILA_DESCUADRE])
+        pv = {"total": {"adjustment_net": -370301.6 - 1000 - 50}}
+        pn = {"total": {"adjustment_net": -1200 - 50}}
+        g.g6(pv, pn, {}, merma_v=C.Decimal("-1000"), merma_n=C.Decimal("-1200"))
+        assert g.fallas == []
+        assert any("merma" in d for d in g.declaradas)
+
+    def test_h2_merma_solo_por_el_texto_exacto_y_los_traslados_copiados(self):
+        aj = [{"reason": "Merma traslado #110", "status": "confirmed", "adjustment_type": "decrease",
+               "total_value": 100, "date": "2026-12-05T07:00:00-05:00"},
+              {"reason": "Excedente traslado #110", "status": "confirmed", "adjustment_type": "increase",
+               "total_value": 30, "date": "2026-12-05T07:00:00-05:00"},
+              {"reason": "Merma traslado #10", "status": "confirmed", "adjustment_type": "decrease",
+               "total_value": 999, "date": "2026-12-05T07:00:00-05:00"},
+              {"reason": "Ajuste por merma traslado #110", "status": "confirmed", "adjustment_type": "decrease",
+               "total_value": 7, "date": "2026-12-05T07:00:00-05:00"},
+              {"reason": "Merma traslado #110", "status": "annulled", "adjustment_type": "decrease",
+               "total_value": 5, "date": "2026-12-05T07:00:00-05:00"}]
+        assert C.merma_traslados(aj, {110}, DESDE) == C.Decimal("-70")
+
+    def test_h3_la_cabecera_del_log_dice_que_codigo_corrio(self):
+        h = C.huella_script()
+        assert h["sha256"] == C.sha256_de(pathlib.Path(C.__file__))
+        lineas = C.cabecera_gate(ORIGEN, NUEVA, "sha-v", 3, {"desde": DESDE, "script": h}, h)
+        assert lineas[3].startswith("script: copiar_diciembre_sac.py sha256 " + h["sha256"])
+        # archivar_org_sac lee origen y nueva de las primeras 6 lineas.
+        cab = dict(x.split(": ", 1) for x in lineas[:6] if ": " in x)
+        assert (cab["origen"], cab["nueva"]) == (ORIGEN, NUEVA)
 
     def test_foto_contra_eventos(self):
         foto = {"delta_terceros": {"P1": "-10"}, "delta_cuentas": {}, "nombres": {"P1": "PEDRO"},
