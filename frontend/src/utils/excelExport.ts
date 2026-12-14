@@ -136,7 +136,7 @@ const ASSET_ORDER = [
   "cash_and_bank", "inventory_liquidated",
   "customers_receivable", "supplier_advances", "service_provider_advances",
   "liability_advances", "investor_receivable", "loans_receivable",
-  "provision_funds", "prepaid_expenses", "tax_advances", "fixed_assets",
+  "provision_funds", "prepaid_expenses", "tax_advances", "generic_receivable", "fixed_assets",
 ];
 
 const LIABILITY_ORDER = [
