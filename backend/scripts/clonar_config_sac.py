@@ -19,8 +19,18 @@ Cuatro modos, uno por corrida:
                 id. Sale con exit 4 si queda una diferencia no declarada.
   --manifiesto  Solo GET contra el destino. Escribe el manifiesto de la ronda
                 (§9.2): corte, sha256 del libro y del JSON, ids de las dos orgs,
-                instante del archivado (C11) y, por entidad, la llave natural
-                con el id viejo y el nuevo, tambien de lo sembrado (C12c).
+                instante del archivado DEL ORIGEN (C11) y, por entidad, la llave
+                natural con el id viejo y el nuevo, tambien de lo sembrado
+                (C12c). Desde la segunda ronda, el instante de la archivada de
+                esa ronda va aparte, en `ronda_anterior_archivada_en`.
+
+El instante del origen (D1 de la pasada 2 de QA 2): desde la segunda ronda el
+origen ya esta archivado y su nombre, «SAC (archivada AAAA-MM-DD HHMMSS)», lo
+armo archivar_org_sac.nombre_archivada con la hora de Bogota de ese instante.
+--leer (si recibe --archivado-en) y --manifiesto comparan el instante dado
+contra ese nombre y salen con exit 2 si no coincide. Limite conocido: el nombre
+tiene resolucion de 1 s, asi que dos instantes dentro del mismo segundo pasan
+los dos.
 
 Orden en una ronda (§6 y §7): --leer ANTES de crear la org nueva; --aplicar y
 --comparar DESPUES de la provision del seeder y antes de «resto»; el
@@ -33,7 +43,6 @@ Lo que NO se clona, y por que (va declarado en --comparar):
     servicio crearia una segunda con el mismo nombre. Ver SITIOS_DE_SISTEMA.
   - Las entidades de sistema ([Impuestos], [Retenciones], [Prepago]): el
     listado de terceros no las devuelve; nacen solas.
-  - Las marcas de recolector: las pone marcar_recolector.py por regla (#129).
   - El precio del plomo: lo pone la carga. Las cuentas kg: el seeder.
   - Los terceros inactivos del origen (D2 copia los activos).
 
@@ -52,8 +61,10 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import archivar_org_sac as archivar  # noqa: E402  (el nombre de la archivada, D1)
 import seed_sac_org as seed  # noqa: E402
 from load_sac_opening import clave as clave_nombre  # noqa: E402  (la MISMA llave del cargador)
 
@@ -62,6 +73,9 @@ from app.utils.name_match import _significant, name_match_kind  # noqa: E402  (#
 
 VERSION_VOLCADO = 1
 EXIT_DIFERENCIAS = 4
+EXIT_INSTANTE = 2
+#: La zona con que archivar_org_sac.py arma el nombre de la archivada (su main).
+ZONA_ARCHIVADO = ZoneInfo("America/Bogota")
 
 # ============================================================================
 # DECLARACIONES
@@ -1465,9 +1479,42 @@ def _norm_valor(v: Any) -> Any:
 # ============================================================================
 
 
+def instante(valor: str, opcion: str) -> datetime:
+    """Un instante ISO CON zona (C11). Sin zona no se sabe que dia y hora es."""
+    try:
+        d = datetime.fromisoformat(valor)
+    except ValueError:
+        raise SystemExit(f"{opcion}: «{valor}» no es un instante ISO (AAAA-MM-DDTHH:MM:SS-05:00).")
+    if d.tzinfo is None:
+        raise SystemExit(f"{opcion} necesita la zona horaria (por ejemplo -05:00).")
+    return d
+
+
+def verificar_instante_del_origen(nombre_origen: str, archivado_en: datetime) -> None:
+    """D1 (pasada 2 de QA 2): el instante dado tiene que ser el del archivado
+    del ORIGEN, no el de la archivada de otra ronda. Se ata a un dato del origen:
+    su nombre lo armo archivar_org_sac.nombre_archivada con la hora de Bogota de
+    ese mismo instante. Resolucion de 1 s (limite conocido)."""
+    esperado = archivar.nombre_archivada(archivado_en.astimezone(ZONA_ARCHIVADO))
+    if nombre_origen == esperado:
+        logging.info(f"Instante del origen {archivado_en.isoformat()}: coincide con «{nombre_origen}».")
+        return
+    if not nombre_origen.startswith(archivar.PREFIJO_ARCHIVADA):
+        motivo = f"el origen se llama «{nombre_origen}», o sea que no esta archivado"
+    else:
+        motivo = f"el origen se llama «{nombre_origen}» y ese instante daria «{esperado}»"
+    logging.error(
+        f"--archivado-en no es el instante del archivado del origen: {motivo}. Copiar el instante "
+        "(«instante …») del archivar.log sellado de la ronda que archivo el origen. Si el origen se "
+        "renombro a mano, o se restauro y se volvio a archivar, vale el de ese ultimo archivado. "
+        "No se sigue.")
+    raise SystemExit(EXIT_INSTANTE)
+
+
 def armar_manifiesto(origen: dict, sha_json: str, destino: dict, eq: Equivalencias,
                      corte: date, libro: Path, archivado_en: datetime,
-                     distintos: Optional[Distintos] = None) -> tuple[dict, list[str]]:
+                     distintos: Optional[Distintos] = None,
+                     ronda_anterior_archivada_en: Optional[datetime] = None) -> tuple[dict, list[str]]:
     so, sd = origen["secciones"], destino["secciones"]
     secciones: dict[str, list[dict]] = {}
     sin_par: list[str] = []
@@ -1509,7 +1556,11 @@ def armar_manifiesto(origen: dict, sha_json: str, destino: dict, eq: Equivalenci
         "volcado": {"sha256": sha_json, "leido_en": origen.get("leido_en")},
         "org_origen": origen["org"],
         "org_nueva": destino["org"],
+        # El del ORIGEN, siempre (C11, D1): el paso 2 mide desde aca lo que se
+        # registro en la archivada.
         "archivado_en": archivado_en.isoformat(),
+        "ronda_anterior_archivada_en": (ronda_anterior_archivada_en.isoformat()
+                                        if ronda_anterior_archivada_en else None),
         "equivalencias": eq.original,
         "distintos": sorted(sorted(p) for p in (distintos or Distintos()).pares),
         "secciones": secciones,
@@ -1565,7 +1616,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--informe", help="Con --comparar: escribe el resultado en este JSON")
     p.add_argument("--libro", help="Con --manifiesto: el libro de la ronda (se estampa su sha256)")
     p.add_argument("--corte", help="Con --manifiesto: fecha de corte, AAAA-MM-DD")
-    p.add_argument("--archivado-en", help="Con --manifiesto: instante del archivado (ISO con zona, C11)")
+    p.add_argument("--archivado-en", help="Instante del archivado DEL ORIGEN (ISO con zona, C11). Obligatorio con "
+                                          "--manifiesto. Con --leer, verifica que el origen leido sea esa archivada")
+    p.add_argument("--ronda-anterior-archivada-en",
+                   help="Con --manifiesto: instante en que esta ronda archivo la «SAC» de la ronda anterior (D1)")
     p.add_argument("--salida", help="Con --manifiesto: donde escribirlo")
     p.add_argument("--api-url", default=seed.BASE_URL)
     p.add_argument("--superuser-email", default=os.environ.get("SEED_SU_EMAIL"))
@@ -1584,12 +1638,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         faltan = [n for n in ("libro", "corte", "archivado_en", "salida") if not getattr(args, n)]
         if faltan:
             raise SystemExit(f"--manifiesto necesita {', '.join('--' + f.replace('_', '-') for f in faltan)}")
-        archivado = datetime.fromisoformat(args.archivado_en)
-        if archivado.tzinfo is None:
-            raise SystemExit("--archivado-en necesita la zona horaria (por ejemplo -05:00).")
         date.fromisoformat(args.corte)  # valida AAAA-MM-DD antes de leer nada
         if Path(args.salida).exists():
             raise SystemExit(f"{args.salida} ya existe: el manifiesto de una ronda no se pisa.")
+    if args.archivado_en:
+        if not (args.leer or args.manifiesto):
+            raise SystemExit("--archivado-en va solo con --leer o --manifiesto.")
+        instante(args.archivado_en, "--archivado-en")
+    if args.ronda_anterior_archivada_en:
+        if not args.manifiesto:
+            raise SystemExit("--ronda-anterior-archivada-en va solo con --manifiesto.")
+        instante(args.ronda_anterior_archivada_en, "--ronda-anterior-archivada-en")
     if not args.superuser_email or not args.superuser_password:
         raise SystemExit("Faltan credenciales: SEED_SU_EMAIL / SEED_SU_PASSWORD en el entorno")
 
@@ -1636,6 +1695,9 @@ def correr(api, args) -> int:
         if ruta.exists():
             raise SystemExit(f"{ruta} ya existe: el volcado de una ronda no se pisa. Use otro nombre.")
         cfg = leer_config(api, args.org_id)
+        if getattr(args, "archivado_en", None):
+            # D1: antes de escribir el volcado y, en la ronda, antes de archivar.
+            verificar_instante_del_origen(cfg["org"]["nombre"], instante(args.archivado_en, "--archivado-en"))
         sha = escribir_volcado(cfg, ruta, getattr(args, "api_url", ""))
         n = {k: len(v) for k, v in cfg["secciones"].items() if k != "settings"}
         logging.info(f"Volcado de «{cfg['org']['nombre']}» ({cfg['org']['id']}) en {ruta}")
@@ -1676,9 +1738,20 @@ def correr(api, args) -> int:
         logging.info("--comparar: 0 diferencias no declaradas")
         return 0
 
+    archivado = instante(args.archivado_en, "--archivado-en")
+    anterior_txt = getattr(args, "ronda_anterior_archivada_en", None)
+    anterior = instante(anterior_txt, "--ronda-anterior-archivada-en") if anterior_txt else None
+    if origen["org"]["nombre"].startswith(archivar.PREFIJO_ARCHIVADA):
+        # El origen ya estaba archivado al leerlo: segunda ronda o siguiente.
+        verificar_instante_del_origen(origen["org"]["nombre"], archivado)
+    elif anterior is not None:
+        logging.error(f"El volcado es de «{origen['org']['nombre']}», sin archivar al leerlo: esta ronda "
+                      "archivo el origen y su instante va en --archivado-en, sin "
+                      "--ronda-anterior-archivada-en. No se sigue.")
+        raise SystemExit(EXIT_INSTANTE)
     manifiesto, sin_par = armar_manifiesto(
         origen, sha, destino, eq, date.fromisoformat(args.corte), Path(args.libro),
-        datetime.fromisoformat(args.archivado_en), distintos)
+        archivado, distintos, anterior)
     Path(args.salida).write_text(json.dumps(manifiesto, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
                                  encoding="utf-8")
     logging.info(f"Manifiesto en {args.salida} (sha256 {sha256_de(Path(args.salida))})")

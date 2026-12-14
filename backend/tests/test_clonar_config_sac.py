@@ -719,7 +719,7 @@ def escenario():
 def _args(tmp_path, **kw):
     base = dict(leer=False, aplicar=False, comparar=False, manifiesto=False, json=str(tmp_path / "v.json"),
                 equivalencias=None, distintos=None, informe=None, fundir_duplicados=True, api_url="http://fake",
-                libro=None, corte=None, archivado_en=None, salida=None)
+                libro=None, corte=None, archivado_en=None, ronda_anterior_archivada_en=None, salida=None)
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -1454,6 +1454,7 @@ def test_manifiesto_trae_lo_que_pide_el_paso_2(tmp_path):
     assert _manifiesto(e, tmp_path) == 0
     m = json.loads((tmp_path / "m.json").read_text())
     assert m["archivado_en"] == "2026-12-14T12:33:31.638677-05:00"          # C11
+    assert m["ronda_anterior_archivada_en"] is None                         # D1: sin ronda anterior
     assert m["libro"]["sha256"] == C.sha256_de(tmp_path / "libro.xlsx")
     assert m["volcado"]["sha256"] == (tmp_path / "v.json.sha256").read_text().split()[0]
     assert m["org_origen"]["id"] == e.o and m["org_nueva"]["id"] == e.d
@@ -1491,6 +1492,108 @@ def test_manifiesto_exige_zona_y_no_se_pisa(tmp_path, monkeypatch):
     (tmp_path / "m.json").write_text("{}")
     with pytest.raises(SystemExit, match="no se pisa"):
         C.main(base + ["--archivado-en", "2026-12-14T12:33:31-05:00"])
+
+
+# ============================================================================
+# D1 (pasada 2 de QA 2): el instante del archivado es el del ORIGEN
+# ============================================================================
+# El origen del escenario se llama «SAC (archivada 2026-12-14 123331)»: lo
+# armo archivar_org_sac.nombre_archivada con la hora de Bogota del instante.
+
+INST_ORIGEN = "2026-12-14T12:33:31.638677-05:00"
+INST_RONDA = "2026-12-14T12:34:10.000001-05:00"
+
+
+@pytest.mark.parametrize("valor", [
+    INST_ORIGEN,
+    "2026-12-14T17:33:31.638677+00:00",   # el mismo instante en UTC: se pasa a Bogota antes de comparar
+    "2026-12-14T12:33:31.000001-05:00",   # limite conocido: mismo segundo, resolucion de 1 s
+])
+def test_leer_con_el_instante_del_origen_pasa_y_solo_hace_get(tmp_path, valor):
+    e = escenario()
+    assert C.correr(e.b, _args(tmp_path, leer=True, org_id=e.o, archivado_en=valor)) == 0
+    assert (tmp_path / "v.json").exists()
+    assert _escrituras(e.b) == []
+
+
+@pytest.mark.parametrize("valor", [
+    "2026-12-14T12:33:32.638677-05:00",   # un segundo despues
+    "2026-12-14T12:33:30.638677-05:00",   # un segundo antes
+    "2026-12-14T12:33:31.638677+00:00",   # la misma hora de reloj, otra zona
+])
+def test_leer_con_otro_instante_sale_con_2_sin_volcado_ni_escrituras(tmp_path, caplog, valor):
+    e = escenario()
+    with pytest.raises(SystemExit) as ex:
+        C.correr(e.b, _args(tmp_path, leer=True, org_id=e.o, archivado_en=valor))
+    assert ex.value.code == C.EXIT_INSTANTE == 2
+    assert not (tmp_path / "v.json").exists()
+    assert _escrituras(e.b) == []
+    assert "Copiar el instante" in caplog.text and "SAC (archivada 2026-12-14 123331)" in caplog.text
+
+
+def test_leer_con_instante_sobre_un_origen_sin_archivar_sale_con_2(tmp_path, caplog):
+    """Origen restaurado o renombrado a mano: no hay instante que verificar."""
+    e = escenario()
+    e.b.orgs[e.o]["name"] = "SAC"
+    with pytest.raises(SystemExit) as ex:
+        C.correr(e.b, _args(tmp_path, leer=True, org_id=e.o, archivado_en=INST_ORIGEN))
+    assert ex.value.code == 2
+    assert "no esta archivado" in caplog.text and not (tmp_path / "v.json").exists()
+
+
+def test_manifiesto_lleva_el_instante_del_origen_y_aparte_el_de_la_ronda(tmp_path):
+    e = escenario()
+    _ronda(e, tmp_path)
+    assert _manifiesto(e, tmp_path, archivado_en=INST_ORIGEN, ronda_anterior_archivada_en=INST_RONDA) == 0
+    m = json.loads((tmp_path / "m.json").read_text())
+    assert m["archivado_en"] == INST_ORIGEN
+    assert m["ronda_anterior_archivada_en"] == INST_RONDA
+
+
+def test_manifiesto_con_el_instante_de_la_ronda_en_vez_del_origen_sale_con_2(tmp_path):
+    """El defecto de D1: pasar el instante de la archivada de la ronda como si
+    fuera el del origen. Se ve contra el nombre del origen del volcado."""
+    e = escenario()
+    _ronda(e, tmp_path)
+    with pytest.raises(SystemExit) as ex:
+        _manifiesto(e, tmp_path, archivado_en=INST_RONDA)
+    assert ex.value.code == 2
+    assert not (tmp_path / "m.json").exists()
+
+
+def test_manifiesto_de_un_origen_leido_sin_archivar(tmp_path):
+    """Ronda que archiva el origen: el volcado se leyo con el nombre «SAC», el
+    instante es el de esta ronda y no lleva ronda anterior."""
+    e = escenario()
+    e.b.orgs[e.o]["name"] = "SAC"
+    _ronda(e, tmp_path)
+    assert _manifiesto(e, tmp_path, archivado_en=INST_RONDA) == 0
+    m = json.loads((tmp_path / "m.json").read_text())
+    assert m["archivado_en"] == INST_RONDA and m["ronda_anterior_archivada_en"] is None
+    (tmp_path / "m.json").unlink()
+    with pytest.raises(SystemExit) as ex:
+        _manifiesto(e, tmp_path, archivado_en=INST_RONDA, ronda_anterior_archivada_en=INST_RONDA)
+    assert ex.value.code == 2 and not (tmp_path / "m.json").exists()
+
+
+@pytest.mark.parametrize("extra, texto", [
+    (["--manifiesto", "--archivado-en", INST_ORIGEN, "--ronda-anterior-archivada-en", "2026-12-14T12:34:10"],
+     "zona"),
+    (["--leer", "--ronda-anterior-archivada-en", INST_RONDA], "solo con --manifiesto"),
+    (["--aplicar", "--archivado-en", INST_ORIGEN], "solo con --leer o --manifiesto"),
+    (["--leer", "--archivado-en", "2026-12-14T12:33:31"], "zona"),
+])
+def test_main_valida_los_instantes_antes_de_entrar(tmp_path, monkeypatch, extra, texto):
+    monkeypatch.setenv("SEED_SU_EMAIL", "x@y")
+    monkeypatch.setenv("SEED_SU_PASSWORD", "z")
+    libro = tmp_path / "l.xlsx"
+    libro.write_bytes(b"1")
+    # Puerto cerrado: si una validacion faltara (plantado), el login falla sin
+    # tocar ningun backend vivo.
+    base = ["--org-id", "o", "--json", str(tmp_path / "v.json"), "--libro", str(libro),
+            "--corte", "2026-11-30", "--salida", str(tmp_path / "m.json"), "--api-url", "http://127.0.0.1:9"]
+    with pytest.raises(SystemExit, match=texto):
+        C.main(extra + base)
 
 
 # ============================================================================

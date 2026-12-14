@@ -13,6 +13,10 @@ Lo que se mide:
     conciliar; el manifiesto va despues de conciliar, con el instante del
     archivado (C11) y el id de la org nueva leidos de los logs;
   - sin --evidencia no arranca, y una carpeta con volcado no se reusa;
+  - D1 (pasada 2 de QA 2): sin --archivar-origen hace falta
+    --origen-archivado-en (con zona), que va al --leer del paso 0 y al
+    manifiesto como el instante del origen; el de la archivada de la ronda va
+    aparte. Con --archivar-origen se rechaza;
   - los argumentos despues de «--» van al cargador y a nadie mas;
   - si un paso falla, la ronda se detiene ahi (set -e).
 """
@@ -45,6 +49,10 @@ NUEVA = "aa117981-b456-46eb-9da3-7d72cd706cf6"
 
 ORIGEN = "87e5d751-d242-4aca-98a0-374b23df152b"
 
+#: Instante del archivado del origen (D1): distinto del de la ronda (12:33:31).
+ORIGEN_INST = "2026-12-14T12:30:05.123456-05:00"
+RONDA_INST = "2026-12-14T12:33:31.638677-05:00"
+
 
 @pytest.fixture
 def ronda(tmp_path):
@@ -60,7 +68,7 @@ def ronda(tmp_path):
 
     evid = tmp_path / "ronda1"
 
-    def correr(*args, falla=None, codigo=1, sin_instante=False, evidencia=True):
+    def correr(*args, falla=None, codigo=1, sin_instante=False, evidencia=True, instante_origen=True):
         env = dict(os.environ, RONDA_LOG=str(log), NUEVA=NUEVA, RONDA_EXIT=str(codigo))
         if falla:
             env["RONDA_FALLA"] = falla
@@ -69,6 +77,9 @@ def ronda(tmp_path):
         if evidencia and "--origen-id" in args:
             i = args.index("--origen-id") + 2
             args = (*args[:i], "--evidencia", str(evid), *args[i:])
+        if instante_origen and "--origen-id" in args and "--archivar-origen" not in args:
+            i = args.index("--origen-id") + 2
+            args = (*args[:i], "--origen-archivado-en", ORIGEN_INST, *args[i:])
         r = subprocess.run(["bash", str(raiz / "scripts" / "ronda_remota.sh"),
                             "http://127.1:8011", "libro.xlsx", "2026-11-30", "informe.md", *args],
                            capture_output=True, text=True, env=env)
@@ -104,7 +115,7 @@ def test_el_orden_con_el_clonado_y_el_manifiesto(ronda):
         f"{carga} --fase saldos",
         f"{carga} --fase resto",
         f"scripts/archivar_org_sac.py --modo revisar --org-id {ORIGEN} --api-url http://127.1:8011",
-        f"{clonar} --leer --org-id {ORIGEN}",
+        f"{clonar} --leer --org-id {ORIGEN} --archivado-en {ORIGEN_INST}",
         f"scripts/archivar_org_sac.py --modo archivar --apply --origen-id {ORIGEN} --api-url http://127.1:8011",
         "scripts/seed_sac_org.py --apply --org-vacia --api-url http://127.1:8011",
         f"{carga} --fase saldos --apply",
@@ -115,9 +126,10 @@ def test_el_orden_con_el_clonado_y_el_manifiesto(ronda):
         f"{carga} --conciliar --salida informe.md",
         f"{clonar} --comparar --org-id {NUEVA} --informe {evid}/comparar_final.json",
         f"{clonar} --manifiesto --org-id {NUEVA} --libro libro.xlsx --corte 2026-11-30 "
-        f"--archivado-en 2026-12-14T12:33:31.638677-05:00 --salida {evid}/manifiesto.json",
+        f"--archivado-en {ORIGEN_INST} --ronda-anterior-archivada-en {RONDA_INST} --salida {evid}/manifiesto.json",
     ]
-    assert "Instante del archivado: 2026-12-14T12:33:31.638677-05:00" in r.stdout
+    assert f"Instante del archivado del origen (dado): {ORIGEN_INST}" in r.stdout
+    assert f"Instante del archivado de esta ronda: {RONDA_INST}" in r.stdout
     assert (evid / "archivar.log").exists() and (evid / "org_vacia.log").exists()
 
 
@@ -211,3 +223,48 @@ def test_si_un_paso_falla_la_ronda_se_detiene_ahi(ronda, falla, ultima):
     r, llamadas = ronda("--origen-id", ORIGEN, falla=falla)
     assert r.returncode == 1
     assert ultima in llamadas[-1]
+
+
+# ============================================================================
+# D1 (pasada 2 de QA 2): el instante del ORIGEN, no el de la ronda
+# ============================================================================
+
+
+def test_sin_archivar_origen_falta_el_instante_del_origen_y_no_llama_a_nada(ronda):
+    r, llamadas = ronda("--origen-id", ORIGEN, instante_origen=False)
+    assert r.returncode == 2 and "Falta --origen-archivado-en" in r.stderr
+    assert llamadas == []
+
+
+def test_instante_del_origen_con_archivar_origen_se_rechaza(ronda):
+    r, llamadas = ronda("--origen-id", ORIGEN, "--archivar-origen", "--origen-archivado-en", ORIGEN_INST)
+    assert r.returncode == 2 and "no va con --archivar-origen" in r.stderr
+    assert llamadas == []
+
+
+@pytest.mark.parametrize("valor", ["2026-12-14T12:30:05", "2026-12-14 12:30:05-05:00", "ayer", ""])
+def test_instante_del_origen_sin_zona_o_mal_formado_no_arranca(ronda, valor):
+    r, llamadas = ronda("--origen-id", ORIGEN, "--origen-archivado-en", valor, instante_origen=False)
+    assert r.returncode == 2
+    assert llamadas == []
+
+
+def test_con_archivar_origen_el_manifiesto_lleva_el_instante_de_la_ronda(ronda):
+    """La ronda que archiva el origen: su instante ES el del origen, y no hay
+    ronda anterior. El --leer va sin --archivado-en (el origen aun es «SAC»)."""
+    r, llamadas = ronda("--origen-id", ORIGEN, "--archivar-origen")
+    assert r.returncode == 0, r.stderr
+    leer = [ln for ln in llamadas if " --leer " in ln]
+    assert leer == [f"{_clonar(ronda.evid)} --leer --org-id {ORIGEN}"]
+    man = [ln for ln in llamadas if "--manifiesto" in ln]
+    assert len(man) == 1 and f"--archivado-en {RONDA_INST} --salida" in man[0]
+    assert "--ronda-anterior-archivada-en" not in man[0]
+    assert "Instante del archivado del origen (dado)" not in r.stdout
+
+
+def test_leer_que_rechaza_el_instante_corta_antes_de_archivar(ronda):
+    """Si el --leer del paso 0 sale con 2 (el instante no es el del origen), la
+    ronda no llega a archivar ni a crear nada."""
+    r, llamadas = ronda("--origen-id", ORIGEN, falla=" --leer ", codigo=2)
+    assert r.returncode == 2 and " --leer " in llamadas[-1]
+    assert not any("--modo archivar" in ln or "--org-vacia" in ln for ln in llamadas)
