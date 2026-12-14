@@ -54,3 +54,27 @@ Cobertura de lo que pidió QA 1 en la pasada 1:
 Además están la doble guarda y la membresía del script de revisión (P23–P25), A6 (P20), A7 (P21) y A11 con A10 de revisar (P6–P7).
 
 Dirección peligrosa: una fila con predicción «exacto» o «≥» donde NO cae lo predicho. Si pasa, se reporta antes de seguir y se cierra con un test, no se reescribe la predicción.
+
+## Adenda 1 — resultado de la primera corrida y re-plantado de P12 (escrita antes de tocar el test)
+
+Primera corrida (`plantado_a.log`): 23 filas en la diagonal, 3 que cayeron de más y 1 en la dirección peligrosa. El cierre por sha256 da los 12 archivos iguales.
+
+Cayeron de más, en la dirección barata:
+- **P9** tumba además AR TestPerfilKgSoloSiFalta::test_un_material_nuevo_recibe_su_perfil: con el PUT incondicional, también los materiales existentes reciben perfil, y la lista de PUT deja de ser solo el nuevo.
+- **P13** tumba además LO TestSocioPorPagar::test_el_informe_lo_muestra_aparte: la línea del informe dice −300 en vez de −500.
+- **P27** tumba además LO TestFilasEnCero::test_un_negativo_sigue_fallando: sin el salto, el 0 de la fila 3 vuelve a dar su error, y el test pide exactamente uno.
+
+**P12, en la dirección peligrosa.** No cayó LO TestConciliacionCorte30Nov::test_inventario_y_cuentas_por_pagar_cuadran.
+- El rubro del paso de un tercero no entra a la cuenta por rubro: Johana sale del Inicio y el sistema del balance.
+- El mapeo de la sección pesa en las exclusiones: una fila de socio marcada «No» se explica en el rubro de su sección.
+- El test tenía una sola fila de socio, en «Sí». Es un hueco del test.
+
+Cierre:
+- se agrega a TestConciliacionCorte30Nov una fila «SOCIO B», socio por pagar, −200, «No»;
+- Johana pasa a −740 en Cuentas por pagar;
+- en el caso bueno, Cuentas por pagar explica 27.100 con resto 0;
+- los dos controles conservan su conteo y sus cifras.
+
+| P | Defecto | Cae (predicción) |
+|---|---|---|
+| P12b | el mismo de P12, sobre el test reforzado | ≥: LO TestSocioPorPagar::test_va_a_cuentas_por_pagar, TestConciliacionCorte30Nov::test_inventario_y_cuentas_por_pagar_cuadran |
