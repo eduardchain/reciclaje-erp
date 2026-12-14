@@ -18,15 +18,15 @@ El paso 1 deja una SAC nueva con el balance de Johana al 30-nov. La SAC de antes
 |---|---|---|
 | Entradas | 94 | las 93 con remisión ≥ 16521 (73 registradas, 10 revisadas, 9 liquidadas —3 de compra y 6 Willard— y 1 cerrada) y la #329, Willard sin remisión, registrada |
 | Traslados | 42 | los de remisión ≥ 11061: 39 en tránsito, 2 recibidos (dentro de la sede) y 1 anulado (#108) |
-| Transformaciones | 10 | 9 confirmadas (#28–#36) y 1 anulada (#27); las 10 de SCR-SG, con el método `average_cost`. **Abierto (D-T, §11)**: la #27 no se copia (D-B); las 9 esperan la respuesta de Daniel |
+| Transformaciones | 10 | 9 confirmadas (#28–#36) y 1 anulada (#27); las 10 de SCR-SG, con el método `average_cost`. Se copian las 9 confirmadas, por fecha de negocio (D-T); la #27 no se copia (D-B) |
 | Salidas de control | 4 | registradas |
 | Pagos a proveedor | 0 | los 27 pagos de diciembre ($23.304.776, Caja Green Loop) **no se copian**: pagan compras de noviembre (D-P, §3.2) |
 
 Las 3 compras de diciembre nacen solas, al liquidar sus 3 Entradas. De diciembre hay **0** ventas, Salidas de Plomo, documentos de crisol, facturas de servicio, doble partida, adjuntos, evidencia y versiones de configuración. El script soporta todos los tipos, pero si aparece un tipo que no estaba en la medición del día del cambio, se detiene (§4.9).
 
-**Lo que NO se copia, aunque su efecto cayó en diciembre** (decisión de Daniel, a pedido de Johana): todo lo que viene de un documento con fecha de noviembre (§3). Lo principal son **41 Entradas de noviembre liquidadas entre el 1 y el 7 de diciembre**: 84 compras por $253.393.267, 35 ajustes de descuadre (25 confirmados y 10 anulados) y 9 comisiones del recolector por $2.839.000. Tampoco se copian las 22 Entradas de noviembre sin liquidar ni los 29 traslados de noviembre en camino. **Hallazgo (C1 de QA 2, §3.2):** el libro del 30-nov trae el material de esas 41 Entradas pero, en al menos $170.884.705, no trae la deuda a crédito de sus compras. Con la decisión 7 tal como está, esa deuda no entra a la nueva por ningún camino. Cómo entra, y qué pasa con los 27 pagos de contado de esas compras, lo decide Daniel en una sola pregunta (**D-P**, §3.2).
+**Lo que NO se copia, aunque su efecto cayó en diciembre** (decisión de Daniel, a pedido de Johana): todo lo que viene de un documento con fecha de noviembre (§3). Lo principal son **41 Entradas de noviembre liquidadas entre el 1 y el 7 de diciembre**: 84 compras por $253.393.267, 35 ajustes de descuadre (25 confirmados y 10 anulados) y 9 comisiones del recolector por $2.839.000. Tampoco se copian las 22 Entradas de noviembre sin liquidar ni los 29 traslados de noviembre en camino. **Hallazgo (C1 de QA 2, §3.2):** el libro del 30-nov trae el material de esas 41 Entradas pero, en al menos $170.884.705, no trae la deuda a crédito de sus compras. Con la decisión 7 tal como está, esa deuda no entra a la nueva por ningún camino. Daniel decidió que esa deuda y los 27 pagos de contado de esas compras no se copian (**D-P**, §3.2).
 
-**Lo que sigue abierto:** solo las 9 transformaciones confirmadas de diciembre (**D-T**, §11). Daniel dijo «solo veo una transformación en diciembre», y el Coordinador se las está mostrando.
+**No queda nada abierto.** La última pregunta era D-T, y Daniel la cerró el 14-dic: «sí, copien las 9 transformaciones» (Q-96, develop `495d27d`).
 
 **La regla de selección** (Johana, Q-96, `9684e46`): «Solo tengamos en cuenta entradas cuya remision es 16521 en adelante, si ya esta liquidada se hace el movimiento respectivo. sino se deja registrado. Para traslados, se comenzo en la 11061 en adelante. se mantiene el estado del traslado». Medida contra prod, coincide exactamente con diciembre: no hay ninguna Entrada ni traslado de noviembre en esos rangos (§4.0).
 
@@ -57,6 +57,7 @@ Las 3 compras de diciembre nacen solas, al liquidar sus 3 Entradas. De diciembre
 | 10 | **D-P:** ni la deuda de las 84 compras de noviembre ni los 27 pagos de contado se copian; no hay ronda 3 (§3.2) | Daniel, 14-dic, por ventanita |
 | 11 | **N5, resuelta:** la llave es la remisión del documento de origen (Entradas y traslados). Para lo que no lleva remisión, la fecha de negocio del documento (§4.0) | Johana y Daniel, Q-96 |
 | 12 | Las 4 salidas de control (rem. 11067–11110) se copian registradas, y la #329 (Willard sin remisión) se copia registrada | Daniel, 14-dic, por ventanita |
+| 13 | **D-T:** se copian las 9 transformaciones confirmadas de diciembre (#28–#36, del 1 al 9-dic), por fecha de negocio. La #27, anulada, no se copia (D-B) | Daniel, 14-dic: «sí, copien las 9 transformaciones» (Q-96, develop `495d27d`) |
 
 ---
 
@@ -131,7 +132,7 @@ Lo que salió y cambia el diseño:
 | Entrada sin remisión | **solo la #329, nombrada por su id** (`236937c3-1ebe-40ce-a0cf-9d84b901059a`, Willard, Circunvalar, 7-dic; decisión 12). Cualquier otra Entrada con la remisión vacía detiene | registrada |
 | Traslado | remisión ≥ 11061 | el de la archivada; anulado según D-B |
 | Salida de control | fecha de negocio ≥ 1-dic (hoy son 4, rem. 11067–11110: decisión 12) | registrada |
-| Transformación | **pendiente de D-T** | — |
+| Transformación | fecha de negocio ≥ 1-dic y **confirmada** (hoy las 9, #28–#36; decisión 13). Una anulada no se copia (D-B) | confirmada |
 | Movimiento de Tesorería suelto, ajuste suelto, compra directa | fecha de negocio ≥ 1-dic y sin dueño de noviembre | el de la archivada. Hoy no hay ninguno: los 27 pagos y los 35 ajustes de diciembre son de Entradas de noviembre (§3.1) |
 
 **Cómo se compara:** con `remission_key` (#141, la misma regla del talonario: sin espacios y comparada como número). En el script es un helper puro con su test.
@@ -143,11 +144,11 @@ Lo que salió y cambia el diseño:
 
 En prod, al 14-dic, no hay ninguno de los tres (medido por el Coordinador contra `medir_diciembre.json`, `03ab668d…`). El día del cambio se vuelve a medir con `--leer`.
 
-**Lo que no lleva remisión** (salidas de control y, si D-T lo confirma, transformaciones) entra por fecha de negocio desde el 1-dic. Cualquier otro tipo de diciembre lo detiene §4.9.
+**Lo que no lleva remisión** (salidas de control y transformaciones) entra por fecha de negocio desde el 1-dic. Cualquier otro tipo de diciembre lo detiene §4.9.
 
 ### 4.1 Script nuevo: `backend/scripts/copiar_diciembre_sac.py`
 
-Mismo patrón que `clonar_config_sac.py`: `seed.APIClient`, la clave del superusuario solo por el entorno (#137) y un `is_local` que decide por la URL (el ensayo va contra el alias `127.1`). No toca `app/` (salvo la opción D-A(b), §5).
+Mismo patrón que `clonar_config_sac.py`: `seed.APIClient`, la clave del superusuario solo por el entorno (#137) y un `is_local` que decide por la URL (el ensayo va contra el alias `127.1`). No toca `app/`: D-A quedó en (a), así que el paso no necesita el parámetro de fecha de liquidación.
 
 | Modo | Qué hace | Escribe |
 |---|---|---|
@@ -376,8 +377,9 @@ Sigue al §8 del paso 1, sin pausa entre los dos, dentro de la ventana de D7:
 - **D-A (a), D-B y D-C (a)** (Daniel): ver §0.
 - **Salidas de control y #329** (Daniel): se copian registradas (decisión 12).
 
-**Abierta, a Daniel:**
-- **D-T, las transformaciones de diciembre.** Daniel dijo «solo veo una transformación en diciembre». En prod hay 9 confirmadas, #28–#36, fechadas del 1 al 9-dic: SCR-SG → SCR-LCB, CAJ-PLA, TAP-BOR y CAJ-ACR-G, con motivo 2962–2971. La #27, anulada, no se copia (D-B). ¿Se copian las 9? Si se copian, entran por fecha de negocio (§4.0) y su valor sale del promedio de la nueva (G3, G6). Si no, sus kilos de diciembre (SCR-SG hacia los 4 destinos) no se mueven en la nueva.
+- **D-T** (Daniel, 14-dic, Q-96 develop `495d27d`): «sí, copien las 9 transformaciones». Son las #28–#36, del 1 al 9-dic: SCR-SG → SCR-LCB, CAJ-PLA, TAP-BOR y CAJ-ACR-G, con motivo 2962–2971. Entran por fecha de negocio (§4.0), y su valor sale del promedio de la nueva (G3, G6). La #27, anulada, no se copia (D-B).
+
+No queda ninguna pregunta abierta.
 
 ---
 
@@ -416,7 +418,7 @@ Golden: no aplica para E1 y E2, porque no tocan `app/` (`git diff --name-only <b
 
 **Ensayo:** sobre `reciclaje_coder_2_paso2` (pg_dump de la ronda 2 de Coder 1, org nueva `dbd7567b`, archivada `87e5d751`), contra el alias 127.1. Diciembre llega hasta las 12:00 UTC del 14-dic. Antes del día del cambio se repite sobre una réplica fresca (lo corre el Coordinador, con OK de Daniel). Daniel ve en pantalla el resultado del ensayo antes de prod (§8 del paso 1).
 
-**Orden:** D-T → GO de QA 2 → autorización de Daniel → E1 y E2 → pasada 1 de QA 2 → plantado, ensayo y gate con control positivo → pasada 2 → commit.
+**Orden:** GO de QA 2 → autorización de Daniel → E1 y E2 → pasada 1 de QA 2 → plantado, ensayo y gate con control positivo → pasada 2 → commit.
 
 ---
 
