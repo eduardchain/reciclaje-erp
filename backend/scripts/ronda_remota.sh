@@ -5,7 +5,8 @@
 #
 # Uso:
 #   SEED_SU_EMAIL=... SEED_SU_PASSWORD=... scripts/ronda_remota.sh <api-url> <libro.xlsx> <corte> <informe.md> \
-#       --origen-id <id> --evidencia <dir> [--archivar-origen] [--fundir-duplicados] [-- args del cargador]
+#       --origen-id <id> --evidencia <dir> [--archivar-origen] [--fundir-duplicados] \
+#       [--equivalencias <json>] [--distintos <json>] [-- args del cargador]
 #
 # --origen-id (A10 del plan del corte al 30-nov, obligatorio en TODAS las
 # rondas): el id de la SAC de origen. Se lee y se protege por id, nunca por
@@ -23,6 +24,10 @@
 # --fundir-duplicados (pieza C): va a las tres corridas del clonado. Sin ella,
 # el clonado se niega si el origen tiene dos terceros ACTIVOS con el mismo
 # nombre (en la SAC de prod hay un par): fundirlos es una decision.
+# --equivalencias y --distintos (pieza C, adenda 2): van a todas las corridas
+# del clonado. El primero suma renombres «nombre en prod -> nombre en el libro»
+# a los del codigo; el segundo declara pares {prod, libro} que son terceros
+# distintos a proposito (Q-94), para que el cruce de gemelos no los de como falla.
 #
 # Lo que va despues de «--» va al cargador en las TRES corridas (saldos, resto
 # y conciliar). Ej.: --muestra, que marca los activos de ejemplo; tiene que ir
@@ -41,8 +46,9 @@
 #      --comparar deja diferencias no declaradas sale con exit 4 y la ronda se
 #      DETIENE antes de «resto» (adenda 1): seguir daria una SAC sin la
 #      configuracion de prod que parece terminada.
-#   5. resto -> 6. conciliacion -> el manifiesto de la ronda (§9.2, con el
-#      instante del archivado, C11, y los ids viejos y nuevos, C12c).
+#   5. resto -> 6. conciliacion -> un segundo --comparar (N2 de QA 2: que
+#      «resto» no haya movido la configuracion) -> el manifiesto de la ronda
+#      (§9.2, con el instante del archivado, C11, y los ids viejos y nuevos, C12c).
 # Se detiene en la primera falla. La org archivada queda ACTIVA: se da de baja
 # despues de revisar, con archivar_org_sac.py --modo baja (nunca el origen).
 #
@@ -58,7 +64,7 @@
 set -euo pipefail
 
 uso() {
-  echo "Uso: $0 <api-url> <libro.xlsx> <corte YYYY-MM-DD> <informe.md> --origen-id <id> --evidencia <dir> [--archivar-origen] [--fundir-duplicados] [-- args del cargador]" >&2
+  echo "Uso: $0 <api-url> <libro.xlsx> <corte YYYY-MM-DD> <informe.md> --origen-id <id> --evidencia <dir> [--archivar-origen] [--fundir-duplicados] [--equivalencias <json>] [--distintos <json>] [-- args del cargador]" >&2
   exit 2
 }
 
@@ -69,12 +75,18 @@ ORIGEN=""
 EVID=""
 ARCHIVAR_ORIGEN=()
 FUNDIR=()
+OPC_CLONAR=()
+absoluto() {
+  [ -f "$1" ] || { echo "No existe el archivo $1" >&2; exit 2; }
+  echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+}
 while [ $# -gt 0 ]; do
   case "$1" in
     --origen-id) [ $# -ge 2 ] || uso; ORIGEN="$2"; shift 2 ;;
     --archivar-origen) ARCHIVAR_ORIGEN=(--archivar-origen); shift ;;
     --evidencia) [ $# -ge 2 ] || uso; EVID="$2"; shift 2 ;;
     --fundir-duplicados) FUNDIR=(--fundir-duplicados); shift ;;
+    --equivalencias|--distintos) [ $# -ge 2 ] || uso; OPC_CLONAR+=("$1" "$(absoluto "$2")"); shift 2 ;;
     --) shift; break ;;
     *) echo "Argumento desconocido: $1 (los del cargador van después de «--»)" >&2; uso ;;
   esac
@@ -95,7 +107,7 @@ if [ -e "$EVID/volcado.json" ]; then
 fi
 cd "$(dirname "$0")/.."
 PY=./venv/bin/python
-CLONAR=(scripts/clonar_config_sac.py --json "$EVID/volcado.json" --api-url "$API" ${FUNDIR[@]+"${FUNDIR[@]}"})
+CLONAR=(scripts/clonar_config_sac.py --json "$EVID/volcado.json" --api-url "$API" ${FUNDIR[@]+"${FUNDIR[@]}"} ${OPC_CLONAR[@]+"${OPC_CLONAR[@]}"})
 CARGA=(scripts/load_sac_opening.py --file "$LIBRO" --corte "$CORTE" --api-url "$API" "$@")
 
 echo "Origen: $ORIGEN · --archivar-origen: $([ ${#ARCHIVAR_ORIGEN[@]} -gt 0 ] && echo si || echo no)"
@@ -144,6 +156,9 @@ echo "== 5/6 resto"
 
 echo "== 6/6 conciliar"
 "$PY" "${CARGA[@]}" --conciliar --salida "$INFORME"
+
+echo "== --comparar despues de conciliar (N2)"
+"$PY" "${CLONAR[@]}" --comparar --org-id "$NUEVA" --informe "$EVID/comparar_final.json"
 
 echo "== manifiesto (§9.2)"
 "$PY" "${CLONAR[@]}" --manifiesto --org-id "$NUEVA" --libro "$LIBRO" --corte "$CORTE" \

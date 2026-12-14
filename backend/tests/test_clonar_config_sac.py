@@ -449,9 +449,26 @@ class Backend:
                 raise Falla(422, "behavior_type no se edita")
             if tipo == "expense-categories":
                 self._regla_hija(oid, {**fila, **cuerpo})
+            if tipo == "third-parties" and cuerpo.get("collector_id") is not None:
+                self._regla_marca(oid, fila, cuerpo["collector_id"])
             fila.update({("category_ids" if k == "category_ids" else k): v for k, v in cuerpo.items()})
             return dict(fila)
         raise AssertionError(f"{metodo} no simulado: {ruta}")
+
+    def _regla_marca(self, oid, tercero, cid):
+        """validate_collector_mark (#129 §3), como el servicio."""
+        if cid == tercero["id"]:
+            raise Falla(422, "Un tercero no puede ser su propio recolector")
+        r = next((f for f in self.lista(oid, "third-parties") if f["id"] == cid), None)
+        if r is None or not r.get("is_active", True):
+            raise Falla(422, "El recolector no existe en esta organizacion o esta inactivo")
+        comp = {f["id"]: f.get("behavior_type") for f in self.lista(oid, "third-party-categories")}
+        if "service_provider" not in {comp.get(c) for c in r.get("category_ids", [])}:
+            raise Falla(422, "El recolector debe ser Proveedor de Servicios")
+        if r.get("collector_id"):
+            raise Falla(422, "un recolector no puede estar marcado")
+        if any(f.get("collector_id") == tercero["id"] for f in self.lista(oid, "third-parties")):
+            raise Falla(422, "Este tercero es recolector de otros terceros")
 
     def _regla_hija(self, oid, cat):
         if cat.get("parent_id") and (cat.get("pnl_section") not in (None, "operativo")
@@ -701,7 +718,7 @@ def escenario():
 
 def _args(tmp_path, **kw):
     base = dict(leer=False, aplicar=False, comparar=False, manifiesto=False, json=str(tmp_path / "v.json"),
-                equivalencias=None, informe=None, fundir_duplicados=True, api_url="http://fake",
+                equivalencias=None, distintos=None, informe=None, fundir_duplicados=True, api_url="http://fake",
                 libro=None, corte=None, archivado_en=None, salida=None)
     base.update(kw)
     return SimpleNamespace(**base)
@@ -1009,13 +1026,42 @@ def test_nombre_viejo_y_nuevo_juntos_es_falla(tmp_path):
     assert _comparar(e, tmp_path) == C.EXIT_DIFERENCIAS
 
 
-def test_terceros_faltantes_se_crean_en_cero_sin_marca(tmp_path):
+def test_terceros_faltantes_se_crean_en_cero_y_la_marca_se_copia(tmp_path):
     e = escenario()
     _ronda(e, tmp_path)
     pedro = [f for f in e.b.lista(e.d, "third-parties") if f["name"] == "Pedro (GREENLOOP)"]
     assert len(pedro) == 1                       # el inactivo del origen no se copia
-    assert pedro[0].get("collector_id") is None  # la marca la pone marcar_recolector (#129)
     assert pedro[0]["identification_number"] == "9Ped"
+    # adenda 2: la marca se copia del origen, por la API y despues de crearlo
+    assert pedro[0]["collector_id"] == e.b.por(e.d, "third-parties", name="Green Loop")["id"]
+    altas = [i for i, (m, r, _) in enumerate(e.b.llamadas) if m == "POST" and r == "/third-parties"]
+    marca = [i for i, (m, r, _) in enumerate(e.b.llamadas) if m == "PATCH" and r == f"/third-parties/{pedro[0]['id']}"]
+    assert altas and marca and altas[-1] < marca[0]
+
+
+def test_marca_que_sobra_en_la_nueva_se_quita(tmp_path):
+    """Un tercero de prod SIN marca que en la nueva quedo marcado (por ejemplo,
+    por la regla) se desmarca; uno solo del libro no se toca y --comparar falla."""
+    e = escenario()
+    gl = e.b.agregar("third-parties", e.d, name="Green Loop", category_ids=[
+        e.b.por(e.d, "third-party-categories", name="Proveedor Servicios")["id"]])
+    e.b.por(e.d, "third-parties", name="WILLARD MAQUILAS Y FLETES")["collector_id"] = gl["id"]
+    _ronda(e, tmp_path)
+    assert e.b.por(e.d, "third-parties", name="WILLARD MAQUILAS Y FLETES")["collector_id"] is None
+    assert _comparar(e, tmp_path) == 0
+    e.b.por(e.d, "third-parties", name="Nuevo del libro")["collector_id"] = gl["id"]
+    assert _comparar(e, tmp_path, informe=str(tmp_path / "i.json")) == C.EXIT_DIFERENCIAS
+    fallas = json.loads((tmp_path / "i.json").read_text())["fallas"]
+    assert any("Nuevo del libro" in x and "recolector" in x for x in fallas)
+
+
+def test_marca_distinta_es_falla(tmp_path):
+    e = escenario()
+    _ronda(e, tmp_path)
+    e.b.por(e.d, "third-parties", name="Pedro (GREENLOOP)")["collector_id"] = None
+    assert _comparar(e, tmp_path, informe=str(tmp_path / "i.json")) == C.EXIT_DIFERENCIAS
+    fallas = json.loads((tmp_path / "i.json").read_text())["fallas"]
+    assert any("Pedro (GREENLOOP)" in x and "marca de recolector" in x for x in fallas)
 
 
 def test_categorias_solo_se_suman_y_las_de_mas_se_avisan(tmp_path):
@@ -1064,6 +1110,138 @@ def test_setting_distinto_es_falla(tmp_path):
     _ronda(e, tmp_path)
     e.b.orgs[e.d]["settings"]["willard_distribution_centers"] = ["baq"]
     assert _comparar(e, tmp_path) == C.EXIT_DIFERENCIAS
+
+
+# ============================================================================
+# C1 de QA 2: cada tercero de prod una sola vez en la nueva (gemelos)
+# ============================================================================
+
+
+def _cat(e, oid, nombre):
+    return e.b.por(oid, "third-party-categories", name=nombre)["id"]
+
+
+def _fallas(tmp_path):
+    return json.loads((tmp_path / "i.json").read_text())
+
+
+def test_gemelo_de_una_sola_palabra_sale_sin_la_equivalencia(tmp_path):
+    """WILLARD VENTAS (prod) ~ WILLARD (libro): la #131 no lo ve (una palabra,
+    7 letras); la via laxa si. Con la equivalencia por archivo, no sale."""
+    e = escenario()
+    e.b.agregar("third-parties", e.o, name="WILLARD VENTAS", category_ids=[_cat(e, e.o, "Cliente")])
+    e.b.agregar("third-parties", e.d, name="WILLARD", category_ids=[_cat(e, e.d, "Cliente")])
+    assert C.name_match_kind("WILLARD", "WILLARD VENTAS") is None
+    _ronda(e, tmp_path)
+    assert _comparar(e, tmp_path, informe=str(tmp_path / "i.json")) == C.EXIT_DIFERENCIAS
+    assert any("posible gemelo «WILLARD»" in x and "WILLARD VENTAS" in x and "palabras contenidas" in x
+               for x in _fallas(tmp_path)["fallas"])
+
+    e2 = escenario()
+    e2.b.agregar("third-parties", e2.o, name="WILLARD VENTAS", category_ids=[_cat(e2, e2.o, "Cliente")])
+    e2.b.agregar("third-parties", e2.d, name="WILLARD", category_ids=[_cat(e2, e2.d, "Cliente")])
+    eqf = tmp_path / "eq.json"
+    eqf.write_text(json.dumps({"WILLARD VENTAS": "WILLARD"}))
+    t2 = tmp_path / "r2"
+    t2.mkdir()
+    C.correr(e2.b, _args(t2, leer=True, org_id=e2.o))
+    C.correr(e2.b, _args(t2, aplicar=True, org_id=e2.d, equivalencias=str(eqf)))
+    assert "WILLARD VENTAS" not in _nombres(e2.b, e2.d, "third-parties")
+    assert C.correr(e2.b, _args(t2, comparar=True, org_id=e2.d, equivalencias=str(eqf),
+                                informe=str(t2 / "i.json"))) == 0
+    assert not any("gemelo" in x for x in _fallas(t2)["fallas"])
+
+
+def test_gemelo_por_nit_con_digito_de_verificacion(tmp_path):
+    e = escenario()
+    e.b.por(e.o, "third-parties", name="Proveedor Viejo")["identification_number"] = "900.123.456-1"
+    e.b.agregar("third-parties", e.d, name="Comercializadora Norte", identification_number="900123456",
+                category_ids=[_cat(e, e.d, "Proveedor Material")])
+    _ronda(e, tmp_path)
+    assert _comparar(e, tmp_path, informe=str(tmp_path / "i.json")) == C.EXIT_DIFERENCIAS
+    assert any("Comercializadora Norte" in x and "Proveedor Viejo" in x and "NIT" in x
+               for x in _fallas(tmp_path)["fallas"])
+
+
+def test_distintos_a_proposito_se_declaran(tmp_path):
+    e = escenario()
+    e.b.agregar("third-parties", e.o, name="ALVARO DIAZ", category_ids=[_cat(e, e.o, "Proveedor Material")])
+    e.b.agregar("third-parties", e.d, name="ALVARO DIAZ STA MTA", category_ids=[_cat(e, e.d, "Proveedor Material")])
+    _ronda(e, tmp_path)
+    assert _comparar(e, tmp_path) == C.EXIT_DIFERENCIAS
+    dist = tmp_path / "distintos.json"
+    dist.write_text(json.dumps({"motivo": "Q-94: hasta que Johana confirme", "pares": [
+        {"prod": "ALVARO DIAZ", "libro": "ALVARO DIAZ STA MTA"},
+        {"prod": "ABELARDO ARIZA (GREENLOOP)", "libro": "ABELARDO (GREENLOOP)"}]}))
+    assert _comparar(e, tmp_path, distintos=str(dist), informe=str(tmp_path / "i.json")) == 0
+    inf = _fallas(tmp_path)
+    assert any("distintos a proposito" in x and "ALVARO DIAZ STA MTA" in x for x in inf["declaradas"])
+    assert any("no aparece en el cruce" in x and "abelardo" in x for x in inf["avisos"])
+    assert any("ALVARO DIAZ STA MTA" in x for x in inf["declaradas"] if x.startswith("terceros solo en el destino"))
+
+
+def test_distintos_con_forma_mala_detiene(tmp_path):
+    f = tmp_path / "d.json"
+    f.write_text(json.dumps({"pares": [["a", "b"]]}))
+    with pytest.raises(SystemExit, match="motivo"):
+        C.cargar_distintos(str(f))
+    f.write_text(json.dumps({"pares": [{"prod": "A", "libro": "B"}]}))  # bien formado, sin motivo
+    with pytest.raises(SystemExit, match="motivo"):
+        C.cargar_distintos(str(f))
+
+
+def test_dos_filas_con_la_misma_llave_en_el_destino_detienen(tmp_path):
+    e = escenario()
+    e.b.agregar("warehouses", e.d, name="JUAN MINA", is_receiving=True)
+    _leer(e, tmp_path)
+    with pytest.raises(SystemExit, match="dos filas de /warehouses"):
+        C.correr(e.b, _args(tmp_path, aplicar=True, org_id=e.d))
+
+
+def test_tercero_repetido_en_el_destino_es_falla(tmp_path):
+    e = escenario()
+    _ronda(e, tmp_path)
+    e.b.agregar("third-parties", e.d, name="NUEVO DEL LIBRO", category_ids=[_cat(e, e.d, "Proveedor Material")])
+    assert _comparar(e, tmp_path, informe=str(tmp_path / "i.json")) == C.EXIT_DIFERENCIAS
+    assert any("veces activo en el destino" in x for x in _fallas(tmp_path)["fallas"])
+
+
+# ============================================================================
+# C3 de QA 2: volcado de la ultima ronda contra el del dia del cambio
+# ============================================================================
+
+
+def test_comparar_volcados_sin_api(tmp_path, monkeypatch):
+    monkeypatch.delenv("SEED_SU_EMAIL", raising=False)
+    monkeypatch.delenv("SEED_SU_PASSWORD", raising=False)
+    e = escenario()
+    a, b, c = (tmp_path / n for n in ("a", "b", "c"))
+    for x in (a, b, c):
+        x.mkdir()
+    C.correr(e.b, _args(a, leer=True, org_id=e.o))
+    C.correr(e.b, _args(b, leer=True, org_id=e.o))
+    assert C.main(["--comparar-volcados", str(a / "v.json"), str(b / "v.json")]) == 0
+    # en prod aparecio un tercero y cambio una tarifa entre la ronda y el dia del cambio
+    e.b.agregar("third-parties", e.o, name="Proveedor de Diciembre", category_ids=[])
+    next(r for r in e.b.retenciones[e.o] if r.get("concept") == "Ventas")["rate_pct"] = "16"
+    C.correr(e.b, _args(c, leer=True, org_id=e.o))
+    assert C.main(["--comparar-volcados", str(a / "v.json"), str(c / "v.json"),
+                   "--informe", str(tmp_path / "i.json")]) == C.EXIT_DIFERENCIAS
+    fallas = _fallas(tmp_path)["fallas"]
+    assert any("Proveedor de Diciembre" in x for x in fallas)
+    assert any(x.startswith("retenciones:") and "tasa" in x for x in fallas)
+    assert not [ll for ll in e.b.llamadas if ll[0] != "GET"]
+
+
+def test_comparar_volcados_de_orgs_distintas_se_niega(tmp_path):
+    e = escenario()
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir(), b.mkdir()
+    C.correr(e.b, _args(a, leer=True, org_id=e.o))
+    C.correr(e.b, _args(b, leer=True, org_id=e.d))
+    with pytest.raises(SystemExit, match="orgs distintas"):
+        C.comparar_volcados(SimpleNamespace(comparar_volcados=[str(a / "v.json"), str(b / "v.json")],
+                                            informe=None))
 
 
 def test_duplicados_activos_exigen_fundir(tmp_path):
@@ -1337,14 +1515,24 @@ def sitios_de_sistema(raiz: pathlib.Path) -> set[str]:
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             for n in ast.walk(fn):
+                # N1: `obj.is_system_entity = True` / `obj.system_code = ...` tambien marcan
+                if isinstance(n, (ast.Assign, ast.AnnAssign)):
+                    destinos = n.targets if isinstance(n, ast.Assign) else [n.target]
+                    for t in destinos:
+                        if isinstance(t, ast.Attribute) and t.attr in ("is_system_entity", "system_code") and not (
+                                isinstance(n.value, ast.Constant) and n.value.value in (False, None)):
+                            sitios.add(f"{rel}::{fn.name}::={t.attr}")
                 if not isinstance(n, ast.Call):
                     continue
                 f = n.func
                 nombre = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else None)
-                if not nombre or not nombre[:1].isupper():
+                if not nombre or not (nombre[:1].isupper() or nombre == "setattr"):
                     continue
                 marca = any((k.arg == "is_system_entity" and isinstance(k.value, ast.Constant)
                              and k.value.value is True) or k.arg == "system_code" for k in n.keywords)
+                if nombre == "setattr" and len(n.args) >= 2 and isinstance(n.args[1], ast.Constant) \
+                        and n.args[1].value in ("is_system_entity", "system_code"):
+                    sitios.add(f"{rel}::{fn.name}::={n.args[1].value}")
                 if marca or (nombre in MODELOS_SISTEMA and rel.startswith("services/")):
                     sitios.add(f"{rel}::{fn.name}::{nombre}")
     return sitios
@@ -1365,9 +1553,13 @@ def test_el_escaner_ve_una_construccion_nueva(tmp_path):
         "    db.add(ThirdPartyCategory(name='Sin marca', behavior_type='liability'))\n")
     (tmp_path / "models").mkdir()
     (tmp_path / "models" / "x.py").write_text("def f():\n    return Algo(system_code='x')\n")
+    (tmp_path / "services" / "asigna.py").write_text(
+        "def g(c):\n    c.is_system_entity = True\n    c.is_system_entity = False\n"
+        "def h(c):\n    setattr(c, 'system_code', 'x')\n")
     assert sitios_de_sistema(tmp_path) == {
         "services/nuevo.py::crear::ExpenseCategory", "services/nuevo.py::otra::ThirdPartyCategory",
-        "models/x.py::f::Algo"}
+        "models/x.py::f::Algo", "services/asigna.py::g::=is_system_entity",
+        "services/asigna.py::h::=system_code"}
 
 
 def test_nombres_de_sistema_salen_de_app():

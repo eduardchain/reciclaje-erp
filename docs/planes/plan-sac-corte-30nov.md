@@ -613,3 +613,43 @@ Acuerdo del Coordinador del 14-dic, con las dos condiciones de QA 1. Cambia la f
 **C14 sigue en A** (A10), como lo pidió QA 1 en el GO de la v1.2.
 
 **Una consecuencia que queda escrita.** A10 dice que `--modo baja` se niega con el id de origen (N1), y el §8 dice que la baja de la archivada va después del paso 2. Esa archivada es el origen. La baja final de prod no es de este paso: la decide el plan del paso 2. En este paso, ninguna baja toca el origen.
+
+## Adenda 2 (14-dic): marcas de recolector copiadas, equivalencias por archivo y duplicados fundidos
+
+Decisiones del Coordinador del 14-dic, tomadas sobre la pasada 1 de C (veredicto de QA 2, C1–C3). Cambia la fila «Marcas de recolector en los terceros» del §6, el paso 7 del §7 y el paso 5 del §8. El resto del plan no cambia.
+
+**1. Las marcas de recolector se copian del origen; la ronda no corre `marcar_recolector.py`.**
+- **Por qué.** El Coordinador lo midió sobre el volcado de la ronda 0 con `cumple_regla` de `marcar_recolector.py`: de 440 terceros activos, el origen tiene 175 marcados y la regla selecciona 170.
+  - Hay 7 marcados que la regla no marca: ADEVOLVER (ASOCIACION DE RECICLADORES DEVOLVER), GUILLERMO VIA 40, ISMAEL MARTINEZ, MARCOS DE LOS REYES, MILADYS TOSCANO, RAFAEL CORONADO y RECORTES Y METALES.
+  - Hay 2 que la regla marcaría y hoy no están marcados: BELISARIO (GREENLOOP) y JHONATAN LOAIZA (GREENLOOP).
+  - Con la regla, Ingrid vería en la nueva otro conjunto que el de hoy.
+- **Cómo.**
+  - `--aplicar` le pone a cada tercero la marca que tiene en el volcado. Busca el tercero por nombre, pasando por las equivalencias, y busca el recolector igual. Eso incluye los terceros que creó la carga.
+  - Un tercero marcado en la nueva que en el origen no lo estaba se desmarca.
+  - Un recolector que no existe en la nueva detiene el clonado.
+- **`--comparar`** compara las marcas tercero por tercero, por llave y con la equivalencia aplicada. Una diferencia es falla, no declarada.
+- **Los 2 que la regla marcaría** quedan como en el origen, sin marca, y van como pregunta a la llamada con Johana.
+- **Cambia D2 (§11):** «se crean en 0 sin su marca» pasa a «se crean en 0, y la marca se copia en un paso aparte».
+- **La #129 no se contradice.** Su regla («la marca inicial va por regla, nunca por lista») hablaba de la marca INICIAL, la del 20-nov, cuando todavía no había marcas. Lo que se copia aquí es el estado ACTUAL de prod, con lo que Johana marcó o desmarcó a mano después. La marca va por la API, y la valida el servicio.
+- **Confirmado por Daniel** el 14-dic, en la ventanita del Coordinador: «Copiar las de hoy». En la SAC nueva van las mismas 175 marcas del origen. BELISARIO (GREENLOOP) y JHONATAN LOAIZA (GREENLOOP) quedan como hoy, sin marca, y se le preguntan a Johana en la llamada.
+
+**2. Equivalencias.**
+- Willard S.A → WILLARD MAQUILAS Y FLETES queda en el código (Q-86).
+- WILLARD VENTAS → WILLARD va por archivo: `~/sac-evidencia/2026-12-14/corte-30nov/equivalencias_ronda1.json`. Cada ronda lo pasa con `--equivalencias` (y `--distintos`) a `ronda_remota.sh`, que los manda a todas las corridas del clonado. Cada modo deja en su log el sha256 de los dos archivos, y el manifiesto lleva su contenido.
+- **La evidencia:** al 31-oct, WILLARD VENTAS de prod tiene 620.216.424, que es exacto la fila «WILLARD» del libro.
+- `name_match_kind` (#131) no ve este par, porque «WILLARD» es una sola palabra de 7 letras. Por eso el cruce de C1 se suma a las equivalencias y no las reemplaza.
+- **Cinco pares parecidos más** (ABELARDO, ADALBERTO AVILA, ALVARO DIAZ, PCSHEK, RECORTES Y METALES) no se equiparan hasta que Johana confirme en la llamada. En la ronda 1 quedan los dos.
+  - Los saca el cruce de C1, y para la ronda 1 se declaran por archivo: `--distintos ~/sac-evidencia/2026-12-14/corte-30nov/distintos_ronda1.json`, con la forma `{"motivo": …, "pares": [{"prod": …, "libro": …}]}` (Q-94).
+
+**3. LUIS FERNANDO PAEZ:** los dos activos del origen se funden en uno solo en la nueva (`--fundir-duplicados` en la ronda). Va a la llamada para confirmar que es la misma persona.
+
+**4. Los permisos de admin y bascula** (la nueva nace con el catálogo vigente) quedan declarados, no como falla: admin bypassa todo, y ningún miembro del origen usa bascula.
+
+**5. Lo que suma la pasada 1 de QA 2:**
+- **C1. Gemelos.** Cada tercero que está solo en la nueva (viene del libro) se cruza contra los terceros del origen que existen en la nueva:
+  - el cruce tiene tres vías: NIT igual (solo dígitos, 5 o más); `name_match_kind` distinto de None; y una vía laxa, solo para este cruce, en la que todas las palabras significativas de un nombre están contenidas en el otro, sin umbral de largo. La vía laxa existe porque WILLARD VENTAS ~ WILLARD se le escapa a la #131. Puede avisar de más, pero la lista es corta: solo los terceros que están únicamente en la nueva;
+  - cada pareja es falla y lleva los dos nombres, salvo que esté en `--distintos`;
+  - el informe lista los nombres, no solo el conteo;
+  - además, leer la nueva detiene si dos terceros o dos cuentas comparten la llave.
+- **C3. El día del cambio.** El modo `--comparar-volcados A B` compara el volcado de la última ronda contra el del día del cambio. Es solo lectura de dos archivos, sin login, y sale con exit 4 si hay diferencias. Queda en el §8 como el paso que sigue a `--leer` ese día.
+- **N2.** La ronda corre un segundo `--comparar` después de conciliar (`comparar_final.json`), para ver que «resto» no movió la configuración.

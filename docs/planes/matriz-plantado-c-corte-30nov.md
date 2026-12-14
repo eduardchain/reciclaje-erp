@@ -102,3 +102,29 @@ P43 y P44 dejan seguir a `main` hasta el login: con el entorno del test (`x@y`) 
 | R5 | carpeta reusada | `if [ -e "$EVID/volcado.json" ]; then` → `if false; then` | exacto: RR test_una_carpeta_con_volcado_no_se_reusa |
 | R6 | instante al manifiesto | `--archivado-en "$ARCHIVADO_EN" --salida "$EVID/manifiesto.json"` → `--salida "$EVID/manifiesto.json"` | ≥: RR test_el_orden_con_el_clonado_y_el_manifiesto |
 | R7 | --evidencia obligatoria | `if [ -z "$EVID" ]; then` → `if false; then` | ≥: RR test_sin_evidencia_no_arranca |
+
+## Adenda 1 (correcciones de la pasada 1 de QA 2 y adenda 2 del plan)
+
+Filas nuevas, escritas antes de plantar, sobre el árbol del delta de la pasada 1. Las de arriba no cambian. P13 ahora cubre el bloque que se movió dentro de `_comparar_terceros`; el literal sigue siendo el mismo.
+
+| P | Ítem | Defecto plantado | Cae |
+|---|---|---|---|
+| P51 | Marcas copiadas (adenda 2) | en `correr` del Aplicador, `self.terceros, self.marcas, self.miembros,` → `self.terceros, self.miembros,` | ≥: CC test_terceros_faltantes_se_crean_en_cero_y_la_marca_se_copia, test_marca_que_sobra_en_la_nueva_se_quita, test_aplicar_y_comparar_da_cero_diferencias |
+| P52 | Desmarcar lo que sobra | en `marcas`, `            if tiene != quiero:` → `            if tiene != quiero and quiero is not None:` | exacto: CC test_marca_que_sobra_en_la_nueva_se_quita |
+| P53 | Marca comparada | `        if mo != md:` → `        if False:` | ≥: CC test_marca_distinta_es_falla |
+| P54 | Marca en un tercero solo del libro | `        elif f.get("recolector"):` → `        elif False:` | exacto: CC test_marca_que_sobra_en_la_nueva_se_quita |
+| P55 | C1, vía laxa | `    return bool(x) and bool(y) and (x <= y or y <= x)` → `    return False` | exacto: CC test_gemelo_de_una_sola_palabra_sale_sin_la_equivalencia |
+| P56 | C1, NIT con DV | `    return len(largo) == len(corto) + 1 and largo[:-1] == corto` → `    return False` | exacto: CC test_gemelo_por_nit_con_digito_de_verificacion |
+| P57 | C1, gemelo es falla | `                res.fallas.append(f"terceros: posible gemelo {texto}")` → `                res.declaradas.append(f"terceros: posible gemelo {texto}")` | ≥: CC test_gemelo_de_una_sola_palabra_sale_sin_la_equivalencia, test_gemelo_por_nit_con_digito_de_verificacion, test_distintos_a_proposito_se_declaran |
+| P58 | C1, el informe lista los nombres | `                              + ", ".join(f"«{f['nombre']}»" for f in solo_destino))` → `                              + "")` | exacto: CC test_distintos_a_proposito_se_declaran |
+| P59 | Distintos sin usar se avisan | `        res.avisos.append(f"par declarado distinto que no aparece en el cruce: {sorted(par)}")` → `        pass` | exacto: CC test_distintos_a_proposito_se_declaran |
+| P60 | Tercero repetido en el destino | `        if fd.get("_ids_fundidos"):\n            res.fallas.append(f"terceros: «{fd['nombre']}» esta` → `        if False:\n            res.fallas.append(f"terceros: «{fd['nombre']}» esta` | exacto: CC test_tercero_repetido_en_el_destino_es_falla |
+| P61 | `_por_nombre` estricto | `            if k in out:\n                raise SystemExit(f"En el destino hay dos filas` → `            if False:\n                raise SystemExit(f"En el destino hay dos filas` | exacto: CC test_dos_filas_con_la_misma_llave_en_el_destino_detienen |
+| P62 | C3, lo nuevo en prod es falla | `        if entre_volcados:\n            res.fallas.append(f"terceros: «{f['nombre']}» esta en el segundo volcado` → `        if False:\n            res.fallas.append(f"terceros: «{f['nombre']}» esta en el segundo volcado` | exacto: CC test_comparar_volcados_sin_api |
+| P63 | C3, orgs distintas | `    if a["org"]["id"] != b["org"]["id"]:` → `    if False:` | exacto: CC test_comparar_volcados_de_orgs_distintas_se_niega |
+| P64 | C3, sin login | en `main`, `    if args.comparar_volcados:\n        return comparar_volcados(args)\n` → `` (borrado) | ≥: CC test_comparar_volcados_sin_api |
+| P65 | Forma de --distintos | `            for x in pares) or not datos.get("motivo"):` → `            for x in pares):` | exacto: CC test_distintos_con_forma_mala_detiene (su segundo caso, pares bien formados sin motivo) |
+| P66 | N1, asignación en el escáner | en el test, `                            sitios.add(f"{rel}::{fn.name}::={t.attr}")` → `                            pass` | exacto: CC test_el_escaner_ve_una_construccion_nueva |
+| R8 | N2, segundo comparar | `"$PY" "${CLONAR[@]}" --comparar --org-id "$NUEVA" --informe "$EVID/comparar_final.json"` → `: "$PY" "${CLONAR[@]}" --comparar --org-id "$NUEVA" --informe "$EVID/comparar_final.json"` | ≥: RR test_el_orden_con_el_clonado_y_el_manifiesto, test_segundo_comparar_que_falla_no_escribe_el_manifiesto |
+| R9 | Rutas absolutas | `--equivalencias\|--distintos) [ $# -ge 2 ] \|\| uso; OPC_CLONAR+=("$1" "$(absoluto "$2")"); shift 2 ;;` → `--equivalencias\|--distintos) [ $# -ge 2 ] \|\| uso; OPC_CLONAR+=("$1" "$2"); shift 2 ;;` (sin las barras invertidas) | ≥: RR test_equivalencias_y_distintos_van_al_clonado_con_ruta_absoluta, test_equivalencias_inexistente_no_arranca |
+| R10 | Van a todas las corridas del clonado | `${FUNDIR[@]+"${FUNDIR[@]}"} ${OPC_CLONAR[@]+"${OPC_CLONAR[@]}"})` → `${FUNDIR[@]+"${FUNDIR[@]}"})` | exacto: RR test_equivalencias_y_distintos_van_al_clonado_con_ruta_absoluta |

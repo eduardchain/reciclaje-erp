@@ -113,6 +113,7 @@ def test_el_orden_con_el_clonado_y_el_manifiesto(ronda):
         f"{clonar} --comparar --org-id {NUEVA} --informe {evid}/comparar.json",
         f"{carga} --fase resto --apply",
         f"{carga} --conciliar --salida informe.md",
+        f"{clonar} --comparar --org-id {NUEVA} --informe {evid}/comparar_final.json",
         f"{clonar} --manifiesto --org-id {NUEVA} --libro libro.xlsx --corte 2026-11-30 "
         f"--archivado-en 2026-12-14T12:33:31.638677-05:00 --salida {evid}/manifiesto.json",
     ]
@@ -159,7 +160,30 @@ def test_fundir_duplicados_va_solo_al_clonado(ronda):
     r, llamadas = ronda("--origen-id", ORIGEN, "--fundir-duplicados")
     assert r.returncode == 0, r.stderr
     con = [ln for ln in llamadas if "--fundir-duplicados" in ln]
-    assert len(con) == 4 and all(ln.startswith("scripts/clonar_config_sac.py") for ln in con)
+    assert len(con) == 5 and all(ln.startswith("scripts/clonar_config_sac.py") for ln in con)
+
+
+def test_equivalencias_y_distintos_van_al_clonado_con_ruta_absoluta(ronda, tmp_path):
+    eq, dist = tmp_path / "eq.json", tmp_path / "dist.json"
+    eq.write_text("{}"), dist.write_text("{}")
+    rel_eq = os.path.relpath(eq)
+    r, llamadas = ronda("--origen-id", ORIGEN, "--equivalencias", rel_eq, "--distintos", str(dist))
+    assert r.returncode == 0, r.stderr
+    con = [ln for ln in llamadas if f"--equivalencias {eq} --distintos {dist}" in ln]
+    assert len(con) == 5 and all(ln.startswith("scripts/clonar_config_sac.py") for ln in con)
+    assert not any("--equivalencias" in ln for ln in llamadas if not ln.startswith("scripts/clonar"))
+
+
+def test_equivalencias_inexistente_no_arranca(ronda, tmp_path):
+    r, llamadas = ronda("--origen-id", ORIGEN, "--equivalencias", str(tmp_path / "no.json"))
+    assert r.returncode == 2 and "No existe el archivo" in r.stderr
+    assert llamadas == []
+
+
+def test_segundo_comparar_que_falla_no_escribe_el_manifiesto(ronda):
+    r, llamadas = ronda("--origen-id", ORIGEN, falla="/comparar_final.json", codigo=4)
+    assert r.returncode == 4 and "comparar_final.json" in llamadas[-1]
+    assert not any("--manifiesto" in ln for ln in llamadas)
 
 
 def test_archivar_origen_va_solo_a_archivar_y_queda_en_el_log(ronda):

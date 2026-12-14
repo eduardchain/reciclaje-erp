@@ -58,6 +58,7 @@ import seed_sac_org as seed  # noqa: E402
 from load_sac_opening import clave as clave_nombre  # noqa: E402  (la MISMA llave del cargador)
 
 from app.services.retention_entities import normalize_entity_name  # noqa: E402
+from app.utils.name_match import _significant, name_match_kind  # noqa: E402  (#131)
 
 VERSION_VOLCADO = 1
 EXIT_DIFERENCIAS = 4
@@ -233,7 +234,9 @@ def unica(filas: list[dict], llave, que: str) -> dict[str, dict]:
         if k in out:
             raise SystemExit(
                 f"Dos {que} con la misma llave natural «{k}»: "
-                f"{out[k].get('nombre') or out[k].get('codigo')} y {f.get('nombre') or f.get('codigo')}. "
+                f"{out[k].get('nombre') or out[k].get('codigo')} ({out[k].get('_id')}, activa="
+                f"{out[k].get('activa', out[k].get('activo'))}) y {f.get('nombre') or f.get('codigo')} "
+                f"({f.get('_id')}, activa={f.get('activa', f.get('activo'))}). "
                 "No se puede clonar por llave natural; se corrige a mano en el origen."
             )
         out[k] = f
@@ -635,7 +638,12 @@ def _valor_comparable(seccion: str, campo: str, valor: Any, eq: Equivalencias) -
     return valor
 
 
-def comparar(origen: dict, destino: dict, eq: Equivalencias) -> Resultado:
+def comparar(origen: dict, destino: dict, eq: Equivalencias, distintos: Optional[Distintos] = None,
+             entre_volcados: bool = False) -> Resultado:
+    """`entre_volcados` (C3): los dos lados son volcados del ORIGEN (la ultima
+    ronda y el dia del cambio). Ahi lo que esta solo en el segundo no viene de
+    ningun libro: es algo nuevo en prod que la SAC nueva no tendria, y es falla."""
+    distintos = distintos or Distintos()
     res = Resultado()
     so, sd = origen["secciones"], destino["secciones"]
 
@@ -689,21 +697,21 @@ def comparar(origen: dict, destino: dict, eq: Equivalencias) -> Resultado:
                 res.declaradas.append(f"categoria de tercero «{nombre}» en el destino: la creo el servicio")
             elif seccion == "unidades_negocio" and fd.get("codigo_sistema"):
                 continue
-            elif sobrantes == "libro":
+            elif sobrantes == "libro" and not entre_volcados:
                 res.declaradas.append(f"{seccion}: «{nombre}» solo en el destino (viene del libro)")
             else:
                 res.fallas.append(f"{seccion}: «{nombre}» esta en el destino y no en el origen")
 
     for fo in so.get("terceros_inactivos", {}).values():
         res.declaradas.append(f"tercero «{fo['nombre']}»: inactivo en el origen, no se copia (D2)")
-    _comparar_terceros(so["terceros"], sd["terceros"], eq, res)
+    _comparar_terceros(so["terceros"], sd["terceros"], eq, res, distintos, entre_volcados)
     _comparar_settings(so["settings"], sd["settings"], eq, res)
 
-    marcados_o = sum(1 for t in so["terceros"].values() if t["activo"] and t.get("recolector"))
-    marcados_d = sum(1 for t in sd["terceros"].values() if t["activo"] and t.get("recolector"))
+    marcados_o = sum(1 for t in so["terceros"].values() if t.get("recolector"))
+    marcados_d = sum(1 for t in sd["terceros"].values() if t.get("recolector"))
     res.declaradas.append(
-        f"marcas de recolector: {marcados_o} en el origen, {marcados_d} en el destino. Las pone "
-        "marcar_recolector.py por regla (#129) y se cruzan en el informe de la ronda"
+        f"marcas de recolector: {marcados_o} en el origen, {marcados_d} en el destino; se copian del "
+        "origen y se comparan tercero por tercero (adenda 2)"
     )
     return res
 
@@ -716,7 +724,13 @@ def _rol_en_uso(rol: str, secciones: dict) -> bool:
     return any(u["rol"] == rol for u in secciones["usuarios"].values())
 
 
-def _comparar_terceros(o: dict, d: dict, eq: Equivalencias, res: Resultado) -> None:
+def _comparar_terceros(o: dict, d: dict, eq: Equivalencias, res: Resultado,
+                       distintos: "Distintos", entre_volcados: bool = False) -> None:
+    for k, fd in sorted(d.items()):
+        if fd.get("_ids_fundidos"):
+            res.fallas.append(f"terceros: «{fd['nombre']}» esta {len(fd['_ids_fundidos'])} veces activo en el "
+                              "destino (cada tercero de prod, una sola vez)")
+    pares_prod = []  # (tercero del origen, su par en el destino)
     for k, fo in sorted(o.items()):
         if fo.get("_ids_fundidos"):
             res.declaradas.append(
@@ -734,16 +748,113 @@ def _comparar_terceros(o: dict, d: dict, eq: Equivalencias, res: Resultado) -> N
         if fd is None:
             res.fallas.append(f"terceros: «{nombre_d}» no esta activo en el destino")
             continue
+        pares_prod.append((fo, fd))
         faltan = sorted(set(fo["categorias"]) - set(fd["categorias"]))
         if faltan:
             res.fallas.append(f"terceros: «{fd['nombre']}» sin las categorias de prod {faltan}")
         sobran = sorted(set(fd["categorias"]) - set(fo["categorias"]))
         if sobran:
             res.avisos.append(f"tercero «{fd['nombre']}» tiene categorias de mas {sobran} (es el Tipo del libro)")
+        # Adenda 2: la marca de recolector se copia; una diferencia es falla
+        mo = eq.llave(fo["recolector"]) if fo.get("recolector") else None
+        md = eq.llave(fd["recolector"]) if fd.get("recolector") else None
+        if mo != md:
+            res.fallas.append(f"terceros: «{fd['nombre']}» marca de recolector: origen "
+                              f"{fo.get('recolector')!r} / destino {fd.get('recolector')!r}")
     destinos = {eq.llave(f["nombre"]) for f in o.values()}
-    nuevos = [f["nombre"] for kk, f in d.items() if kk not in destinos]
-    if nuevos:
-        res.declaradas.append(f"terceros: {len(nuevos)} solo en el destino (vienen del libro)")
+    solo_destino = [f for kk, f in sorted(d.items()) if kk not in destinos]
+    for f in solo_destino:
+        if entre_volcados:
+            res.fallas.append(f"terceros: «{f['nombre']}» esta en el segundo volcado y no en el primero")
+        elif f.get("recolector"):
+            res.fallas.append(f"terceros: «{f['nombre']}» solo en el destino y marcado con recolector "
+                              f"{f['recolector']!r} (las marcas se copian del origen)")
+    if solo_destino and not entre_volcados:
+        res.declaradas.append(f"terceros solo en el destino (vienen del libro), {len(solo_destino)}: "
+                              + ", ".join(f"«{f['nombre']}»" for f in solo_destino))
+    _cruzar_gemelos(solo_destino, pares_prod, distintos, res)
+
+
+def _nit(valor: Optional[str]) -> str:
+    return "".join(ch for ch in (valor or "") if ch.isdigit())
+
+
+def _nit_igual(a: Optional[str], b: Optional[str]) -> bool:
+    """Solo digitos, 5 o mas. Con y sin digito de verificacion son el mismo
+    NIT: 900123456 = 9001234561."""
+    x, y = _nit(a), _nit(b)
+    if len(x) < 5 or len(y) < 5:
+        return False
+    if x == y:
+        return True
+    corto, largo = sorted((x, y), key=len)
+    return len(largo) == len(corto) + 1 and largo[:-1] == corto
+
+
+def contenido_laxo(a: str, b: str) -> bool:
+    """La via laxa del cruce de C1 (adenda 2): todas las palabras significativas
+    de un nombre estan en el otro, SIN el umbral de largo de la #131. Solo para
+    este cruce: «WILLARD» ~ «WILLARD VENTAS», que la #131 no ve."""
+    x, y = set(_significant(a)), set(_significant(b))
+    return bool(x) and bool(y) and (x <= y or y <= x)
+
+
+def _cruzar_gemelos(solo_destino: list[dict], pares_prod: list[tuple[dict, dict]],
+                    distintos: "Distintos", res: Resultado) -> None:
+    """C1 de QA 2: un tercero que solo esta en la nueva (viene del libro) y se
+    parece a uno de prod que tambien esta, es un posible gemelo: el del libro con
+    el saldo y el de prod creado en 0 por D2. Falla con los dos nombres, salvo
+    que este declarado distinto (--distintos)."""
+    usados = set()
+    for nuevo in solo_destino:
+        for fo, fd in pares_prod:
+            vias = []
+            if _nit_igual(nuevo.get("nit"), fo.get("nit")) or _nit_igual(nuevo.get("nit"), fd.get("nit")):
+                vias.append("NIT")
+            for nombre in {fo["nombre"], fd["nombre"]}:
+                if name_match_kind(nuevo["nombre"], nombre):
+                    vias.append("#131")
+                    break
+            else:
+                if any(contenido_laxo(nuevo["nombre"], n) for n in {fo["nombre"], fd["nombre"]}):
+                    vias.append("palabras contenidas")
+            if not vias:
+                continue
+            par = distintos.par(fo["nombre"], nuevo["nombre"]) or distintos.par(fd["nombre"], nuevo["nombre"])
+            texto = (f"«{nuevo['nombre']}» (solo en la nueva) ~ «{fo['nombre']}» (de prod"
+                     + (f", «{fd['nombre']}» en la nueva" if fd["nombre"] != fo["nombre"] else "")
+                     + f") por {' y '.join(vias)}")
+            if par:
+                usados.add(par)
+                res.declaradas.append(f"terceros distintos a proposito: {texto} ({distintos.motivo})")
+            else:
+                res.fallas.append(f"terceros: posible gemelo {texto}")
+    for par in sorted(distintos.pares - usados, key=sorted):
+        res.avisos.append(f"par declarado distinto que no aparece en el cruce: {sorted(par)}")
+
+
+@dataclass
+class Distintos:
+    """Pares {prod, libro} que son terceros distintos a proposito (Q-94)."""
+    pares: frozenset = frozenset()
+    motivo: str = ""
+
+    def par(self, prod: str, libro: str) -> Optional[frozenset]:
+        p = frozenset({clave_nombre(prod), clave_nombre(libro)})
+        return p if p in self.pares else None
+
+
+def cargar_distintos(ruta: Optional[str]) -> Distintos:
+    if not ruta:
+        return Distintos()
+    datos = json.loads(Path(ruta).read_text(encoding="utf-8"))
+    pares = datos.get("pares") if isinstance(datos, dict) else None
+    if not isinstance(pares, list) or not all(
+            isinstance(x, dict) and isinstance(x.get("prod"), str) and isinstance(x.get("libro"), str)
+            for x in pares) or not datos.get("motivo"):
+        raise SystemExit(f'{ruta}: se espera {{"motivo": "...", "pares": [{{"prod": "...", "libro": "..."}}]}}.')
+    return Distintos(frozenset(frozenset({clave_nombre(x["prod"]), clave_nombre(x["libro"])}) for x in pares),
+                     datos["motivo"])
 
 
 def _comparar_settings(o: dict, d: dict, eq: Equivalencias, res: Resultado) -> None:
@@ -797,14 +908,23 @@ class Aplicador:
         return self.api.delete(ruta)
 
     def _por_nombre(self, ruta, params=None) -> dict[str, dict]:
-        return {clave_nombre(f["name"]): f for f in todas(self.api, ruta, params)}
+        """Del destino por llave. Dos filas con la misma llave detienen (C1 de
+        QA 2): quedarse con la ultima escribiria sobre una al azar."""
+        out: dict[str, dict] = {}
+        for f in todas(self.api, ruta, params):
+            k = clave_nombre(f["name"])
+            if k in out:
+                raise SystemExit(f"En el destino hay dos filas de {ruta} con la llave «{k}»: "
+                                 f"«{out[k]['name']}» ({out[k]['id']}) y «{f['name']}» ({f['id']}). No se sigue.")
+            out[k] = f
+        return out
 
     def correr(self) -> int:
         self.api.org_id = self.dest_id
         try:
             for paso in (self.unidades_y_categorias_material, self.categorias_tercero,
                          self.categorias_gasto, self.bodegas, self.cuentas_dinero, self.roles,
-                         self.terceros, self.miembros, self.retenciones, self.tarifas,
+                         self.terceros, self.marcas, self.miembros, self.retenciones, self.tarifas,
                          self.materiales, self.perfiles, self.formulas, self.orden_formato,
                          self.desactivar, self.settings, self.plantillas, self.alcance_y_cuentas,
                          self.listas_proveedor, self.flota):
@@ -962,7 +1082,7 @@ class Aplicador:
         de recolector (#129: la pone la regla). C8a: un nombre con equivalencia
         no se crea con el viejo. C8b: a los que ya estan se les SUMAN las
         categorias que les falten; nunca se les quita una."""
-        cats = {clave_nombre(c["name"]): c for c in todas(self.api, "/third-party-categories")}
+        cats = self._por_nombre("/third-party-categories")
         dest = self._por_nombre("/third-parties", {"is_active": True})
         for f in self.o["terceros"].values():
             nombre = self.eq.nombre(f["nombre"])
@@ -987,6 +1107,34 @@ class Aplicador:
             if faltan:
                 self._patch(f"/third-parties/{actual['id']}", {"category_ids": sorted(vivos | faltan)},
                             f"categorias-{nombre}")
+
+    # 7b -----------------------------------------------------------------
+    def marcas(self):
+        """Adenda 2: la marca de recolector se COPIA del origen (el estado actual
+        de prod), por nombre y pasando por las equivalencias, por la API (la
+        valida el servicio, #129 §3). Un tercero del origen sin marca que en la
+        nueva la tiene se desmarca. Los que solo estan en la nueva (del libro) no
+        se tocan: --comparar falla si alguno esta marcado."""
+        dest = self._por_nombre("/third-parties", {"is_active": True})
+        deseadas: dict[str, Optional[str]] = {}
+        for f in self.o["terceros"].values():
+            quiero = None
+            if f.get("recolector"):
+                r = dest.get(self.eq.llave(f["recolector"]))
+                if r is None:
+                    raise SystemExit(f"Marca de «{f['nombre']}»: el recolector «{f['recolector']}» no esta "
+                                     "activo en el destino. No se sigue.")
+                quiero = str(r["id"])
+            deseadas[self.eq.llave(f["nombre"])] = quiero
+        # Desmarcar primero: a un recolector de otros no se le puede poner marca (§3)
+        for k, quiero in sorted(deseadas.items(), key=lambda kv: (kv[1] is not None, kv[0])):
+            actual = dest.get(k)
+            if actual is None:
+                continue  # terceros() lo creo; si falta, lo dice --comparar
+            tiene = str(actual["collector_id"]) if actual.get("collector_id") else None
+            if tiene != quiero:
+                self._patch(f"/third-parties/{actual['id']}", {"collector_id": quiero},
+                            f"marca-{actual['name']}")
 
     # 8 ------------------------------------------------------------------
     def miembros(self):
@@ -1318,7 +1466,8 @@ def _norm_valor(v: Any) -> Any:
 
 
 def armar_manifiesto(origen: dict, sha_json: str, destino: dict, eq: Equivalencias,
-                     corte: date, libro: Path, archivado_en: datetime) -> tuple[dict, list[str]]:
+                     corte: date, libro: Path, archivado_en: datetime,
+                     distintos: Optional[Distintos] = None) -> tuple[dict, list[str]]:
     so, sd = origen["secciones"], destino["secciones"]
     secciones: dict[str, list[dict]] = {}
     sin_par: list[str] = []
@@ -1362,6 +1511,7 @@ def armar_manifiesto(origen: dict, sha_json: str, destino: dict, eq: Equivalenci
         "org_nueva": destino["org"],
         "archivado_en": archivado_en.isoformat(),
         "equivalencias": eq.original,
+        "distintos": sorted(sorted(p) for p in (distintos or Distintos()).pares),
         "secciones": secciones,
         "sin_par": sin_par,
         "escrito_en": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -1403,8 +1553,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     modo.add_argument("--aplicar", action="store_true", help="Escribe en la org --org-id desde --json")
     modo.add_argument("--comparar", action="store_true", help="Solo GET: compara --org-id contra --json")
     modo.add_argument("--manifiesto", action="store_true", help="Solo GET: escribe el manifiesto de la ronda")
-    p.add_argument("--org-id", required=True, help="Origen con --leer; destino con los demas (A10)")
-    p.add_argument("--json", required=True, help="El volcado (sale de --leer; lo leen los demas)")
+    modo.add_argument("--comparar-volcados", nargs=2, metavar=("A", "B"),
+                      help="Sin API: compara dos volcados del origen (ultima ronda y dia del cambio, C3)")
+    p.add_argument("--org-id", help="Origen con --leer; destino con los demas (A10)")
+    p.add_argument("--json", help="El volcado (sale de --leer; lo leen los demas)")
+    p.add_argument("--distintos", help='JSON {"motivo", "pares": [{"prod", "libro"}]}: pares que son terceros '
+                                       "distintos a proposito (Q-94); --comparar los declara")
     p.add_argument("--equivalencias", help="JSON {nombre viejo: nombre nuevo} que se suma a EQUIVALENCIAS_TERCEROS")
     p.add_argument("--fundir-duplicados", action="store_true",
                    help="Aceptar que dos terceros activos con el mismo nombre en el origen sean uno en la nueva")
@@ -1421,6 +1575,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     args.superuser_password = os.environ.get("SEED_SU_PASSWORD")
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
+    if args.comparar_volcados:
+        return comparar_volcados(args)
+    faltan = [n for n in ("org_id", "json") if not getattr(args, n)]
+    if faltan:
+        raise SystemExit(f"Falta {', '.join('--' + f.replace('_', '-') for f in faltan)}")
     if args.manifiesto:
         faltan = [n for n in ("libro", "corte", "archivado_en", "salida") if not getattr(args, n)]
         if faltan:
@@ -1441,11 +1600,38 @@ def main(argv: Optional[list[str]] = None) -> int:
     return correr(api, args)
 
 
+def comparar_volcados(args) -> int:
+    """C3: el volcado de la ultima ronda contra el del dia del cambio, los dos
+    del origen. Solo lee dos archivos (con su sha256 verificado); no hace login.
+    Sin equivalencias: los dos lados tienen los nombres de prod."""
+    a, sha_a = cargar_volcado(Path(args.comparar_volcados[0]))
+    b, sha_b = cargar_volcado(Path(args.comparar_volcados[1]))
+    if a["org"]["id"] != b["org"]["id"]:
+        raise SystemExit(f"Los volcados son de orgs distintas: {a['org']['id']} y {b['org']['id']}.")
+    logging.info(f"A {args.comparar_volcados[0]} (sha256 {sha_a}, leido {a.get('leido_en')})")
+    logging.info(f"B {args.comparar_volcados[1]} (sha256 {sha_b}, leido {b.get('leido_en')})")
+    res = comparar(a, b, Equivalencias({}), entre_volcados=True)
+    _resumen(res)
+    if getattr(args, "informe", None):
+        Path(args.informe).write_text(json.dumps(
+            {"volcado_a_sha256": sha_a, "volcado_b_sha256": sha_b, **res.a_dict()},
+            ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    if res.fallas:
+        logging.error(f"--comparar-volcados: {len(res.fallas)} diferencia(s) entre A y B. exit 4")
+        return EXIT_DIFERENCIAS
+    logging.info("--comparar-volcados: 0 diferencias")
+    return 0
+
+
 def correr(api, args) -> int:
     """Lo que hace cada modo, con un cliente ya autenticado (los tests le pasan
     un backend falso)."""
     ruta = Path(args.json)
     eq = cargar_equivalencias(getattr(args, "equivalencias", None))
+    distintos = cargar_distintos(getattr(args, "distintos", None))
+    for opcion in ("equivalencias", "distintos"):
+        if getattr(args, opcion, None):
+            logging.info(f"--{opcion} {getattr(args, opcion)} (sha256 {sha256_de(Path(getattr(args, opcion)))})")
     if args.leer:
         if ruta.exists():
             raise SystemExit(f"{ruta} ya existe: el volcado de una ronda no se pisa. Use otro nombre.")
@@ -1478,7 +1664,7 @@ def correr(api, args) -> int:
 
     destino = leer_config(api, args.org_id)
     if args.comparar:
-        res = comparar(origen, destino, eq)
+        res = comparar(origen, destino, eq, distintos)
         _resumen(res)
         if getattr(args, "informe", None):
             Path(args.informe).write_text(json.dumps(
@@ -1492,7 +1678,7 @@ def correr(api, args) -> int:
 
     manifiesto, sin_par = armar_manifiesto(
         origen, sha, destino, eq, date.fromisoformat(args.corte), Path(args.libro),
-        datetime.fromisoformat(args.archivado_en))
+        datetime.fromisoformat(args.archivado_en), distintos)
     Path(args.salida).write_text(json.dumps(manifiesto, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
                                  encoding="utf-8")
     logging.info(f"Manifiesto en {args.salida} (sha256 {sha256_de(Path(args.salida))})")
