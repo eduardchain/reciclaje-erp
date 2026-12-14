@@ -1,0 +1,219 @@
+# Plan: cobrarle el faltante de una Entrada a una o varias personas al liquidarla (Q-84) (v1.0)
+
+Pedido de Johana (Q-84): «¿Hay forma de en la misma compra cobrarles?» (reunión del 1-dic, L268–270). Se lo cobra a los trabajadores que contaron mal, «de acuerdo al precio que se compran» (L293). El 14-dic, vía Daniel, lo pidió para «el conductor». Daniel decidió el 14-dic: «Planear ya, construir después». Este plan no se construye hasta que pase el cambio de SAC (paso 2 del corte, Coder 2), porque ese script usa la liquidación de la Entrada.
+
+Hoy el cobro toma dos pasos. Al liquidar, el faltante sale como `decrease` valorado al precio de referencia (#93 D6/D7), y después se hace un «Ajuste de Saldo» manual a cada persona.
+
+Nivel: **lógica**.
+
+## 1. Lo que se leyó y se midió (código y datos, no memoria)
+
+**Código (develop 5c815dc):**
+- `InboundOrderService.liquidate` (services/inbound_order.py 490–1207):
+  - el descuadre es `disc = pesado − repartido`, por material;
+  - **faltante = `disc < 0`**: se repartió (y se le paga al proveedor) más de lo que llegó;
+  - el faltante sale como `decrease` con `unit_cost_override = reference_unit_price` (el «Precio base» de la fila en la pantalla, que arranca en el precio de compra, InboundLiquidatePage l.495) y queda marcado con `inbound_order_id`;
+  - el orden de los pasos es fijo: compras, después descuadres y al final la comisión del recolector;
+  - la fecha de todo es `liq_dt = business_today_noon()` (D21);
+  - hace un solo commit; un 422 tardío hace rollback total (criterio 27).
+- `_revert_entrada_liquidation` (1245–1311), que comparten `unliquidate` y `annul`, revierte compras y ajustes y anula el `expense_accrual` con `source_type='collector_commission'`, `source_id=order.id`, solo si está `confirmed`.
+- El «Ajuste de Saldo» es `tp_adjustment_credit`/`_debit` (money_movement.py 1275–1328):
+  - va sin cuenta;
+  - `adjustment_class` es `gain` o `loss`;
+  - en el P&L cae en «Ganancia/Pérdida Ajuste Terceros» (reports.py 990–1010, con `_not_by_sede`) y suma a `total_gross_profit` (l.1272);
+  - su reversa vive en `_reverse_effects` (l.2302–2310).
+  - Precedente de ajuste con firma: `dispatch_remission_dead_freight.py` l.298 usa `adjust_tp_debit(..., commit=False, source_type=, source_id=)`.
+- El `decrease` del faltante cae en `adjustment_net` (reports.py 717–742), también org-level.
+- Contraparte válida de un movimiento sin caja: `_validate_accrual_counterpart` (money_movement.py 809, #147 D2/O12). Rechaza entidades de sistema, provisiones y titulares de una obligación activa.
+- El conductor de la Entrada es `drivers` (models/fleet.py): nombre, documento y teléfono, **sin tercero ni saldo**.
+- Alcance de recolector (#129):
+  - `_scoped_liquidation_payload` (endpoints/inbound_orders.py 348–440) arma la liquidación de Ingrid;
+  - el servicio recibe `require_full_allocation=True` (9g), que rechaza todo descuadre ≠ 0.
+- El router de Entradas va detrás de `require_org_flag("kg_ledger_enabled")` (endpoints/inbound_orders.py l.46).
+
+**Datos.** Medidos en `reciclaje_coder_1_pre_a`, la réplica de prod del 14-dic, en transacción de solo lectura. Logs en `~/sac-evidencia/2026-12-14/coder-1-cobro-faltante/01_lectura_pre_a.log` y `02_lectura_pre_a.log`.
+- **La Entrada 230 (rem. 16478) sigue Revisada.** No tiene reparto, ni conductor, ni precio de referencia: el caso real todavía no se liquidó.
+- YAIR DOMINGUEZ (+643.500) y JINNER DE LA HOZ (0) son terceros de la categoría «Empleados» (generic). El saldo de YAIR es su `initial_balance`, con 0 movimientos: **el cobro de esa batería no se ha registrado**.
+- **SAC no tiene ningún conductor de flota** (0 en `drivers`). De sus 288 Entradas de compra, 0 tienen conductor y 24 tienen vehículo.
+- Hay 69 terceros activos en «Empleados».
+- **26 Entradas** ya liquidadas tienen faltante: 53 `decrease` confirmados por $1.516.086,70 y 41 `increase` por $1.051.365,80.
+- 0 «Ajustes de Saldo» con «faltant»/«bater» en la descripción. O sea que hoy nadie hace los dos pasos.
+
+## 2. Decisiones (las que dependen de Johana o de Daniel quedan en §7)
+
+**D1. A quién se le cobra: a terceros, elegidos por la persona que liquida, uno o varios.**
+- El cobro necesita un saldo, y `drivers` no tiene ni tercero ni saldo. Además SAC no usa conductores de flota (0 de 288 Entradas).
+- La pantalla ofrece terceros activos, con el mismo validador de #147 (`_validate_accrual_counterpart`, nuevo `kind` con sus mensajes):
+  - 400 si es entidad de sistema;
+  - 400 si es provisión (una provisión con saldo positivo significa otra cosa);
+  - 400 si es titular de una obligación activa (#86 D4b).
+- Un tercero repetido da 422 («consolide en una fila»).
+- Este diseño cubre las tres respuestas posibles de Johana: el conductor (como tercero), los trabajadores o «según el caso». Si un día SAC carga conductores, la pantalla muestra el nombre del conductor de la Entrada como pista arriba del selector; **no** se amarra el conductor a un tercero en v1 (O1).
+
+**D2. Por cuánto: un monto por persona; se sugiere el valor del faltante repartido en partes iguales, y es editable.**
+- Valor del faltante = Σ, sobre los materiales con `disc < 0`, de `round_half_up(|disc| × reference_unit_price, 0,01)`.
+- Es **el mismo número que guarda el `decrease`** en `total_value`. Es el «precio de compra» de Q-84, porque el «Precio base» arranca ahí, y si se cambia, cambia igual el valor del faltante.
+- Con varios materiales faltantes, el cobro es **por Entrada, no por material**: un monto por persona, y la descripción nombra los materiales («1 BAT-G07, 12 kg SCR-SG»).
+- El reparto entre personas es en partes iguales, en centavos; el residuo va a la primera fila. El monto digitado es la verdad (#79 F1).
+- El tope está en O2.
+
+**D3. Solo hay cobro si la Entrada tiene faltante.**
+- `shortage_charges` presente y sin ningún material con `disc < 0` da 422: «Esta Entrada no tiene faltante que cobrar».
+- El sobrante (`disc > 0`) no se cobra.
+- Así el cobro siempre tiene su `decrease` en la misma transacción. §5 usa eso para la precarga.
+
+**D4. Dónde cae: un `tp_adjustment_credit` con `adjustment_class='gain'` y firma `source_type='inbound_shortage_charge'`, `source_id=order.id`. Cero tipos MM nuevos.**
+- Efectos:
+  - el saldo de la persona sube (nos debe), y queda en Cuentas por cobrar del balance según su categoría (un «Empleado» generic va a `generic_receivable`);
+  - en su estado de cuenta aparece con el rótulo del ajuste de saldo y la descripción «Cobro por faltante — Entrada #N (rem. X): …»;
+  - va sin cuenta (`account_id` NULL);
+  - fecha `liq_dt` (D21);
+  - `warehouse_id` es el de la Entrada (informativo: la línea del P&L es org-level).
+- **La terna de signos no se toca:** el tipo ya existe en `THIRD_PARTY_BALANCE_DIRECTION` (+1), en `_reverse_effects`, en el as-of (fuente MM) y en la auditoría de saldos. Nada nuevo entra a INFLOW/OUTFLOW.
+- Se crea con `mm_service._create_movement(...)` más `tp.current_balance += amount` dentro del servicio de la Entrada, que es el patrón del accrual del recolector (`_apply_entrada_collector_commission`). Con eso, `adjust_tp_credit` (que hace su propio commit) no se toca.
+- **En el P&L las dos patas quedan en líneas distintas y se compensan en el total.** Ejemplo: 1 BAT-G07 faltante a $36.000.
+
+  | Línea del P&L | Valor |
+  |---|---:|
+  | «Ajustes de inventario» (`adjustment_net`) | −36.000 |
+  | «Ganancia Ajuste Terceros» (`tp_adjustment_gain`) | +36.000 |
+  | Utilidad | 0 |
+
+  Las dos son org-level ($0 por sede, #84) y están en la conciliación de #59. Juntarlas en una sola línea exigiría una clase nueva en `reports.py`, que es código compartido y está en el golden; no se recomienda (O3).
+
+**D5. Round-trip (#93 D20).**
+- `_revert_entrada_liquidation` gana un paso 4: anular los `tp_adjustment_credit` con `source_type='inbound_shortage_charge'`, `source_id=order.id`, `status='confirmed'`.
+  - Se anulan con `mm_service._reverse_effects(db, mov)` y estampan `annulled_at/by/reason` («Reversa liquidación entrada #N»).
+  - Se reusa `_reverse_effects`, no una resta a mano: el signo vive en un solo lugar (#116 D4).
+  - Lo usan `unliquidate` y `annul`.
+- Re-liquidar crea los cobros del payload nuevo. Los anteriores ya quedaron anulados, así que **no se duplica**: el filtro `confirmed` no anula dos veces.
+- **Precarga al re-liquidar:** se precargan los cobros del lote de la ÚLTIMA liquidación.
+  - Ese lote se reconoce con el mismo ancla de `last_liquidation_batch`: el `created_at` del MCH `purchase_liquidation` de las compras del puente es igual al de los cobros, porque es la misma transacción y `now()` de PG es uno solo.
+  - «Los últimos cobros anulados» **no** sirve: tras L1 con cobro → desliquidar → L2 sin cobro → desliquidar, resucitaría el cobro de L1 (memoria `ultimo-lote-de-que`).
+  - Invariante n6 de #93, que se dice en el código: sin commit entre las compras y los cobros.
+- **D5b. Anular el cobro desde Tesorería se permite** (= condonarlo), como la comisión del recolector (#83) y el flete muerto. `_OWNER_MODULE` no se toca. Para cambiar el monto se desliquida y se re-liquida. La Entrada muestra el cobro con su estado «Anulado».
+
+**D6. Alcance de recolector (#129).**
+- Ingrid no puede liquidar con descuadre (9g), así que con su alcance nunca hay faltante que cobrar.
+- Igual se rechaza explícito en `_scoped_liquidation_payload`: `shortage_charges` presente da 422 «Con tu usuario no se cobran faltantes: si la Entrada tiene faltante, la liquida SAC». Ese mensaje es más claro que el de 9g.
+- La tarjeta no se pinta con alcance.
+- Si SAC liquidó con cobro y desliquidó, la re-liquidación de Ingrid no puede tener faltante (9g), así que el cobro anulado no se pierde «en silencio»: ya no hay faltante que cobrar.
+
+**D7. Flag y golden.**
+- Todo vive detrás del router de Entradas (`kg_ledger_enabled`); Costa y Meta no tienen Entradas.
+- El cambio en `app/` toca solo:
+  - `services/inbound_order.py`;
+  - `schemas/inbound_order.py`;
+  - `endpoints/inbound_orders.py`;
+  - una entrada nueva en el dict de mensajes de `_validate_accrual_counterpart` (money_movement.py, aditiva: ningún llamador previo pasa el `kind` nuevo).
+- `reports.py` no se toca.
+- **El golden se mide, no se corre:** ninguna de las 14 entradas de `CAPTURES` (scripts/golden_capture.py 51–74) llama a `/inbound-orders`, y el único código compartido que cambia no lo ejecuta ningún camino de esas capturas. Se deja en el log con `git diff --name-only` y el grep de `CAPTURES`.
+
+**D8. Schema y respuesta.**
+- `InboundLiquidateRequest.shortage_charges: Optional[list[InboundShortageCharge]] = None`:
+  - cada item es `{third_party_id, amount > 0}` con `extra="forbid"`;
+  - `amount` se cuantiza a 0,01 en el servidor (si queda en 0, 422);
+  - ausente o vacío = camino de hoy, byte a byte.
+- `InboundOrderResponse.shortage_charges: list[InboundShortageChargeResponse]`, solo en el detalle (patrón #63):
+  - cada item lleva `movement_id`, `movement_number`, `third_party_id`, `third_party_name`, `amount`, `status`;
+  - trae el lote de la última liquidación (vivo o anulado);
+  - ⚠️ el endpoint arma la respuesta campo por campo (trampa de #95): el test lee la respuesta HTTP, no la BD.
+- La respuesta del PATCH de liquidar también lo trae, y lleva un aviso por persona: «Se le cobró $X a Y por el faltante» (#100 D4d: el aviso se lee de la respuesta).
+
+## 3. Validación y orden dentro de `liquidate`
+
+1. **Antes de escribir:**
+   - forma del payload y terceros repetidos (422);
+   - cada tercero `_validate_third_party` + `_validate_accrual_counterpart` (400);
+   - D3: hay faltante en `plan` (422).
+2. **Pasos 1 a 4 de hoy, sin cambio:** reparto, compras, liquidación y descuadres.
+3. **Paso 4b nuevo, después de los descuadres:**
+   - valor del faltante = Σ `total_value` de los `decrease` recién creados en ESTA liquidación (una sola definición: el número que se cobra es el que se dio de baja);
+   - el tope de O2;
+   - los N movimientos;
+   - el lock `movement_number` ya está declarado (l.977).
+   - Un 422 en este punto es tardío pero seguro (D14, criterio 27), igual que el tope de retenciones.
+4. **Paso 5 de hoy:** la comisión del recolector. El paso 4b va antes para que el orden de los movimientos sea estable (los cobros, después la comisión); no cambia ningún número.
+
+## 4. Pantalla (InboundLiquidatePage y detalle de la Entrada)
+
+**Tarjeta «Cobro del faltante».**
+- Se pinta solo si algún material queda con faltante y el usuario no tiene alcance.
+- Muestra:
+  - el valor del faltante, con la misma fórmula del servidor (half-up a centavos por material) y los materiales;
+  - filas persona + monto (`EntitySelect` de terceros activos que excluye provisiones y titulares de obligaciones activas, mismo filtro de #147);
+  - «+ Agregar persona» y «Repartir en partes iguales»;
+  - la suma de los cobros contra el valor del faltante;
+  - si la Entrada tiene conductor, su nombre como pista.
+- Si el faltante desaparece al editar el reparto, la tarjeta se oculta y los cobros no viajan en el payload (D3).
+- **El borrador** (`localStorage`, `assertDraftShape`) gana `shortageCharges`. Un borrador viejo sin el campo revive sin cobros.
+- **Detalle de la Entrada:** una sección «Cobros por faltante» con persona, monto, número del movimiento (enlace a Tesorería) y estado. A 390 va en tarjetas.
+
+## 5. Tests backend (`backend/tests/test_sac_cobro_faltante.py`)
+
+| Test | Qué afirma |
+|---|---|
+| T1 | Caso de oro, 1 BAT-G07 faltante, dos personas. Los saldos suben lo digitado; cada movimiento es `tp_adjustment_credit`/gain/fecha `liq_dt`/firma; Σ cobros == `total_value` del `decrease`; P&L del día: `adjustment_net` y `tp_adjustment_gain` se compensan. |
+| T2 | Varios materiales faltantes y uno sobrante. El valor del faltante es solo de los `disc < 0`; la descripción los nombra. |
+| T3 | Sin `shortage_charges`: liquidación byte a byte igual. Se compara contra el camino sin el campo: movimientos, ajustes y saldos. |
+| T4 | Sin faltante + `shortage_charges` → 422 y nada escrito (5 tablas antes/después). |
+| T5 | Contraparte inválida: entidad de sistema, provisión, titular de obligación activa (400) y tercero repetido (422). |
+| T6 | Monto que se cuantiza a 0 → 422. Tope de O2 en sus dos ramas. |
+| T7 | Round-trip: liquidar con cobro → desliquidar (saldos vuelven, movimiento anulado) → re-liquidar con otro monto (un solo cobro vivo). El invariante de #55 (saldo corrido del estado de cuenta == saldo vivo) se afirma para cada persona. |
+| T8 | La precarga lee el lote correcto: L1 con cobro → desliquidar → L2 sin cobro → desliquidar → la respuesta no trae el cobro de L1. |
+| T9 | Anular la Entrada liquidada con cobro: el cobro queda anulado y el saldo vuelve. |
+| T10 | Anular el cobro desde Tesorería (D5b) y después desliquidar: no se revierte dos veces. |
+| T11 | Alcance: Ingrid con `shortage_charges` → 422 con el texto de D6; control positivo, la misma Entrada sin el campo pasa a la regla 9g. |
+| T12 | La respuesta HTTP del PATCH y del GET de detalle trae `shortage_charges` y el aviso (leído por HTTP). |
+| T13 | As-of: el balance a la fecha de liquidación muestra el saldo con el cobro; al día anterior, sin él. |
+
+Dirigidas: el grep de la superficie tocada (`liquidate`, `_revert_entrada_liquidation`, `InboundLiquidateRequest`, `_validate_accrual_counterpart`, `tp_adjustment_credit`) más las tres guardas fijas.
+
+## 6. Plantado previsto (la matriz se commitea antes de plantar y no se reescribe)
+
+| # | Defecto plantado | Debe caer |
+|---|---|---|
+| P1 | `adjustment_class='loss'` | T1 |
+| P2 | Saldo `-=` en vez de `+=` | T1 y T7 |
+| P3 | Sin paso de reversa en `_revert_entrada_liquidation` | T7 y T9 |
+| P4 | Reversa sin filtro `confirmed` | T10 |
+| P5 | Precarga con «los últimos anulados» | T8 |
+| P6 | Sin D3 | T4 |
+| P7 | Faltante calculado sobre `disc ≠ 0` en vez de `< 0` | T2 |
+| P8 | Sin el 422 de alcance | T11 (cae en 9g con otro texto) |
+| P9 | Respuesta sin `shortage_charges` en el PATCH | T12 |
+| P10 | Fecha `order.date` en vez de `liq_dt` | T1 y T13 |
+| P11 | `_validate_accrual_counterpart` no llamado | T5 |
+| PF1–PF4 | Pantalla: la tarjeta visible sin faltante; el borrador viejo revienta; el reparto igual deja el residuo perdido; los cobros viajan tras quitar el faltante | e2e |
+
+## 7. Lo que decide Daniel (con Johana donde aplica)
+
+**O1. ¿A quién?** Johana lo dijo de dos formas (trabajadores el 1-dic, el conductor el 14-dic). Ya se le preguntó vía Daniel. D1 cubre las dos respuestas sin cambio.
+- Si la respuesta es «siempre al conductor», la opción B es amarrar el conductor a un tercero: `drivers.third_party_id`, migración en tabla exclusiva SAC, y preselección en la tarjeta.
+- Recomendación: **D1 sin amarre** (SAC no usa conductores de flota hoy).
+
+**O2. Tope del monto.** Recomendada: **la suma de los cobros no puede pasar el valor del faltante (422); menos sí** (se cobra una parte o a una sola persona).
+- Alternativa: avisar sin bloquear (#148). Así el cobro podría dejar ganancia neta sobre el faltante.
+
+**O3. Línea del P&L.** Recomendada: **D4** (las dos patas en sus líneas, se compensan en el total; cero cambios en `reports.py`; golden no aplica).
+- Alternativa: una clase nueva que reste el cobro dentro de «Ajustes de inventario». Toca `reports.py` (compartido, golden aplica) y el drill-down #49.
+
+**O4. Anular el cobro desde Tesorería.** Recomendada: **permitirlo** (D5b, condonar).
+- Alternativa: 422 que mande a la Entrada (`_OWNER_MODULE`).
+
+## 8. Gates (al construir)
+
+- Plantado P1–P11 + PF1–PF4 contra la matriz commiteada.
+- Dirigidas con predicción escrita antes.
+- e2e a 1440 y 390: tarjeta, partes iguales, borrador, detalle, estado de cuenta de la persona.
+- Golden medido (D7).
+- Parity no aplica: cero migraciones con la recomendación de O1.
+- Suite completa diferida al checkpoint.
+- Daniel lo ve en localhost con el caso de la Entrada 230 armado en una copia: 1 BAT-G07 cobrada a YAIR y JINNER.
+
+## 9. Fuera de alcance
+
+- Cobrar a una persona un daño o algo distinto del faltante de pesaje.
+- Cobrar en una Entrada Willard.
+- Descontarlo de la nómina: el saldo queda por cobrar y se cruza con los flujos de siempre.
+- Amarrar conductores a terceros (O1-B).
