@@ -72,3 +72,14 @@
 ## Cómo se lee la matriz
 
 P1, P2, P4, P8 y P9 tocan vías compartidas: el emparejamiento de Terceros, el cuadre y la vuelta los recorren casi todos los tests. Esas filas se leen como «al menos estos». Una caída de más se explica. Una de menos es la dirección peligrosa y se cierra.
+
+## Adenda 1: cierre de P6 (escrita antes de tocar el test y de replantar)
+
+- El plantado del 14-dic (`plantado_b.log`, sobre 682ddee) dio P1–P5 y P7–P13 en la diagonal. P6 no tumbó ningún test, como predecía su fila.
+- Es un mutante equivalente en el exit: la diferencia contra el TOTAL ya pone `cuadra = False`. Lo que se pierde es el diagnóstico, el aviso de `cruce.md` (## Avisos) que dice la causa: «<rubro>: la fila TOTAL del libro (…) no es la suma de sus filas (…)».
+- Edición, solo del test: T22 (`test_cuadre_con_una_fila_alterada_da_exit_4`) afirma además que `cruce.md` trae una línea de aviso que empieza con «- Cuentas por cobrar: la fila TOTAL del libro» y contiene «no es la suma de sus filas». El rubro va con los dos puntos para que no la satisfaga otro rubro (tampoco «Cuentas por cobrar a socios»). El script no cambia.
+- Siguen siendo 27 tests. Antes de replantar va un control sobre HEAD: 27 passed.
+
+| P | Defecto plantado (exacto) | Cae (predicción) |
+|---|---|---|
+| P6′ | El mismo de P6: `elif peso(total_fila) != peso(en_libro):` → `elif False:` | T22, y solo T22 |
