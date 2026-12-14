@@ -7,8 +7,12 @@ Lo que se mide:
   - sin --origen-id no arranca y no llama a nada (A10: obligatorio en todas las rondas);
   - el paso 0 revisa el origen POR ID (revisar --org-id), solo lectura;
   - archivar recibe --origen-id siempre, y --archivar-origen solo si se pidio (C14);
-  - el corte duro del clonado (adenda 1, condicion de QA 1): corren saldos y la
-    provision, y la ronda sale con exit 6 sin llegar a «resto» ni a conciliar;
+  - el clonado (pieza C, adenda 1): --leer en el paso 0 contra el origen POR ID,
+    y --aplicar y --comparar contra la org nueva entre la provision y «resto»;
+    si --comparar sale con 4, la ronda se detiene sin llegar a «resto» ni a
+    conciliar; el manifiesto va despues de conciliar, con el instante del
+    archivado (C11) y el id de la org nueva leidos de los logs;
+  - sin --evidencia no arranca, y una carpeta con volcado no se reusa;
   - los argumentos despues de «--» van al cargador y a nadie mas;
   - si un paso falla, la ronda se detiene ahi (set -e).
 """
@@ -27,9 +31,17 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ronda_remota.sh"
 #: python falso: anota los argumentos (sin el interprete) y falla si se le pide.
 PY_FALSO = r"""#!/bin/bash
 echo "$*" >> "$RONDA_LOG"
-if [ -n "${RONDA_FALLA:-}" ] && [[ "$*" == *"$RONDA_FALLA"* ]]; then exit 1; fi
+# Las dos lineas que la ronda lee de los logs (como las imprimen los scripts,
+# por logging = stderr).
+if [[ "$*" == *"--modo archivar"* ]] && [ -z "${RONDA_SIN_INSTANTE:-}" ]; then
+  echo "Archivada: «SAC (archivada 2026-12-14 123331)» id=x, instante 2026-12-14T12:33:31.638677-05:00. Sigue activa y sus usuarios conservan el acceso." >&2
+fi
+if [[ "$*" == *"--org-vacia"* ]]; then echo "  Org creada id=$NUEVA admin=hugo@sac.com" >&2; fi
+if [ -n "${RONDA_FALLA:-}" ] && [[ "$*" == *"$RONDA_FALLA"* ]]; then exit "${RONDA_EXIT:-1}"; fi
 exit 0
 """
+
+NUEVA = "aa117981-b456-46eb-9da3-7d72cd706cf6"
 
 ORIGEN = "87e5d751-d242-4aca-98a0-374b23df152b"
 
@@ -46,14 +58,22 @@ def ronda(tmp_path):
     log = tmp_path / "llamadas.log"
     log.write_text("")
 
-    def correr(*args, falla=None):
-        env = dict(os.environ, RONDA_LOG=str(log))
+    evid = tmp_path / "ronda1"
+
+    def correr(*args, falla=None, codigo=1, sin_instante=False, evidencia=True):
+        env = dict(os.environ, RONDA_LOG=str(log), NUEVA=NUEVA, RONDA_EXIT=str(codigo))
         if falla:
             env["RONDA_FALLA"] = falla
+        if sin_instante:
+            env["RONDA_SIN_INSTANTE"] = "1"
+        if evidencia and "--origen-id" in args:
+            i = args.index("--origen-id") + 2
+            args = (*args[:i], "--evidencia", str(evid), *args[i:])
         r = subprocess.run(["bash", str(raiz / "scripts" / "ronda_remota.sh"),
                             "http://127.1:8011", "libro.xlsx", "2026-11-30", "informe.md", *args],
                            capture_output=True, text=True, env=env)
         return r, [ln for ln in log.read_text().splitlines() if ln]
+    correr.evid = evid
     return correr
 
 
@@ -69,29 +89,82 @@ def test_un_argumento_suelto_antes_del_separador_se_rechaza(ronda):
     assert llamadas == []
 
 
-def test_el_orden_y_el_corte_duro_del_clonado(ronda):
+def _clonar(evid, api="http://127.1:8011", fundir=""):
+    return f"scripts/clonar_config_sac.py --json {evid}/volcado.json --api-url {api}{fundir}"
+
+
+def test_el_orden_con_el_clonado_y_el_manifiesto(ronda):
     r, llamadas = ronda("--origen-id", ORIGEN, "--", "--muestra")
-    assert r.returncode == 6, r.stderr
-    assert "falta el clonado (pieza C)" in r.stderr
+    assert r.returncode == 0, r.stderr
+    evid = ronda.evid
     carga = "scripts/load_sac_opening.py --file libro.xlsx --corte 2026-11-30 --api-url http://127.1:8011 --muestra"
+    clonar = _clonar(evid)
     assert llamadas == [
         "scripts/seed_sac_org.py --verificar-usuarios --api-url http://127.1:8011",
         f"{carga} --fase saldos",
         f"{carga} --fase resto",
         f"scripts/archivar_org_sac.py --modo revisar --org-id {ORIGEN} --api-url http://127.1:8011",
+        f"{clonar} --leer --org-id {ORIGEN}",
         f"scripts/archivar_org_sac.py --modo archivar --apply --origen-id {ORIGEN} --api-url http://127.1:8011",
         "scripts/seed_sac_org.py --apply --org-vacia --api-url http://127.1:8011",
         f"{carga} --fase saldos --apply",
         "scripts/seed_sac_org.py --apply --api-url http://127.1:8011",
+        f"{clonar} --aplicar --org-id {NUEVA}",
+        f"{clonar} --comparar --org-id {NUEVA} --informe {evid}/comparar.json",
+        f"{carga} --fase resto --apply",
+        f"{carga} --conciliar --salida informe.md",
+        f"{clonar} --manifiesto --org-id {NUEVA} --libro libro.xlsx --corte 2026-11-30 "
+        f"--archivado-en 2026-12-14T12:33:31.638677-05:00 --salida {evid}/manifiesto.json",
     ]
-    # Nunca sigue a «resto» con --apply ni a conciliar.
-    assert not any("--fase resto --apply" in ln or "--conciliar" in ln for ln in llamadas)
-    assert "== 4/6 provision del seeder" in r.stdout and "5/6" not in r.stdout
+    assert "Instante del archivado: 2026-12-14T12:33:31.638677-05:00" in r.stdout
+    assert (evid / "archivar.log").exists() and (evid / "org_vacia.log").exists()
+
+
+def test_comparar_con_diferencias_detiene_antes_de_resto(ronda):
+    """El corte duro de la adenda 1 sigue en pie, ahora con la causa real:
+    --comparar sale con 4 y nunca se llega a «resto» ni a conciliar."""
+    r, llamadas = ronda("--origen-id", ORIGEN, falla="--comparar", codigo=4)
+    assert r.returncode == 4
+    assert "--comparar" in llamadas[-1]
+    assert not any("--fase resto --apply" in ln or "--conciliar" in ln or "--manifiesto" in ln
+                   for ln in llamadas)
+
+
+def test_aplicar_que_falla_detiene_sin_comparar(ronda):
+    r, llamadas = ronda("--origen-id", ORIGEN, falla="--aplicar")
+    assert r.returncode == 1 and "--aplicar" in llamadas[-1]
+
+
+def test_sin_el_instante_del_archivado_no_sigue(ronda):
+    r, llamadas = ronda("--origen-id", ORIGEN, sin_instante=True)
+    assert r.returncode == 1 and "instante (C11)" in r.stderr
+    assert "--modo archivar" in llamadas[-1]
+
+
+def test_sin_evidencia_no_arranca(ronda):
+    r, llamadas = ronda("--origen-id", ORIGEN, evidencia=False)
+    assert r.returncode == 2 and "Falta --evidencia" in r.stderr
+    assert llamadas == []
+
+
+def test_una_carpeta_con_volcado_no_se_reusa(ronda):
+    ronda.evid.mkdir()
+    (ronda.evid / "volcado.json").write_text("{}")
+    r, llamadas = ronda("--origen-id", ORIGEN)
+    assert r.returncode == 2 and "cada ronda va en su propia carpeta" in r.stderr
+    assert llamadas == []
+
+
+def test_fundir_duplicados_va_solo_al_clonado(ronda):
+    r, llamadas = ronda("--origen-id", ORIGEN, "--fundir-duplicados")
+    assert r.returncode == 0, r.stderr
+    con = [ln for ln in llamadas if "--fundir-duplicados" in ln]
+    assert len(con) == 4 and all(ln.startswith("scripts/clonar_config_sac.py") for ln in con)
 
 
 def test_archivar_origen_va_solo_a_archivar_y_queda_en_el_log(ronda):
     r, llamadas = ronda("--origen-id", ORIGEN, "--archivar-origen")
-    assert r.returncode == 6
+    assert r.returncode == 0
     assert f"Origen: {ORIGEN} · --archivar-origen: si" in r.stdout
     con_bandera = [ln for ln in llamadas if "--archivar-origen" in ln]
     assert con_bandera == [
