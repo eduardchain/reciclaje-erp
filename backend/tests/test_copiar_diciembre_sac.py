@@ -285,9 +285,13 @@ class TestSeleccion:
         assert (e, corte) == (entra, None)
 
     def test_t16_texto_no_es_numero(self):
-        # «9» como texto es mayor que «16521»; como numero, no.
-        e = entrada(1, "9", fecha="2026-11-20")
-        assert C.seleccionar("entrada", e, DESDE)[0] is False
+        # «9» como texto es mayor que «16521»; como numero, no. Se afirma el par
+        # (entra, corte): mirar solo `entra` no ve la diferencia, porque con
+        # texto la de noviembre da CORTE y `entra` sigue en False (P22b).
+        e, _, corte = C.seleccionar("entrada", entrada(1, "9", fecha="2026-11-20"), DESDE)
+        assert (e, corte) == (False, None)
+        e, _, corte = C.seleccionar("entrada", entrada(2, "9", fecha="2026-12-05"), DESDE)
+        assert e is False and corte and "remision 9" in corte
 
     def test_t17_en_rango_con_fecha_de_noviembre_detiene(self):
         _, _, corte = C.seleccionar("entrada", entrada(1, "16530", fecha="2026-11-30"), DESDE)
