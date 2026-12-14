@@ -1,6 +1,6 @@
 # Plan: paso 2 del corte de SAC — copiar diciembre de la SAC archivada a la nueva
 
-**Versión:** 1.3 (14-dic-2026). Historial con QA 2: v1.0 `60f696e0…9411` CAMBIOS (veredicto `9535cc46…`); v1.1 `15e24f7c…` CAMBIOS (veredicto `44b806cf…`: C3, la variante (1b), que también pidió el Coordinador, y C4); v1.2 `385ec802…550f` «lista para preguntar» (veredicto `4e72f429…`, con N6–N9 para esta versión). La v1.3 trae D-A, D-B y D-C decididas por Daniel, y N6–N9 · **Autor:** Eco Coder 2 · **Revisa:** QA 2 · **Nivel:** lógica
+**Versión:** 1.4 (14-dic-2026). Historial con QA 2: v1.0 `60f696e0…9411` CAMBIOS (veredicto `9535cc46…`); v1.1 `15e24f7c…` CAMBIOS (veredicto `44b806cf…`: C3 y C4); v1.2 `385ec802…550f` lista para preguntar (`4e72f429…`, N6–N9); v1.3 `7f63906b…a146` lista para preguntar (`6b0af23f…` y `plan_v1.3c` `b64e55ae…`). **La v1.4 trae la respuesta de Johana a Q-96 y las decisiones de Daniel del 14-dic** (inventario de preguntas, develop `4d5db2d` y `9684e46`). Queda abierta solo la de las transformaciones (D-T)
 **Base:** develop `86bb3d7` (las piezas A12, B, A y C del paso 1 ya están en develop; C = `05f0e55`)
 **Lo que lee:** el §8 y el §9 de `plan-sac-corte-30nov.md`, la preparación de QA 2 (`preparacion_revision_plan.md`, sha `71971a02…`) y su lectura de la medición (`lectura_medicion_prod.md`, sha `cc74a5c7…`), y la memoria `sac-corte-30nov`.
 
@@ -16,17 +16,21 @@ El paso 1 deja una SAC nueva con el balance de Johana al 30-nov. La SAC de antes
 
 | Tipo | Cuántos | Estado |
 |---|---|---|
-| Entradas | 94 | 74 registradas, 10 revisadas, 9 liquidadas (3 de compra, 6 Willard) y 1 cerrada |
-| Traslados | 42 | 39 en tránsito, 2 recibidos (dentro de la sede) y 1 anulado |
-| Transformaciones | 10 | 9 confirmadas y 1 anulada; las 10 de SCR-SG, con el método `average_cost` |
+| Entradas | 94 | las 93 con remisión ≥ 16521 (73 registradas, 10 revisadas, 9 liquidadas —3 de compra y 6 Willard— y 1 cerrada) y la #329, Willard sin remisión, registrada |
+| Traslados | 42 | los de remisión ≥ 11061: 39 en tránsito, 2 recibidos (dentro de la sede) y 1 anulado (#108) |
+| Transformaciones | 10 | 9 confirmadas (#28–#36) y 1 anulada (#27); las 10 de SCR-SG, con el método `average_cost`. **Abierto (D-T, §11)**: la #27 no se copia (D-B); las 9 esperan la respuesta de Daniel |
 | Salidas de control | 4 | registradas |
-| Pagos a proveedor | 27 | por $23.304.776, todos de Caja Green Loop: **dependen de D-P (§3.2)** |
+| Pagos a proveedor | 0 | los 27 pagos de diciembre ($23.304.776, Caja Green Loop) **no se copian**: pagan compras de noviembre (D-P, §3.2) |
 
 Las 3 compras de diciembre nacen solas, al liquidar sus 3 Entradas. De diciembre hay **0** ventas, Salidas de Plomo, documentos de crisol, facturas de servicio, doble partida, adjuntos, evidencia y versiones de configuración. El script soporta todos los tipos, pero si aparece un tipo que no estaba en la medición del día del cambio, se detiene (§4.9).
 
 **Lo que NO se copia, aunque su efecto cayó en diciembre** (decisión de Daniel, a pedido de Johana): todo lo que viene de un documento con fecha de noviembre (§3). Lo principal son **41 Entradas de noviembre liquidadas entre el 1 y el 7 de diciembre**: 84 compras por $253.393.267, 35 ajustes de descuadre (25 confirmados y 10 anulados) y 9 comisiones del recolector por $2.839.000. Tampoco se copian las 22 Entradas de noviembre sin liquidar ni los 29 traslados de noviembre en camino. **Hallazgo (C1 de QA 2, §3.2):** el libro del 30-nov trae el material de esas 41 Entradas pero, en al menos $170.884.705, no trae la deuda a crédito de sus compras. Con la decisión 7 tal como está, esa deuda no entra a la nueva por ningún camino. Cómo entra, y qué pasa con los 27 pagos de contado de esas compras, lo decide Daniel en una sola pregunta (**D-P**, §3.2).
 
-**Lo que sigue abierto:** cómo entra a la nueva la deuda de las compras de noviembre liquidadas en diciembre, y con eso los 27 pagos de contado (§3.2, **D-P**). Es una pregunta para Johana, y va junto con N5 (§1, decisión 7).
+**Lo que sigue abierto:** solo las 9 transformaciones confirmadas de diciembre (**D-T**, §11). Daniel dijo «solo veo una transformación en diciembre», y el Coordinador se las está mostrando.
+
+**La regla de selección** (Johana, Q-96, `9684e46`): «Solo tengamos en cuenta entradas cuya remision es 16521 en adelante, si ya esta liquidada se hace el movimiento respectivo. sino se deja registrado. Para traslados, se comenzo en la 11061 en adelante. se mantiene el estado del traslado». Medida contra prod, coincide exactamente con diciembre: no hay ninguna Entrada ni traslado de noviembre en esos rangos (§4.0).
+
+**D-P, decidida** (Daniel, 14-dic): «solo cumplamos la regla que ella dijo de la remision 16521 en adelante». La deuda de las 84 compras de noviembre y los 27 pagos de contado no se copian, y no hay ronda 3. Consecuencia: Caja Green Loop queda en 37.008.379, $23.304.776 por encima de lo que tendría con los pagos de diciembre (§3.2).
 
 **Decidido por Daniel el 14-dic** (por ventanita, las tres con la recomendada):
 - D-A, fecha de liquidación: las 3 Entradas de compra del 7-dic se liquidan el día de la copia, y la fecha real queda en el manifiesto (§5).
@@ -47,8 +51,12 @@ Las 3 compras de diciembre nacen solas, al liquidar sus 3 Entradas. De diciembre
 | 4 | **Baja de la archivada:** el mismo día, después de que Daniel revise diciembre copiado. | Daniel, 14-dic, por ventanita (vía Coordinador) |
 | 5 | D7: nadie registra desde que se archiva (paso 1) hasta que termina este paso. | Daniel (plan del paso 1) |
 | 6 | Diciembre todavía no está completo (Q-89): el día del cambio se mide de nuevo, y lo que haya ese día es lo que se copia. | Daniel, Q-89 |
-| 7 | **Nada con fecha de noviembre se copia**, incluidos los traslados de noviembre que todavía no llegan. Solo se copia lo que tiene fecha de diciembre. La fecha que manda es la del **documento de origen**: lo que una Entrada de noviembre generó en diciembre (compras, descuadres, comisiones) tampoco se copia. | Daniel, 14-dic, a pedido de Johana (vía Coordinador). ⚠️ La lectura «documento de origen» la propuso el Coordinador; **antes del GO tiene que constar que Daniel la confirmó con sus palabras** (N5 de QA 2). Daniel respondió el 14-dic: «no sé, estoy confundido, no sé qué incluya el balance de Johana a corte 30 de nov». N5 y D-P son la misma pregunta, y van juntas a Johana |
+| 7 | **Nada con fecha de noviembre se copia**, incluidos los traslados de noviembre que todavía no llegan. Solo se copia lo que tiene fecha de diciembre. La fecha que manda es la del **documento de origen**: lo que una Entrada de noviembre generó en diciembre (compras, descuadres, comisiones) tampoco se copia. | Daniel, 14-dic, a pedido de Johana (vía Coordinador). N5 quedó resuelta por la regla de Johana (fila 11): la llave es la remisión del documento de origen |
 | 8 | D-A (a), D-B y D-C (a): §0, §5, §6 y §8 | Daniel, 14-dic, por ventanita (vía Coordinador) |
+| 9 | **Regla de selección:** Entradas con remisión ≥ 16521 y traslados con remisión ≥ 11061, cada uno en su estado. Lo liquidado se liquida en la copia; lo demás queda registrado (§4.0) | Johana vía Daniel, Q-96 (b), develop `9684e46` |
+| 10 | **D-P:** ni la deuda de las 84 compras de noviembre ni los 27 pagos de contado se copian; no hay ronda 3 (§3.2) | Daniel, 14-dic, por ventanita |
+| 11 | **N5, resuelta:** la llave es la remisión del documento de origen (Entradas y traslados). Para lo que no lleva remisión, la fecha de negocio del documento (§4.0) | Johana y Daniel, Q-96 |
+| 12 | Las 4 salidas de control (rem. 11067–11110) se copian registradas, y la #329 (Willard sin remisión) se copia registrada | Daniel, 14-dic, por ventanita |
 
 ---
 
@@ -84,99 +92,25 @@ Lo que salió y cambia el diseño:
 | Traslados de noviembre pendientes | 29 (63 líneas) | 27 despachados y 2 retenidos (Q-90) |
 | Lo de noviembre anulado o cerrado en diciembre | 1 Entrada anulada (#197, sin liquidar), 2 cerradas sin valor (#268, #270) y el traslado #10 | el #10 (rem. 10931, recibido el 3-nov) se anuló el 2-dic y se registró de nuevo como #103, con la misma remisión y fecha. Su anulación revirtió 3 ajustes (#126–#128) y 3 maquilas a planta (MM #107–#109, $10.955.075); el #103 también es de noviembre |
 
-### 3.2 La deuda de las compras de noviembre liquidadas en diciembre, y sus 27 pagos de contado (D-P, decide Daniel)
+### 3.2 La deuda de las compras de noviembre liquidadas en diciembre y sus 27 pagos de contado (D-P: decidida)
 
-**Medido** (C1 de QA 2): `coder2-paso2/c1/c1.log`, sha `4cb501dd…195d`, con su script `medir_c1.py`, sha `73ed388a…362d`. Fuentes:
-- las compras y los pagos son los de prod (`coordinador-paso2/medir_diciembre.json`, `03ab668d…`);
-- el saldo del libro es el del tercero en la SAC nueva de la ronda 2 (`dbd7567b`, hoja `91ae5353…`), leído en mi copia;
-- el saldo as-of al 30-nov de la archivada sale de `GET /reports/balance-detailed?as_of_date=2026-11-30` contra la misma copia;
-- el material sale de `inventory_movements` de la copia.
+**Decisión** (Daniel, 14-dic, por ventanita): «solo cumplamos la regla que ella dijo de la remision 16521 en adelante». No se copia ninguna de las 84 compras de noviembre liquidadas en diciembre, ni su deuda, ni sus 27 pagos de contado. No hay ronda 3.
 
-| | |
-|---|---|
-| Compras de noviembre liquidadas en diciembre | 84, a 60 proveedores, neto (total + impuestos − retenciones) $252.932.755 |
-| Pagadas de contado (27 pagos, Caja Green Loop) | $23.304.776, a 24 proveedores (22 de ellos sin otra compra a crédito) |
-| A crédito (neto − contado) | **$229.627.979**, a 38 proveedores |
-| De lo que va a crédito, lo que como mucho cubre la deuda del libro | $58.743.274 |
-| **De lo que va a crédito, lo que el libro no cubre** | **$170.884.705** |
-| Proveedores por caso | 23 sin nada en el libro, 7 parciales, 8 con la deuda cubierta y 22 sin crédito (los de contado) |
+**Lo que se midió para llegar ahí** (queda como registro; el detalle está en `coder2-paso2/c1/c1.log`, sha `4cb501dd…195d`, y en Q-96, develop `4d5db2d`):
+- 84 compras a 60 proveedores, neto $252.932.755: $229.627.979 a crédito y $23.304.776 de contado (27 pagos desde Caja Green Loop).
+- De lo que va a crédito, al menos $170.884.705 no aparece en el saldo de esos proveedores en el libro. Es una cota: el saldo del libro puede venir de otras deudas, y el libro puede traer la deuda en otra línea. El material parece estar en la hoja (14 de 15 pares material/bodega; es un indicio, porque la hoja es el conteo de Johana).
+- El balance de Johana no tiene ninguna línea de compras por liquidar: «LIQUID» no aparece en su Excel, y las filas en 0 son de nuestra hoja de carga (QA 2, `hoja_30nov_compras_por_liquidar.md`, sha `3cd70d3f…d8ea`).
 
-**Las dos cotas** de la medición:
-- «Cubierto» es un **máximo**: se toma `min(lo que SAC le debe en el libro, lo que va a crédito)`. El saldo del libro puede venir de otras deudas del mismo proveedor, así que lo que no cubre ($170,9 M) es un **mínimo**.
-- **Lo del material es un indicio.** En 14 de los 15 pares material/bodega de las 41 Entradas (80.647 kg/unidades en total), la hoja queda más cerca del inventario de la archivada **con** esas Entradas que sin ellas. La hoja es el conteo físico de Johana, no un asiento.
-
-Los 23 proveedores sin nada en el libro están en `c1.log`. Los que más pesan son BODEGA BOGOTA ($85.487.516; en el libro abre con +146.639.777 a favor de SAC), NOHELIS NUÑEZ ($8.257.660), JUAN PABLO NARANJO ($7.374.967), DIOGENES ($4.900.925) y JQ Y ASOCIADOS ($4.410.976). Los proveedores donde la respuesta puede ser distinta, con su número:
-
-| Caso | Proveedor | A crédito | Saldo en el libro (− = SAC debe) |
-|---|---|---|---|
-| parcial | NORMETALES (CUCUTA) | 34.511.445 | −33.823.648 |
-| parcial | FELIPE GOMEZ (GREENLOOP) | 18.799.812 | −5.359.324 |
-| parcial | JHON HENRY GARCIA | 7.106.238 | −1.636.182 |
-| parcial | ABELARDO ARIZA (GREENLOOP) | 5.185.871 | −1.185.871 |
-| parcial | MARCELA (GREENLOOP) | 5.059.482 | −10.000 |
-| parcial | DANIEL SALGADO (GREENLOOP) | 3.504.495 | −1.377.133 |
-| parcial | NESTOR PEREZ (GREENLOOP) | 751.561 | −506.475 |
-| trae | VEOLIA | 6.340.000 | −217.282.000 |
-| trae | TU BATERIA (GREENLOOP) | 3.185.902 | −3.185.902 (igual al peso) |
-| trae | DISLUBRIVAL (GREENLOOP) | 1.156.596 | −7.589.523 |
-| trae | CHREPUESTOS (GREENLOOP) | 1.097.918 | −1.680.433 |
-| trae | CAROLINA OCHOA (GREENLOOP) | 945.603 | −945.603 (igual al peso) |
-| trae | WILLARD CAJAS PLASTICAS | 922.672 | −1.102.474 |
-| trae | COMPRAS POSCONSUMO ACOR | 842.695 | −8.260.246 |
-| trae | SAMUEL CORREA (GREENLOOP) | 353.255 | −353.255 (igual al peso) |
-
-En tres casos (TU BATERIA, CAROLINA OCHOA y SAMUEL CORREA) el libro trae exactamente el monto de la compra. Eso sugiere que Johana sí causó algunas y otras no. No lo infiero: es parte de la pregunta.
-
-**El conflicto, citado sin tomar partido:**
-- **Q-90**, en palabras de Daniel después de hablar con Johana: la deuda y los kilos de las 22 Entradas de noviembre sin liquidar «Sí, ya están» en el balance del 30-nov (b).
-- **C1** sugiere lo contrario para las 41 que se liquidaron del 1 al 7-dic. Un ejemplo limpio es **NOHELIS NUÑEZ**: compra a crédito por $8.257.660, con 0 en el libro y 0 en el as-of al 30-nov de la archivada.
-- **Puede ser que el libro traiga esa deuda en otra línea**, por ejemplo agrupada o con otro nombre. La medición compara por tercero, así que no lo vería. El plan no asume ni que la deuda está ni que falta: lo contesta Johana.
-- **Lo que se midió** (todo es evidencia de una ausencia):
-  - **En nuestra hoja de carga de la ronda 2** (`91ae5353…`; QA 2, `qa-2-paso2-diciembre/hoja_30nov_compras_por_liquidar.md`, sha `3cd70d3f…d8ea`, con la adenda que precisa el origen): las 5 filas «COMPRAS POR LIQUIDAR» del inventario (BAT-G07, BAT-G3, SCR-MOTO, SCR-SG y POL-DUC) tienen cantidad 0 y valor 0; la pestaña «Entradas por liquidar» no tiene filas; y el inventario (1.992.688.089) y las cuentas por pagar (21.630.042.130) cuadran con el balance, con diferencia 0.
-  - **En el Excel original de Johana** (`corte-30nov/xlsx/balance_30nov.xlsx`, medido por el Coordinador): la cadena «LIQUID» no aparece en ninguna celda.
-
-  O sea, el balance de Johana al 30-nov no trae ninguna línea de compras por liquidar, y el sistema tenía **63** a esa fecha: las 22 pendientes y las 41 que se liquidaron del 1 al 7-dic. Hay dos lecturas, y el plan no elige:
-  - **(i) Están causadas, con inventario y deuda,** pero la deuda está en otra línea o con otro nombre. Por ejemplo, BODEGA BOGOTA abre con +146,6 M a favor de SAC y tiene $85,5 M de compras de noviembre a crédito.
-  - **(ii) Solo está el inventario,** contado en bodega, y la deuda quedó afuera. Es lo que sugiere C1 por proveedor.
-
-  «Ya están» (Q-90) es compatible con (i).
-
-**La pregunta a Johana es la Q-96** del inventario de preguntas (develop `625418e`). Va con N5 y con el ejemplo de NOHELIS NUÑEZ. El texto de QA 2 que la originó:
-> «Al 30-nov su balance no tiene compras por liquidar. Las compras de noviembre que el sistema liquidó del 1 al 7-dic (y las 22 que siguen pendientes), ¿están causadas en su balance con su deuda? Si sí, ¿en qué cuenta o con qué tercero?»
-
-**El caso, en una frase:** la nueva recibe el inventario de esas compras (la hoja lo cuenta) sin la deuda que lo pagó. Si no se hace nada, queda con al menos $170,9 M menos por pagar a 23 proveedores, más lo que falte en los 7 parciales. Y los 27 pagos de contado no se pueden decidir aparte: copiar los pagos sin las compras, o las compras sin los pagos, descuadra a esos proveedores por construcción.
-
-**D-P queda abierta, y la pregunta de fondo es de Johana** (se la lleva Daniel): *¿su balance al 30-nov debe traer la deuda de las compras de noviembre que liquidó del 1 al 7 de diciembre?* Hasta que responda, el plan no elige. Los dos escenarios, con lo que queda en la nueva en cada opción (va junto con la confirmación de N5, §1 decisión 7):
-
-**Escenario A: Johana dice que sí, que el balance del 30-nov tiene que traerla.** Entonces falta en su libro, y entra por una **ronda 3** del paso 1, proveedor por proveedor, con su confirmación. La decisión 7 no cambia.
-
-| Opción | Qué se suma al libro del 30-nov | Pagos de contado | Qué queda en la nueva |
-|---|---|---|---|
-| **(1b) Recomendada** | La deuda de **las 84 compras**, contado incluido, menos la parte que el libro ya trae: al menos $170.884.705 a crédito + $23.304.776 de contado (de lo que ya hay, como mucho $95.150 en FELIX MENDOZA y TECNILLANTAS) | **Se copian** los 27, sueltos, con su fecha, cuenta, proveedor y monto, sin `purchase_id` | Los 22 proveedores de contado quedan como el libro antes de la compra (0, o el saldo a favor que ya traían). Los 38 de crédito, con su deuda. **Caja Green Loop baja lo que salió de verdad en diciembre:** 37.008.379 − 23.304.776 = 13.703.603. Las dos puntas cuadran |
-| (1a) | Solo la deuda a crédito (al menos $170.884.705) | No se copian | Proveedores bien, pero **Caja Green Loop queda en 37.008.379**, $23.304.776 por encima de lo que salió en diciembre. Ese hueco lo encontró el Coordinador en la v1.1 |
-
-**Con la lectura (ii)**, las dos le bajan el patrimonio al 30-nov por la deuda que se suma: (1b) en al menos $194,2 M y (1a) en al menos $170,9 M. Johana tiene que llevar ese ajuste a su libro.
-**Con la lectura (i)**, la ronda 3 **no suma deuda: la re-asigna**, desde la línea o el tercero donde Johana la tiene, a cada proveedor. El total por pagar y el patrimonio al 30-nov no cambian. Lo demás de (1b) sigue igual: se copian los 27 pagos, y Caja Green Loop queda en 13.703.603.
-
-**Escenario B: Johana dice que no, que esas compras las causa al liquidar y son de diciembre.** Entonces son efectos de diciembre de documentos de noviembre, y la decisión 7 los deja fuera. Daniel elige:
-
-| Opción | Qué queda en la nueva | Costo |
-|---|---|---|
-| **(2)** Excepción a la decisión 7: se copian las 41 Entradas con fecha 1-dic (§4.3 y §4.4) y sus 27 pagos. **Si Daniel la elige, hace falta una adenda del plan** con el ajuste compensatorio, sus tests y su plantado (N9) | Deuda, pagos y caja como en la archivada, pero con fecha 1-dic. El **inventario se contaría dos veces** (la hoja ya lo trae: 80.647 kg/unidades), salvo un ajuste a la baja por cada par material/bodega en el mismo acto, con su efecto en el P&L de diciembre | Lo más código y lo más riesgo: liquidaciones fechadas el día de la copia (D-A) y un ajuste compensatorio por material |
-| **(3)** Se dejan fuera: Johana registra a mano cada deuda (gasto causado o ajuste de saldo) cuando le pague a cada proveedor, y los pagos de contado van como pagos sueltos | Al menos $170,9 M menos por pagar hasta que Johana registre todo; un pago que se haga antes deja al proveedor con saldo a favor. **Con los 27 pagos copiados, los 24 proveedores de contado quedan con $23.209.626 a favor de SAC** que el libro no trae (los $23.304.776 menos los $95.150 que ya se debían; `pagos_vs_libro.log`, `024d516a…`), hasta que Johana registre esas compras (N9). Caja Green Loop, igual que en (1b): 13.703.603 | Sin código, pero el balance de la nueva queda mal hasta que se registre todo, y un ajuste de saldo cae en «Ganancia/Pérdida ajuste terceros» del P&L |
-
-**Lo que el P&L de diciembre de la nueva no trae, en cualquier escenario** (C4 de QA 2; fuente: `coordinador-paso2/medir_diciembre.json`):
-- **Las 9 comisiones del recolector** de esas Entradas: $2.839.000, de las que $2.773.600 son de Green Loop (8) y $65.400 de ECOGREEN (1). Son gasto de diciembre (categoría «Comisiones de recolección») y también **deuda con el recolector**. En el libro, Green Loop abre en 0 y ECOGREEN en −761.670. Ese saldo puede venir de otras cosas, así que como mucho cubre los $65.400. **En (1b) y (1a), la ronda 3 suma también esa deuda** (al menos $2.773.600 con Green Loop), si Johana confirma que no está. En (2), las comisiones entran con las Entradas copiadas. En (3), Johana las registra a mano.
-- **El neto de los 25 descuadres confirmados:** −$370.301,60 (9 aumentos por $238.521 y 16 bajas por $608.822,60). No son deuda con nadie: son la diferencia entre lo pesado y lo repartido. El inventario del libro ya es el conteo de Johana, así que la ronda 3 no los suma. Lo que no tiene la nueva es esa pérdida en su P&L de diciembre.
-
-Montos de referencia: el neto de las 84 compras es $252.932.755 (total + impuestos − retenciones). El bruto, que es el que mide el Coordinador, es $253.393.267; los 57 de crédito son $230.088.491 en bruto y $229.627.979 en neto, y la diferencia son retenciones.
-
-Lo que no se infiere y decide la opción: si el libro de Johana no causa una compra hasta que la liquida, o si la causó y en el sistema quedó distinta. Por eso la ronda 3 del escenario A (1b o 1a) la confirma Johana proveedor por proveedor.
+**Consecuencias, declaradas:**
+- **Caja Green Loop queda en 37.008.379** en la nueva. Es $23.304.776 más de lo que tendría con los 27 pagos de diciembre (13.703.603), porque esa plata salió de la caja entre el 1 y el 7-dic.
+- **Los 60 proveedores de esas compras** quedan con el saldo del libro del 30-nov. Lo que de esas compras no esté en el libro (al menos $170.884.705, según la medición) no entra a la nueva.
+- **El P&L de diciembre de la nueva no trae** las 9 comisiones del recolector ($2.839.000: Green Loop $2.773.600 y ECOGREEN $65.400, que además son deuda con el recolector) ni el neto de los 25 descuadres confirmados (−$370.301,60).
+- **El gate (§9)** resta todo esto de la archivada con su número (`excluidos.json`, §3.4): los 27 pagos, las 9 comisiones y los 35 ajustes, cada uno con su id viejo, sin agrupar. El ensayo imprime G2 de Caja Green Loop **por nombre**: delta de la archivada −23.304.776, menos lo excluido −23.304.776, contra el delta de la nueva 0, y da diferencia 0.
 
 ### 3.3 Consecuencias que se declaran
 
 - **Traslados de noviembre que todavía no llegan (29):** cuando lleguen a Juan Mina, en la nueva no hay nada que recibir. El material queda en la bodega donde lo puso la hoja del 30-nov, y por ellos no se causan kg intersede ni maquila a planta. El dato es coherente: en la copia local, el material de esos traslados no está en la bodega de origen de la carga (por ejemplo, LOD-01: 64.831 kg en camino desde el Molino contra 42.378 en el Molino según la hoja), ni en Juan Mina, ni en tránsito, porque las bodegas de tránsito no reciben carga (pieza A). La lista de los 29, con remisión, material, cantidad despachada y fórmula, va en el manifiesto del paso 2, como referencia para Johana.
-- **Entradas de noviembre sin liquidar (22):** no existen en la nueva. Pagarle a esos proveedores es un pago suelto contra la deuda del 30-nov (Q-90). Para las 41 de §3.1, depende de D-P.
+- **Entradas de noviembre sin liquidar (22):** no existen en la nueva. Pagarle a esos proveedores es un pago suelto contra la deuda del 30-nov (Q-90). Lo mismo para los proveedores de las 41 de §3.1 (D-P).
 - **Remisiones de noviembre:** no van a estar en el talonario de la nueva (§8).
 
 ### 3.4 La lista de lo excluido
@@ -186,6 +120,30 @@ Lo que no se infiere y decide la opción: si el libro de Johana no causa una com
 ---
 
 ## 4. Cómo se copia
+
+### 4.0 Qué entra: la regla de selección (decisiones 9, 11 y 12)
+
+`--leer` elige con estas reglas, y escribe en el diario cuál se aplicó a cada documento:
+
+| Tipo | Entra si | Estado en la nueva |
+|---|---|---|
+| Entrada (compra o Willard) | remisión ≥ 16521, comparada como número (`remission_key`, #141) | el de la archivada: registrada, revisada, liquidada (se liquida en la copia, D-A) o cerrada |
+| Entrada sin remisión | **solo la #329, nombrada por su id** (`236937c3-1ebe-40ce-a0cf-9d84b901059a`, Willard, Circunvalar, 7-dic; decisión 12). Cualquier otra Entrada con la remisión vacía detiene | registrada |
+| Traslado | remisión ≥ 11061 | el de la archivada; anulado según D-B |
+| Salida de control | fecha de negocio ≥ 1-dic (hoy son 4, rem. 11067–11110: decisión 12) | registrada |
+| Transformación | **pendiente de D-T** | — |
+| Movimiento de Tesorería suelto, ajuste suelto, compra directa | fecha de negocio ≥ 1-dic y sin dueño de noviembre | el de la archivada. Hoy no hay ninguno: los 27 pagos y los 35 ajustes de diciembre son de Entradas de noviembre (§3.1) |
+
+**Cómo se compara:** con `remission_key` (#141, la misma regla del talonario: sin espacios y comparada como número). En el script es un helper puro con su test.
+
+**Cortes, cruzando la remisión con la fecha de negocio.** En todos, `--leer` se detiene con la lista y decide Daniel:
+- una Entrada o un traslado que entra por remisión y tiene fecha de noviembre;
+- una Entrada o un traslado con fecha de diciembre que queda afuera por remisión;
+- una remisión vacía o no numérica, salvo la #329 nombrada por id.
+
+En prod, al 14-dic, no hay ninguno de los tres (medido por el Coordinador contra `medir_diciembre.json`, `03ab668d…`). El día del cambio se vuelve a medir con `--leer`.
+
+**Lo que no lleva remisión** (salidas de control y, si D-T lo confirma, transformaciones) entra por fecha de negocio desde el 1-dic. Cualquier otro tipo de diciembre lo detiene §4.9.
 
 ### 4.1 Script nuevo: `backend/scripts/copiar_diciembre_sac.py`
 
@@ -413,10 +371,13 @@ Sigue al §8 del paso 1, sin pausa entre los dos, dentro de la ventana de D7:
 
 ## 11. Preguntas
 
-**A Johana** (por Daniel; es la única pregunta abierta, y lleva también N5):
-- **D-P** (§3.2): primero, la pregunta a **Johana** (por Daniel), que es la **Q-96**: si su balance al 30-nov trae la deuda de las compras de noviembre que el sistema liquidó del 1 al 7 de diciembre, y en qué cuenta o con qué tercero. Con su respuesta, Daniel elige: en el escenario A, (1b), recomendada, o (1a); en el escenario B, (2) o (3). Va junto con la confirmación de la lectura «documento de origen» (N5).
+**Respondidas el 14-dic:**
+- **Q-96** (Johana vía Daniel, develop `4d5db2d` y `9684e46`): la regla de selección por remisión (decisión 9). Con eso, N5 y D-P quedan resueltas (decisiones 10 y 11).
+- **D-A (a), D-B y D-C (a)** (Daniel): ver §0.
+- **Salidas de control y #329** (Daniel): se copian registradas (decisión 12).
 
-**Respondidas por Daniel el 14-dic:** D-A (a), D-B y D-C (a); ver §0.
+**Abierta, a Daniel:**
+- **D-T, las transformaciones de diciembre.** Daniel dijo «solo veo una transformación en diciembre». En prod hay 9 confirmadas, #28–#36, fechadas del 1 al 9-dic: SCR-SG → SCR-LCB, CAJ-PLA, TAP-BOR y CAJ-ACR-G, con motivo 2962–2971. La #27, anulada, no se copia (D-B). ¿Se copian las 9? Si se copian, entran por fecha de negocio (§4.0) y su valor sale del promedio de la nueva (G3, G6). Si no, sus kilos de diciembre (SCR-SG hacia los 4 destinos) no se mueven en la nueva.
 
 ---
 
@@ -445,7 +406,9 @@ Golden: no aplica para E1 y E2, porque no tocan `app/` (`git diff --name-only <b
 | T9b | Un paso hecho en el servidor y no anotado en el manifiesto (cualquiera de la tabla de §7) no se repite: se lee, se adopta y se anota; un estado que no es ni el de antes ni el de después detiene. **Fila del plantado:** quitar la lectura previa al paso tiene que hacer caer T9b |
 | T10 | Uno de más con llave natural se adopta; cero o más de uno detienen |
 | T11 | La #329 sin remisión se encuentra por firma |
-| T12 | Un pago de contado de una compra excluida: con D-P = (1b) o (3) se copia suelto, sin `purchase_id`, con su fecha y su cuenta; con D-P = (1a) va a `excluidos.json`. Con (2) lo cubre la adenda (N8) |
+| T12 | Un pago de contado de una compra excluida va a `excluidos.json` y no se copia (D-P) |
+| T16 | La regla de selección con `remission_key`: Entradas por remisión ≥ 16521, traslados ≥ 11061 (con bordes 16520/16521 y 11060/11061, y una remisión con espacios o ceros a la izquierda). **Fila del plantado:** comparar la remisión como texto, o con `>` en vez de `>=`, tiene que hacer caer T16 |
+| T17 | Los cortes: en rango con fecha de noviembre, fuera de rango con fecha de diciembre, y remisión vacía o no numérica detienen. La #329 pasa solo por su id; otra Entrada sin remisión detiene. **Fila del plantado:** quitar el cruce con la fecha, o dejar pasar por id cualquier Entrada sin remisión, tiene que hacer caer T17 |
 | T13 | Las retenciones e impuestos viajan por `config_id` |
 | T14 | G2 resta lo excluido, y un documento de menos hace fallar el gate (control positivo) |
 | T15 | `--baja-final-paso2` sin gate, con el gate en rojo o con el sha distinto se niega |
@@ -453,7 +416,7 @@ Golden: no aplica para E1 y E2, porque no tocan `app/` (`git diff --name-only <b
 
 **Ensayo:** sobre `reciclaje_coder_2_paso2` (pg_dump de la ronda 2 de Coder 1, org nueva `dbd7567b`, archivada `87e5d751`), contra el alias 127.1. Diciembre llega hasta las 12:00 UTC del 14-dic. Antes del día del cambio se repite sobre una réplica fresca (lo corre el Coordinador, con OK de Daniel). Daniel ve en pantalla el resultado del ensayo antes de prod (§8 del paso 1).
 
-**Orden:** D-P (con N5) → GO de QA 2 → autorización de Daniel → E1 y E2 → pasada 1 de QA 2 → plantado, ensayo y gate con control positivo → pasada 2 → commit.
+**Orden:** D-T → GO de QA 2 → autorización de Daniel → E1 y E2 → pasada 1 de QA 2 → plantado, ensayo y gate con control positivo → pasada 2 → commit.
 
 ---
 
@@ -463,4 +426,4 @@ Golden: no aplica para E1 y E2, porque no tocan `app/` (`git diff --name-only <b
 - Si el día del cambio hay ventas, Salidas de Plomo, documentos de crisol, facturas o un tipo de movimiento nuevo: §4.9 detiene, y hace falta una adenda.
 - El P&L por sede de diciembre en la archivada con las Willard: lo mide el ensayo (G6).
 - Que la carga de la nueva no tenga los materiales de los traslados en camino ni en Juan Mina ni en tránsito lo medí con los 7 materiales de esos traslados, en la copia local; no lo medí contra el Excel.
-- Por qué el libro trae el material de las 41 Entradas y no la mayor parte de su deuda (§3.2): no lo sé, y no lo infiero. Lo contesta Johana (D-P).
+- Por qué el libro trae el material de las 41 Entradas y no la mayor parte de su deuda (§3.2): no se sabe, y no se infiere. La regla de Johana (Q-96) hace que no haga falta para copiar.
