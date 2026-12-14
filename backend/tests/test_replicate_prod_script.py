@@ -206,6 +206,20 @@ def test_matarlo_con_sigterm_tambien_limpia(entorno):
     assert "Limpieza: volcado borrado" in salida
 
 
+def test_volcado_corrupto_no_borra_la_base(entorno, tmp_path):
+    """El volcado se descomprime ANTES del DROP: un .gz corrupto no deja la base destino
+    borrada (P9 de la matriz de plantado)."""
+    malo = tmp_path / "corrupto.sql.gz"
+    malo.write_bytes(os.urandom(4096))
+    r, llamadas = correr(entorno, "--base", "reciclaje_ensayo", "--archivo", str(malo))
+    assert r.returncode != 0
+    assert not drops(llamadas) and not con(llamadas, "CREATE DATABASE")
+    assert not con(llamadas, "pg_terminate_backend")  # la base no se toco
+    assert "quedo incompleta" not in r.stdout
+    assert "completada" not in r.stdout
+    assert list(entorno["tmp"].iterdir()) == []
+
+
 # --- argumentos ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("base", ["Reciclaje", "x;drop", "1abc", "", "postgres", "template1"])
