@@ -146,3 +146,12 @@ Resultado: 75 de 77 filas en la diagonal; log `plantado_c.log`, que cierra con `
 | P12 (re) | C8a en comparar, con el test reforzado | el mismo de arriba | exacto: CC test_nombre_viejo_y_nuevo_juntos_es_falla |
 | P12' | control: C1 apagado y C8a intacto | `    _cruzar_gemelos(solo_destino, pares_prod, distintos, res)` → `    pass` | ≥: CC test_gemelo_de_una_sola_palabra_sale_sin_la_equivalencia, test_gemelo_por_nit_con_digito_de_verificacion, test_distintos_a_proposito_se_declaran; y NO cae test_nombre_viejo_y_nuevo_juntos_es_falla (C8a sola lo sostiene) |
 | P14b | settings, literal único | `        vo, vd = traducir(o.get(k)), traducir(d.get(k))\n        if vo != vd:` → `        vo, vd = traducir(o.get(k)), traducir(d.get(k))\n        if False:` | exacto: CC test_setting_distinto_es_falla |
+
+## Adenda 4 (barrido de la familia de P12, pedido de QA 2), antes de re-plantar
+
+Los tests que solo miraban el exit 4 ahora afirman en el informe el texto de SU falla, con el helper `_falla_de`. Son `test_base_kind_distinto_cae_en_comparar`, `test_tercero_sin_una_categoria_de_prod_es_falla`, `test_setting_distinto_es_falla`, el primer `--comparar` de `test_distintos_a_proposito_se_declaran` y `test_rol_de_sistema_distinto_es_falla_si_un_miembro_lo_usa`. `test_nombre_viejo_y_nuevo_juntos_es_falla` ya lo hacía desde la adenda 3. Se re-plantan, con las filas de la adenda 3, las que tocan a esos tests: P11, P13, P57 y estas dos nuevas.
+
+| P | Ítem | Defecto plantado | Cae |
+|---|---|---|---|
+| P68 | base_kind en comparar | `("retenciones", ("tasa", "base", "activa"), "falla"),` → `("retenciones", ("tasa", "activa"), "falla"),` | exacto: CC test_base_kind_distinto_cae_en_comparar |
+| P69 | permisos de rol en comparar | `("roles", ("es_sistema", "permisos"), "falla"),` → `("roles", ("es_sistema",), "falla"),` | ≥: CC test_rol_de_sistema_distinto_es_falla_si_un_miembro_lo_usa |

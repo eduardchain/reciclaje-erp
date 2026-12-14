@@ -737,6 +737,17 @@ def _comparar(e, tmp_path, **kw):
     return C.correr(e.b, _args(tmp_path, comparar=True, org_id=e.d, **kw))
 
 
+def _falla_de(e, tmp_path, *textos, **kw):
+    """--comparar sale con 4 Y la falla que se busca esta en el informe, por su
+    texto: otra falla no la tapa (P12 del plantado, barrido de QA 2)."""
+    inf = tmp_path / "falla_de.json"
+    if inf.exists():
+        inf.unlink()
+    assert _comparar(e, tmp_path, informe=str(inf), **kw) == C.EXIT_DIFERENCIAS
+    fallas = json.loads(inf.read_text())["fallas"]
+    assert any(all(t in x for t in textos) for x in fallas), fallas
+
+
 def _escrituras(b, desde=0):
     return [x for x in b.llamadas[desde:] if x[0] != "GET"]
 
@@ -939,7 +950,7 @@ def test_base_kind_distinto_cae_en_comparar(tmp_path):
     _ronda(e, tmp_path)
     r = next(r for r in e.b.retenciones[e.d] if r.get("concept") == "Ventas")
     r["base_kind"] = "subtotal"
-    assert _comparar(e, tmp_path) == C.EXIT_DIFERENCIAS
+    _falla_de(e, tmp_path, "retenciones:", "reteiva||ventas", "base:")
 
 
 def test_settings_con_ids_reasignados_por_nombre(tmp_path):
@@ -1106,14 +1117,14 @@ def test_tercero_sin_una_categoria_de_prod_es_falla(tmp_path):
     e = escenario()
     _ronda(e, tmp_path)
     e.b.por(e.d, "third-parties", name="Planta Juan Mina")["category_ids"].clear()
-    assert _comparar(e, tmp_path) == C.EXIT_DIFERENCIAS
+    _falla_de(e, tmp_path, "Planta Juan Mina", "sin las categorias de prod")
 
 
 def test_setting_distinto_es_falla(tmp_path):
     e = escenario()
     _ronda(e, tmp_path)
     e.b.orgs[e.d]["settings"]["willard_distribution_centers"] = ["baq"]
-    assert _comparar(e, tmp_path) == C.EXIT_DIFERENCIAS
+    _falla_de(e, tmp_path, "settings: willard_distribution_centers")
 
 
 # ============================================================================
@@ -1172,7 +1183,7 @@ def test_distintos_a_proposito_se_declaran(tmp_path):
     e.b.agregar("third-parties", e.o, name="ALVARO DIAZ", category_ids=[_cat(e, e.o, "Proveedor Material")])
     e.b.agregar("third-parties", e.d, name="ALVARO DIAZ STA MTA", category_ids=[_cat(e, e.d, "Proveedor Material")])
     _ronda(e, tmp_path)
-    assert _comparar(e, tmp_path) == C.EXIT_DIFERENCIAS
+    _falla_de(e, tmp_path, "posible gemelo «ALVARO DIAZ STA MTA»", "ALVARO DIAZ")
     dist = tmp_path / "distintos.json"
     dist.write_text(json.dumps({"motivo": "Q-94: hasta que Johana confirme", "pares": [
         {"prod": "ALVARO DIAZ", "libro": "ALVARO DIAZ STA MTA"},
@@ -1315,7 +1326,7 @@ def test_rol_de_sistema_distinto_es_falla_si_un_miembro_lo_usa(tmp_path):
     tmp2 = tmp_path / "r2"
     tmp2.mkdir()
     C.correr(e.b, _args(tmp2, leer=True, org_id=e.o))
-    assert C.correr(e.b, _args(tmp2, comparar=True, org_id=e.d)) == C.EXIT_DIFERENCIAS
+    _falla_de(e, tmp2, "roles: «viewer» permisos")
 
 
 def test_material_a_mano_con_perfil_y_formula(tmp_path):
