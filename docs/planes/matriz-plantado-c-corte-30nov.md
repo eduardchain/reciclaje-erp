@@ -1,0 +1,104 @@
+# Matriz de plantado — pieza C del corte de SAC al 30-nov
+
+Escrita y commiteada **antes** de plantar. Árbol de referencia: el del commit de la pieza C sobre `8d849f3`; base del patch de la pasada 1 de QA 2. La columna «cae» es la predicción y no se reescribe después: lo que difiera se explica en una adenda.
+
+Cómo se planta: cada defecto es UN reemplazo literal (el script verifica que el texto aparece una sola vez). Se corre y se restaura por ruta, y al final se comparan los sha256 de los archivos contra los de la pasada 1. `PYTHONDONTWRITEBYTECODE=1`.
+- `CC` = `tests/test_clonar_config_sac.py` y `RR` = `tests/test_ronda_remota_script.py`, puros, con `--noconftest`. Corren los dos en cada fila.
+- Las filas P49 y P50 plantan en `app/services/system_categories.py` (solo texto, nadie lo importa en estos tests salvo el escáner por AST).
+
+Notación de «cae»:
+- «exacto»: caen esos y ningún otro;
+- «≥»: el defecto vive en una vía compartida, así que caen al menos esos;
+- «0 (equivalente)»: el defecto no lo distingue ningún test, y la fila lo explica.
+
+Abreviatura de los parametrizados: `test_falla_a_mitad[*]` son los 4 casos de `test_falla_a_mitad_y_se_vuelve_a_correr_sin_duplicar`.
+
+## clonar_config_sac.py — solo lectura y guardas
+
+| P | Ítem | Defecto plantado | Cae |
+|---|---|---|---|
+| P1 | QA 2: --leer solo GET | en `leer_config`, después de `api.org_id = str(org_id)`, agregar `api.patch(f"/system/organizations/{org_id}", {"settings": api.get(f"/organizations/{org_id}").get("settings") or {}})` (escritura no-op) | ≥: CC test_leer_solo_hace_get_y_estampa_el_sha, test_comparar_y_manifiesto_solo_hacen_get, test_aplicar_no_escribe_en_el_origen, test_destino_igual_al_origen_se_niega_antes_de_escribir, test_destino_inexistente_o_dado_de_baja_detiene, test_aplicar_solo_sobre_la_sac_activa, test_duplicados_activos_exigen_fundir |
+| P2 | A10 | `if str(dest_id) == str(origen["org"]["id"]):` → `if False:` | exacto: CC test_destino_igual_al_origen_se_niega_antes_de_escribir |
+| P3 | destino dado de baja | `if not org.get("is_active", True):` → `if False:` | exacto: CC test_destino_inexistente_o_dado_de_baja_detiene |
+| P4 | --aplicar solo sobre «SAC» | `if dest["name"] != seed.ORG_NAME:` → `if False:` | exacto: CC test_aplicar_solo_sobre_la_sac_activa |
+| P5 | sha256 del volcado | `if sha != esperado:` → `if False:` | exacto: CC test_volcado_editado_no_se_aplica |
+| P6 | --fundir-duplicados | `if dup and not getattr(args, "fundir_duplicados", False):` → `if False:` | exacto: CC test_duplicados_activos_exigen_fundir |
+| P7 | no pisar el volcado | en `correr`, `if args.leer:\n        if ruta.exists():` → `if args.leer:\n        if False:` | 0 (equivalente): `escribir_volcado` repite la guarda con el mismo mensaje; es defensa doble a propósito |
+| P8 | D2 inactivos aparte | `s["terceros"] = terceros_activos([tercero(t) for t in tp_raw if t.get("is_active", True)])` → `s["terceros"] = terceros_activos([tercero(t) for t in tp_raw])` | ≥: CC test_inactivo_con_el_nombre_de_un_activo_no_es_duplicado |
+
+## clonar_config_sac.py — comparar
+
+| P | Ítem | Defecto plantado | Cae |
+|---|---|---|---|
+| P9 | C5 en comparar | `if seccion == "categorias_gasto" and es_cat_gasto_sistema(fo["nombre"]):` → `if False:` | ≥: CC test_aplicar_y_comparar_da_cero_diferencias, test_falla_a_mitad[*], test_categorias_de_sistema_no_se_clonan, test_n3_categoria_de_sistema_cambiada_en_prod_se_avisa, test_rol_de_sistema_distinto_es_falla_si_un_miembro_lo_usa |
+| P10 | N3 | `if fo["pnl_section"] != defecto or fo["pct_pasa_mano"] != "0":` → `if False:` | exacto: CC test_n3_categoria_de_sistema_cambiada_en_prod_se_avisa |
+| P11 | rol de sistema en uso | `return any(u["rol"] == rol for u in secciones["usuarios"].values())` → `return False` | exacto: CC test_rol_de_sistema_distinto_es_falla_si_un_miembro_lo_usa |
+| P12 | C8a en comparar | en `_comparar_terceros`, `            if k in d:\n                res.fallas.append(` → `            if False:\n                res.fallas.append(` | exacto: CC test_nombre_viejo_y_nuevo_juntos_es_falla |
+| P13 | categorías faltantes | `        if faltan:\n            res.fallas.append(f"terceros: «{fd['nombre']}» sin las categorias` → `        if False:\n            res.fallas.append(f"terceros: «{fd['nombre']}» sin las categorias` | exacto: CC test_tercero_sin_una_categoria_de_prod_es_falla |
+| P14 | settings | en `_comparar_settings`, `        if vo != vd:` → `        if False:` | exacto: CC test_setting_distinto_es_falla |
+
+## clonar_config_sac.py — aplicar
+
+| P | Ítem | Defecto plantado | Cae |
+|---|---|---|---|
+| P15 | C5 gasto | `filas = [f for f in self.o["categorias_gasto"].values() if not es_cat_gasto_sistema(f["nombre"])]` → `filas = list(self.o["categorias_gasto"].values())` | ≥: CC test_categorias_de_sistema_no_se_clonan |
+| P16 | C5 tercero | `filas = [f for f in self.o["categorias_tercero"].values() if not es_cat_tercero_sistema(f["nombre"])]` → `filas = list(self.o["categorias_tercero"].values())` | ≥: CC test_categorias_de_sistema_no_se_clonan |
+| P17 | #47 get-or-create | `                if actual is None:\n                    self._post("/third-party-categories",` → `                if True:\n                    self._post("/third-party-categories",` | ≥: CC test_categorias_por_defecto_no_se_duplican, test_aplicar_y_comparar_da_cero_diferencias |
+| P18 | comportamiento distinto | `if actual.get("behavior_type") != f["comportamiento"]:` → `if False:` | exacto: CC test_categoria_con_otro_comportamiento_detiene |
+| P19 | C7 sede por nombre | `"sede_warehouse_id": dest[clave_nombre(f["sede"])]["id"] if f["sede"] else None,` → `"sede_warehouse_id": None,` | ≥: CC test_bodegas_sede_y_transito_por_nombre, test_aplicar_y_comparar_da_cero_diferencias |
+| P20 | C6 inactiva | `if bool(actual.get("is_active", True)) != f["activa"]:` → `if False:` | ≥: CC test_retencion_inactiva_y_base_kind, test_aplicar_y_comparar_da_cero_diferencias |
+| P21 | base_kind que no se copia (pedido de QA) | `cuerpo = {"retention_type": f["tipo"], "rate_pct": f["tasa"], "base_kind": f["base"]}` → `cuerpo = {"retention_type": f["tipo"], "rate_pct": f["tasa"]}` | ≥: CC test_retencion_inactiva_y_base_kind, test_aplicar_y_comparar_da_cero_diferencias |
+| P22 | C7 ids reasignados | `elif clase == "tercero" and v is not None:` → `elif False:` | ≥: CC test_settings_con_ids_reasignados_por_nombre, test_aplicar_y_comparar_da_cero_diferencias |
+| P23 | C7 plantillas fuera del PATCH | `            if clase == "plantillas":\n                continue` → `            if False:\n                continue` | ≥: CC test_plantillas_van_por_el_put_estrecho |
+| P24 | C7 PUT estrecho | `if vivas.get(serie) == deseada:` → `if True:` | ≥: CC test_plantillas_van_por_el_put_estrecho, test_aplicar_y_comparar_da_cero_diferencias |
+| P25 | C8a en aplicar | `if self.eq.es_vieja(f["nombre"]):` → `if False:` | exacto: CC test_equivalencia_sin_el_nombre_nuevo_detiene |
+| P26 | C8b suma | `{"category_ids": sorted(vivos \| faltan)}` → `{"category_ids": sorted(faltan)}` (texto literal sin la barra invertida) | ≥: CC test_sumar_categorias_conserva_las_del_libro |
+| P27 | D2 saldo 0 | `"phone": f["telefono"], "address": f["direccion"], "initial_balance": 0,` → `"phone": f["telefono"], "address": f["direccion"], "initial_balance": 1,` | ≥: CC test_aplicar_y_comparar_da_cero_diferencias (el fake afirma 0) |
+| P28 | C9 rol del miembro | `elif actual.get("role_name") != f["rol"]:` → `elif False:` | ≥: CC test_miembros_con_su_rol_de_prod, test_aplicar_y_comparar_da_cero_diferencias |
+| P29 | no crea usuarios | `if u is None:\n                raise SystemExit(f"El usuario {email}` → `if False:\n                raise SystemExit(f"El usuario {email}` | exacto: CC test_usuario_que_no_existe_detiene |
+| P30 | quitar control primero | `if actual and actual.get("control_only") and not f["control"]:` → `if False:` | exacto: CC test_quitar_control_antes_de_ponerle_mundo |
+| P31 | control después del upsert | `if f["control"] and not (actual and actual.get("control_only")):` → `if False:` | ≥: CC test_marca_de_control_despues_del_upsert, test_aplicar_y_comparar_da_cero_diferencias |
+| P32 | fórmula como objeto | `objeto_canonico(actual.get("parameters") or {}) == objeto_canonico(f["parametros"]):` → `list((actual.get("parameters") or {}).items()) == list(f["parametros"].items()):` | ≥: CC test_formula_se_compara_como_objeto |
+| P33 | #140 D2 null | `params[clave] = None` → `pass` | exacto: CC test_formula_sin_alternativas_en_prod_las_quita |
+| P34 | tarifa kg_per_unit | `f["precio"], f["unidad"], f["kg_por_unidad"]):` → `f["precio"], f["unidad"], numero(actual.get("kg_per_unit"))):` | ≥: CC test_tarifa_solo_versiona_si_difiere_incluido_kg_por_unidad, test_aplicar_y_comparar_da_cero_diferencias |
+| P35 | formato antes de desactivar | `self.materiales, self.perfiles, self.formulas, self.orden_formato,\n                         self.desactivar,` → `self.materiales, self.perfiles, self.formulas, self.desactivar,\n                         self.orden_formato,` | ≥: CC test_formato_con_material_inactivo_se_pone_antes_de_desactivarlo |
+| P36 | desactivar | `if not activo and actual is not None and actual.get("is_active", True):` → `if False:` | ≥: CC test_cuenta_inactiva_de_prod_se_crea_y_se_da_de_baja, test_formato_con_material_inactivo_se_pone_antes_de_desactivarlo, test_aplicar_y_comparar_da_cero_diferencias |
+| P37 | alcance | `if (str(m["collector_scope_id"]) if m.get("collector_scope_id") else None) != recolector:` → `if False:` | ≥: CC test_miembros_con_su_rol_de_prod, test_aplicar_y_comparar_da_cero_diferencias |
+| P38 | miembros de la lista | `if vivos != sorted(miembros):` → `if False:` | ≥: CC test_lista_por_proveedor_y_flota, test_aplicar_y_comparar_da_cero_diferencias |
+| P39 | flota inactiva | `            if actual.get("is_active", True) != f["activo"]:\n                self._patch(f"/vehicles/` → `            if False:\n                self._patch(f"/vehicles/` | ≥: CC test_lista_por_proveedor_y_flota, test_aplicar_y_comparar_da_cero_diferencias |
+
+## clonar_config_sac.py — manifiesto y main
+
+| P | Ítem | Defecto plantado | Cae |
+|---|---|---|---|
+| P40 | sin par | `sin_par.append(f"{seccion}: «{nombre}»")` → `pass` | exacto: CC test_manifiesto_sin_par_sale_con_4 |
+| P41 | equivalencia en el manifiesto | `kd = eq.llave(fo["nombre"]) if seccion == "terceros" else k` → `kd = k` | ≥: CC test_manifiesto_trae_lo_que_pide_el_paso_2 |
+| P42 | C11 instante completo | `"archivado_en": archivado_en.isoformat(),` → `"archivado_en": archivado_en.isoformat(timespec="seconds"),` | exacto: CC test_manifiesto_trae_lo_que_pide_el_paso_2 |
+| P43 | zona exigida | `if archivado.tzinfo is None:` → `if False:` | exacto: CC test_manifiesto_exige_zona_y_no_se_pisa |
+| P44 | manifiesto no se pisa | `if Path(args.salida).exists():` → `if False:` | exacto: CC test_manifiesto_exige_zona_y_no_se_pisa |
+
+P43 y P44 dejan seguir a `main` hasta el login: con el entorno del test (`x@y`) intenta `http://localhost:8000` y cae por conexión o 401. No escribe nada en ningún lado.
+
+## Contra drift (C13, punto 1 de QA 2)
+
+| P | Ítem | Defecto plantado | Cae |
+|---|---|---|---|
+| P45 | sitio declarado de menos | borrar de `SITIOS_DE_SISTEMA` la entrada `"services/purchase.py::_get_or_create_collector_category::ExpenseCategory":\n        "«Comisiones de recolección»: no se clona (CATEGORIAS_GASTO_SISTEMA)",` | exacto: CC test_sitios_de_sistema_de_app_estan_todos_declarados |
+| P46 | setting sin clasificar | borrar de `CLAVES_SETTINGS` la entrada de `plant_third_party_id` | ≥: CC test_todos_los_settings_estan_clasificados, test_settings_con_ids_reasignados_por_nombre |
+| P47 | nombre de sistema distinto | en `CATEGORIAS_GASTO_SISTEMA`, `"Maquila Intersede"` → `"Maquila Inter-sede"` | ≥: CC test_nombres_de_sistema_salen_de_app, test_categorias_de_sistema_no_se_clonan |
+| P48 | #47 distinta | en `CATEGORIAS_TERCERO_POR_DEFECTO`, `("Cliente", "customer")` → `("Clientes", "customer")` | ≥: CC test_categorias_por_defecto_salen_de_create_organization |
+| P49 | `is_system_entity=True` nuevo en app/ (C13) | en `app/services/system_categories.py`, después de la línea `def get_prompt_payment_category(db: Session, organization_id: UUID) -> ExpenseCategory:` agregar `    _ = ExpenseCategory(name="Plantada", is_system_entity=True)` | exacto: CC test_sitios_de_sistema_de_app_estan_todos_declarados |
+| P50 | categoría por nombre sin marca en app/services (como «Retenciones») | mismo lugar, agregar `    _ = ThirdPartyCategory(name="Sin marca", behavior_type="liability")` | exacto: CC test_sitios_de_sistema_de_app_estan_todos_declarados |
+
+
+## ronda_remota.sh (A9)
+
+| P | Ítem | Defecto plantado | Cae |
+|---|---|---|---|
+| R1 | --leer al inicio | `"$PY" "${CLONAR[@]}" --leer --org-id "$ORIGEN"` → `: "$PY" "${CLONAR[@]}" --leer --org-id "$ORIGEN"` | ≥: RR test_el_orden_con_el_clonado_y_el_manifiesto |
+| R2 | --comparar corta | `"$PY" "${CLONAR[@]}" --comparar --org-id "$NUEVA" --informe "$EVID/comparar.json"` → `: "$PY" "${CLONAR[@]}" --comparar --org-id "$NUEVA" --informe "$EVID/comparar.json"` | ≥: RR test_el_orden_con_el_clonado_y_el_manifiesto, test_comparar_con_diferencias_detiene_antes_de_resto |
+| R3 | pipefail con tee | `set -euo pipefail` → `set -eu` | ≥: RR test_si_un_paso_falla_la_ronda_se_detiene_ahi[--modo archivar-…] |
+| R4 | instante C11 | `if [ -z "$ARCHIVADO_EN" ]; then` → `if false; then` | exacto: RR test_sin_el_instante_del_archivado_no_sigue |
+| R5 | carpeta reusada | `if [ -e "$EVID/volcado.json" ]; then` → `if false; then` | exacto: RR test_una_carpeta_con_volcado_no_se_reusa |
+| R6 | instante al manifiesto | `--archivado-en "$ARCHIVADO_EN" --salida "$EVID/manifiesto.json"` → `--salida "$EVID/manifiesto.json"` | ≥: RR test_el_orden_con_el_clonado_y_el_manifiesto |
+| R7 | --evidencia obligatoria | `if [ -z "$EVID" ]; then` → `if false; then` | ≥: RR test_sin_evidencia_no_arranca |
