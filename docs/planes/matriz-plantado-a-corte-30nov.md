@@ -78,3 +78,20 @@ Cierre:
 | P | Defecto | Cae (predicción) |
 |---|---|---|
 | P12b | el mismo de P12, sobre el test reforzado | ≥: LO TestSocioPorPagar::test_va_a_cuentas_por_pagar, TestConciliacionCorte30Nov::test_inventario_y_cuentas_por_pagar_cuadran |
+
+## Adenda 2 — P12b corrió antes de leer la corrección de QA 1 (registro del orden)
+
+La predicción de P12b en la adenda 1 era «≥» con 2 tests. QA 1 la corrigió a 4: con P12 activo y SOCIO B en «No», la exclusión de −200 se explica en «Cuentas por cobrar a socios», y fallan también los dos controles:
+- el caso bueno pasa de 0 a 2 fallas;
+- el control sin `en_el_sistema` pasa de 1 a 2;
+- el del signo invertido pasa de 2 a 3.
+
+Su mensaje llegó cuando el re-plantado ya había corrido contra la predicción commiteada, que no se reescribe.
+
+Resultado (`plantado_a_p12b.log`, EXIT=0, CIERRE True):
+- caen exactamente los 4 que cuenta QA 1:
+  - TestSocioPorPagar::test_va_a_cuentas_por_pagar;
+  - TestConciliacionCorte30Nov::test_inventario_y_cuentas_por_pagar_cuadran;
+  - test_control_sin_la_otra_punta_falla_en_cuentas_por_pagar;
+  - test_control_con_el_signo_invertido_fallan_las_dos_puntas;
+- cae lo predicho («≥» con 2), así que no hay peligro. Los 2 de más son los que explica la cuenta de QA 1.
