@@ -1,4 +1,4 @@
-# Plan: cobrarle el faltante de una Entrada a una o varias personas al liquidarla (Q-84) (v1.1)
+# Plan: cobrarle el faltante de una Entrada a una o varias personas al liquidarla (Q-84) (v1.2)
 
 Pedido de Johana (Q-84): «¿Hay forma de en la misma compra cobrarles?» (reunión del 1-dic, L268–270). Se lo cobra a los trabajadores que contaron mal, «de acuerdo al precio que se compran» (L293). El 14-dic, vía Daniel, lo pidió para «el conductor». Daniel decidió el 14-dic: «Planear ya, construir después». Este plan no se construye hasta que pase el cambio de SAC (paso 2 del corte, Coder 2), porque ese script usa la liquidación de la Entrada.
 
@@ -7,6 +7,8 @@ Hoy el cobro toma dos pasos. Al liquidar, el faltante sale como `decrease` valor
 Nivel: **lógica**.
 
 **v1.1:** incorpora las condiciones C1–C4 del GO de QA 1 sobre la v1.0 (`~/sac-evidencia/2026-12-14/qa-1-cobro-faltante/plan_v1.0_veredicto.md`, sha256 d24b0371…8c03), y sus notas N1–N3 y la matriz P12–P15. Las opciones O1–O4 no cambian.
+
+**v1.2:** Daniel decidió O1–O4 el 14-dic por ventanita (vía Coordinador), las cuatro con la opción recomendada (§7). Se suma la precisión de QA 1 en su GO de la v1.1 sobre `last_liquidation_instant` (D5). No cambia nada más.
 
 ## 1. Lo que se leyó y se midió (código y datos, no memoria)
 
@@ -94,6 +96,7 @@ Nivel: **lógica**.
 - **Precarga al re-liquidar:** se precargan los cobros del lote de la ÚLTIMA liquidación.
   - Ese lote se reconoce con el mismo ancla de `last_liquidation_batch`: el `created_at` del MCH `purchase_liquidation` de las compras del puente es igual al de los cobros, porque es la misma transacción y `now()` de PG es uno solo.
   - **Una sola definición del ancla (C3):** la consulta MCH se factoriza de `last_liquidation_batch` a un helper `last_liquidation_instant(db, org, purchase_ids)`. Lo leen las retenciones/IVA (su comportamiento no cambia: sus tests de hoy son la red) y los cobros. Nada copia la consulta.
+  - **Precisión de QA 1 (GO de la v1.1):** `last_liquidation_instant` devuelve el instante POR COMPRA, que es lo que lee `last_liquidation_batch`, y el MÁXIMO lo toma el llamador de la Entrada. Así las retenciones/IVA no cambian.
   - **Para la Entrada, el ancla es el máximo sobre TODAS las compras del puente**, incluidas las canceladas al re-liquidar por cambio de slot (R6 de #122). La compra que nace en la última liquidación lleva su MCH con ese instante; tomarlo por compra en vez de por Entrada reconocería la liquidación de una compra que ya no es la última.
   - «Los últimos cobros anulados» **no** sirve: tras L1 con cobro → desliquidar → L2 sin cobro → desliquidar, resucitaría el cobro de L1 (memoria `ultimo-lote-de-que`).
   - Invariante n6 de #93, que se dice en el código: sin commit entre las compras y los cobros.
@@ -198,20 +201,24 @@ Dirigidas: el grep de la superficie tocada (`liquidate`, `_revert_entrada_liquid
 | P15 | `warehouse_id` nulo en el cobro | T1 |
 | PF1–PF5 | Pantalla: la tarjeta visible sin faltante; el borrador viejo revienta; el reparto igual deja el residuo perdido; los cobros viajan tras quitar el faltante; una copia del filtro en vez de `accrualThirdPartyOptions` (C4) | e2e |
 
-## 7. Lo que decide Daniel (con Johana donde aplica)
+## 7. Decidido por Daniel (14-dic, ventanita, vía Coordinador): las cuatro con la recomendada
 
 **O1. ¿A quién?** Johana lo dijo de dos formas (trabajadores el 1-dic, el conductor el 14-dic). Ya se le preguntó vía Daniel. D1 cubre las dos respuestas sin cambio.
 - Si la respuesta es «siempre al conductor», la opción B es amarrar el conductor a un tercero: `drivers.third_party_id`, migración en tabla exclusiva SAC, y preselección en la tarjeta.
 - Recomendación: **D1 sin amarre** (SAC no usa conductores de flota hoy).
+- ✅ **Decidido: D1, sin amarre.** Se le cobra a cualquier tercero.
 
 **O2. Tope del monto.** Recomendada: **la suma de los cobros no puede pasar el valor del faltante (422); menos sí** (se cobra una parte o a una sola persona).
 - Alternativa: avisar sin bloquear (#148). Así el cobro podría dejar ganancia neta sobre el faltante.
+- ✅ **Decidido: tope duro.** La suma de los cobros no puede pasar `shortage_value` (422).
 
 **O3. Línea del P&L.** Recomendada: **D4** (las dos patas en sus líneas, se compensan en el total; cero cambios en `reports.py`; golden no aplica).
 - Alternativa: una clase nueva que reste el cobro dentro de «Ajustes de inventario». Toca `reports.py` (compartido, golden aplica) y el drill-down #49.
+- ✅ **Decidido: D4.** Dos líneas que se compensan, sin tocar `reports.py`.
 
 **O4. Anular el cobro desde Tesorería.** Recomendada: **permitirlo** (D5b, condonar).
 - Alternativa: 422 que mande a la Entrada (`_OWNER_MODULE`).
+- ✅ **Decidido: se permite.** Anular el cobro desde Tesorería es condonarlo; `_OWNER_MODULE` no se toca.
 
 ## 8. Gates (al construir)
 
