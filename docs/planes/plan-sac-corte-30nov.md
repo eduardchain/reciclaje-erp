@@ -576,3 +576,40 @@ Revisé la sección I del inventario. No hay preguntas nuevas para Johana. Lo qu
 | C12 | Lo que el paso 2 mide antes de diseñarse | §9: punto 3 (consecutivos, a), punto 9 (b) y punto 2 (c, el manifiesto con lo sembrado) |
 | N1 | Dar de baja las archivadas de rondas viejas, nunca el origen | §7 (las rondas) y §4.1, A10 (`--modo baja` se niega con el id de origen) |
 | N2 | Rama de falla del clonado en prod | §8 «Si falla a mitad», segunda viñeta |
+
+---
+
+## Adenda 1 (14-dic): A9 partida entre A y C
+
+Acuerdo del Coordinador del 14-dic, con las dos condiciones de QA 1. Cambia la fila A9 del §4.1 y el ensayo de A del §10. El resto del plan no cambia.
+
+**Por qué.** A9 pedía que `ronda_remota.sh` corriera `clonar_config_sac.py --leer`, el clonado (`--aplicar` y `--comparar`) y el manifiesto (§9). Las dos primeras son de la pieza C y todavía no existen. El manifiesto no estaba asignado a ninguna pieza, y necesita el sha del JSON y los ids que deja el clonado.
+
+**Lo que de A9 queda en A** (`ronda_remota.sh`):
+- `--origen-id <id>` obligatorio en todas las rondas (C14). Sin él, la ronda no arranca.
+- `--archivar-origen` explícito (C14). Se pasa a `archivar_org_sac.py --modo archivar` y queda escrito en el log sellado. Solo vale si la «SAC» activa es el id de origen y todavía se llama «SAC». Sin la bandera, archivar el origen se niega. Con la bandera y otro id, también.
+- Archivar en vez de resetear, como ya lo hace hoy.
+- En el paso 0, `archivar_org_sac.py --modo revisar --org-id <origen>`, solo lectura.
+- El orden de los pasos del §7.
+- **El corte duro del clonado (condición 1 de QA 1).** Donde va el clonado, entre la provisión y «resto», la ronda se detiene:
+  - sale con exit 6 y el mensaje «falta el clonado (pieza C)»;
+  - nunca sigue a «resto» ni a conciliar. Si siguiera, saldría una SAC sin la configuración de prod que parece terminada, y la conciliación en 0 no lo delataría;
+  - la SAC nueva queda como en la rama de falla de la #115: archivada la anterior y creada la nueva, a medio cargar.
+
+**Lo que pasa a C:**
+- `--leer` en el paso 0;
+- el clonado (`--aplicar` y `--comparar`), que reemplaza el corte duro;
+- el manifiesto (§9), como un modo propio de `clonar_config_sac.py`. Lleva lo de C11 (el instante del archivado) y lo de C12c (llave natural, id viejo e id nuevo, también de lo que sembró el seeder);
+- la pasada 1 de C muestra cómo queda cerrada A9.
+
+**Dónde va cada ensayo:**
+- **En A**, solo el archivado, contra el alias `127.1`:
+  - el origen se archiva una sola vez y con `--archivar-origen`;
+  - el nombre de la archivada es único (A11);
+  - la baja se niega con el id de origen;
+  - la ronda corta en el clonado con exit 6, después de archivar y crear la org vacía.
+- **El ensayo de tres rondas seguidas** contra el alias (§4.1, fila A10) queda **al final de C**, porque sin el clonado no es la ronda completa.
+
+**C14 sigue en A** (A10), como lo pidió QA 1 en el GO de la v1.2.
+
+**Una consecuencia que queda escrita.** A10 dice que `--modo baja` se niega con el id de origen (N1), y el §8 dice que la baja de la archivada va después del paso 2. Esa archivada es el origen. La baja final de prod no es de este paso: la decide el plan del paso 2. En este paso, ninguna baja toca el origen.
