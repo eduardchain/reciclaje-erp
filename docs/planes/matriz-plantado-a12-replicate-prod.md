@@ -54,3 +54,18 @@
 | P9 | `gunzip` después del DROP: la línea `gunzip -c … > "$TMP_DIR/latest.sql"` se mueve después del `CREATE DATABASE` | **Ninguno: hueco conocido al escribir la matriz.** Ningún test usa un `.sql.gz` corrupto, y con uno válido el orden no cambia el resultado. Si cae como predigo, se cierra con un test de gz corrupto: exit ≠ 0, sin DROP y sin limpiar la base destino. Va como adenda con su propio plantado |
 
 Las filas que tocan una vía compartida (P1, P4, P7: el trap y la verificación los recorren casi todos los tests de falla) se leen como «al menos estos». Una caída de más se explica; una de menos es la dirección peligrosa y se cierra.
+
+## Adenda 1: cierre de P9 (escrita antes de replantar)
+
+- El plantado del 14-dic (`plantado_a12.log`, sobre 448fa59) dio P1–P8 en la diagonal y P9 sin caídas, como predecía la fila.
+- Test nuevo T20, `test_volcado_corrupto_no_borra_la_base` (commit 44d66db; `test_replicate_prod_script.py` sha256 `c1a42487…e36f`). Con `--base` y un `.sql.gz` de bytes al azar afirma:
+  - exit ≠ 0;
+  - sin DROP ni CREATE;
+  - sin `pg_terminate_backend`, porque la base no se tocó;
+  - sin «quedo incompleta» ni «completada»;
+  - 0 volcados.
+- Ahora son 30 tests: la corrida tiene que recolectar 30, o la fila es inválida. Control sobre HEAD: 30 passed.
+
+| P | Defecto plantado (exacto) | Cae (predicción) |
+|---|---|---|
+| P9' | El mismo de P9: la línea `gunzip -c … > "$TMP_DIR/latest.sql"` se mueve después del `CREATE DATABASE` | T20 y solo T20 |
