@@ -131,6 +131,19 @@ En tres casos (TU BATERIA, CAROLINA OCHOA y SAMUEL CORREA) el libro trae exactam
 - **Q-90**, en palabras de Daniel después de hablar con Johana: la deuda y los kilos de las 22 Entradas de noviembre sin liquidar «Sí, ya están» en el balance del 30-nov (b).
 - **C1** sugiere lo contrario para las 41 que se liquidaron del 1 al 7-dic. Un ejemplo limpio es **NOHELIS NUÑEZ**: compra a crédito por $8.257.660, con 0 en el libro y 0 en el as-of al 30-nov de la archivada.
 - **Puede ser que el libro traiga esa deuda en otra línea**, por ejemplo agrupada o con otro nombre. La medición compara por tercero, así que no lo vería. El plan no asume ni que la deuda está ni que falta: lo contesta Johana.
+- **Lo que mide la hoja** (QA 2, `qa-2-paso2-diciembre/hoja_30nov_compras_por_liquidar.md`, sha `f59550a4…0b4f`, sobre la hoja de la ronda 2 `91ae5353…`):
+  - las 5 filas «COMPRAS POR LIQUIDAR» del inventario (BAT-G07, BAT-G3, SCR-MOTO, SCR-SG y POL-DUC) tienen cantidad 0 y valor 0;
+  - la hoja «Entradas por liquidar» no tiene filas;
+  - el inventario (1.992.688.089) y las cuentas por pagar (21.630.042.130) cuadran con el balance, con diferencia 0.
+
+  O sea, el balance de Johana al 30-nov no trae ninguna compra por liquidar, y el sistema tenía **63** a esa fecha: las 22 pendientes y las 41 que se liquidaron del 1 al 7-dic. Hay dos lecturas, y el plan no elige:
+  - **(i) Están causadas, con inventario y deuda,** pero la deuda está en otra línea o con otro nombre. Por ejemplo, BODEGA BOGOTA abre con +146,6 M a favor de SAC y tiene $85,5 M de compras de noviembre a crédito.
+  - **(ii) Solo está el inventario,** contado en bodega, y la deuda quedó afuera. Es lo que sugiere C1 por proveedor.
+
+  «Ya están» (Q-90) es compatible con (i).
+
+**La pregunta a Johana** (texto de QA 2, que va con N5 y el ejemplo de NOHELIS NUÑEZ):
+> «Al 30-nov su balance no tiene compras por liquidar. Las compras de noviembre que el sistema liquidó del 1 al 7-dic (y las 22 que siguen pendientes), ¿están causadas en su balance con su deuda? Si sí, ¿en qué cuenta o con qué tercero?»
 
 **El caso, en una frase:** la nueva recibe el inventario de esas compras (la hoja lo cuenta) sin la deuda que lo pagó. Si no se hace nada, queda con al menos $170,9 M menos por pagar a 23 proveedores, más lo que falte en los 7 parciales. Y los 27 pagos de contado no se pueden decidir aparte: copiar los pagos sin las compras, o las compras sin los pagos, descuadra a esos proveedores por construcción.
 
@@ -143,7 +156,8 @@ En tres casos (TU BATERIA, CAROLINA OCHOA y SAMUEL CORREA) el libro trae exactam
 | **(1b) Recomendada** | La deuda de **las 84 compras**, contado incluido, menos la parte que el libro ya trae: al menos $170.884.705 a crédito + $23.304.776 de contado (de lo que ya hay, como mucho $95.150 en FELIX MENDOZA y TECNILLANTAS) | **Se copian** los 27, sueltos, con su fecha, cuenta, proveedor y monto, sin `purchase_id` | Los 22 proveedores de contado quedan como el libro antes de la compra (0, o el saldo a favor que ya traían). Los 38 de crédito, con su deuda. **Caja Green Loop baja lo que salió de verdad en diciembre:** 37.008.379 − 23.304.776 = 13.703.603. Las dos puntas cuadran |
 | (1a) | Solo la deuda a crédito (al menos $170.884.705) | No se copian | Proveedores bien, pero **Caja Green Loop queda en 37.008.379**, $23.304.776 por encima de lo que salió en diciembre. Ese hueco lo encontró el Coordinador en la v1.1 |
 
-Las dos le bajan el patrimonio al 30-nov por la deuda que se suma: (1b) en al menos $194,2 M y (1a) en al menos $170,9 M. Johana tiene que llevar ese ajuste a su libro.
+**Con la lectura (ii)**, las dos le bajan el patrimonio al 30-nov por la deuda que se suma: (1b) en al menos $194,2 M y (1a) en al menos $170,9 M. Johana tiene que llevar ese ajuste a su libro.
+**Con la lectura (i)**, la ronda 3 **no suma deuda: la re-asigna**, desde la línea o el tercero donde Johana la tiene, a cada proveedor. El total por pagar y el patrimonio al 30-nov no cambian. Lo demás de (1b) sigue igual: se copian los 27 pagos, y Caja Green Loop queda en 13.703.603.
 
 **Escenario B: Johana dice que no, que esas compras las causa al liquidar y son de diciembre.** Entonces son efectos de diciembre de documentos de noviembre, y la decisión 7 los deja fuera. Daniel elige:
 
