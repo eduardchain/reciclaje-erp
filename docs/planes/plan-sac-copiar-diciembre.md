@@ -1,6 +1,6 @@
 # Plan: paso 2 del corte de SAC — copiar diciembre de la SAC archivada a la nueva
 
-**Versión:** 1.4 (14-dic-2026). Historial con QA 2: v1.0 `60f696e0…9411` CAMBIOS (veredicto `9535cc46…`); v1.1 `15e24f7c…` CAMBIOS (veredicto `44b806cf…`: C3 y C4); v1.2 `385ec802…550f` lista para preguntar (`4e72f429…`, N6–N9); v1.3 `7f63906b…a146` lista para preguntar (`6b0af23f…` y `plan_v1.3c` `b64e55ae…`). **La v1.4 trae la respuesta de Johana a Q-96 y las decisiones de Daniel del 14-dic** (inventario de preguntas, develop `4d5db2d` y `9684e46`). Queda abierta solo la de las transformaciones (D-T)
+**Versión:** 1.4 (14-dic-2026). Historial con QA 2: v1.0 `60f696e0…9411` CAMBIOS (veredicto `9535cc46…`); v1.1 `15e24f7c…` CAMBIOS (veredicto `44b806cf…`: C3 y C4); v1.2 `385ec802…550f` lista para preguntar (`4e72f429…`, N6–N9); v1.3 `7f63906b…a146` lista para preguntar (`6b0af23f…` y `plan_v1.3c` `b64e55ae…`). **La v1.4 trae la respuesta de Johana a Q-96 y las decisiones de Daniel del 14-dic** (inventario de preguntas, develop `4d5db2d` y `9684e46`). D-T quedó cerrada el mismo día (develop `495d27d`): no queda ninguna pregunta abierta. GO de QA 2 sobre `3395dd4e…2301` (`plan_v1.4_GO.md`, `ee9400be…1297`)
 **Base:** develop `86bb3d7` (las piezas A12, B, A y C del paso 1 ya están en develop; C = `05f0e55`)
 **Lo que lee:** el §8 y el §9 de `plan-sac-corte-30nov.md`, la preparación de QA 2 (`preparacion_revision_plan.md`, sha `71971a02…`) y su lectura de la medición (`lectura_medicion_prod.md`, sha `cc74a5c7…`), y la memoria `sac-corte-30nov`.
 
