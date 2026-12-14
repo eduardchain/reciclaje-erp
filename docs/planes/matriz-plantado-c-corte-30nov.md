@@ -128,3 +128,9 @@ Filas nuevas, escritas antes de plantar, sobre el árbol del delta de la pasada 
 | R8 | N2, segundo comparar | `"$PY" "${CLONAR[@]}" --comparar --org-id "$NUEVA" --informe "$EVID/comparar_final.json"` → `: "$PY" "${CLONAR[@]}" --comparar --org-id "$NUEVA" --informe "$EVID/comparar_final.json"` | ≥: RR test_el_orden_con_el_clonado_y_el_manifiesto, test_segundo_comparar_que_falla_no_escribe_el_manifiesto |
 | R9 | Rutas absolutas | `--equivalencias\|--distintos) [ $# -ge 2 ] \|\| uso; OPC_CLONAR+=("$1" "$(absoluto "$2")"); shift 2 ;;` → `--equivalencias\|--distintos) [ $# -ge 2 ] \|\| uso; OPC_CLONAR+=("$1" "$2"); shift 2 ;;` (sin las barras invertidas) | ≥: RR test_equivalencias_y_distintos_van_al_clonado_con_ruta_absoluta, test_equivalencias_inexistente_no_arranca |
 | R10 | Van a todas las corridas del clonado | `${FUNDIR[@]+"${FUNDIR[@]}"} ${OPC_CLONAR[@]+"${OPC_CLONAR[@]}"})` → `${FUNDIR[@]+"${FUNDIR[@]}"})` | exacto: RR test_equivalencias_y_distintos_van_al_clonado_con_ruta_absoluta |
+
+## Adenda 2 (nota N5 de QA 2 sobre el delta 1), antes de plantar
+
+| P | Ítem | Defecto plantado | Cae |
+|---|---|---|---|
+| P67 | C1, vía #131 | `                if name_match_kind(nuevo["nombre"], nombre):` → `                if False:` | 0 (equivalente): todo par que la #131 ve también lo ve la vía laxa (palabras contenidas), salvo el texto de la vía en el mensaje, que ningún test afirma |
