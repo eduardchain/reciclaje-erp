@@ -71,3 +71,20 @@ Un defecto en una vía compartida puede tumbar más tests de los que dice la fil
 - Dirigidas por grep (`dispatch_remission`, `billing_compan`, `remissionPdf`, `RemissionCatalogsPage`), más las tres guardas. La predicción se escribe antes.
 - Golden no aplica, y se mide contra `CAPTURES`.
 - Lint, `tsc`, `build`; capturas a 1440 y 390.
+
+## Adenda 1 (QA 2, `matriz_productos_adenda1_y_logo_veredicto.md` bf9f99ae…b671; antes del código que mide)
+
+- **L1.** Un `.jpeg` con bytes JPG pasa (T2), y el input acepta `.png,.jpg,.jpeg`: las fotos de teléfonos y de Windows suelen salir `.jpeg`.
+- **L2.** Si la fila tiene logo y el archivo falta en disco, `GET …/logo` da 404, no 500, y el PDF sigue el camino de E3.
+
+| ID | Qué afirma |
+|---|---|
+| T2 | (amplía) Además del PNG y el JPG, un `.jpeg` con bytes JPG pasa |
+| T6b | La fila apunta a un logo que ya no está en disco: `GET …/logo` da 404 y `has_logo` sigue diciendo lo de la fila |
+
+| P | Defecto plantado | Cae |
+|---|---|---|
+| P10 | `GET …/logo` abre el archivo sin comprobar que existe | = T6b |
+| P11 | Solo se aceptan `.png` y `.jpg` | = T2 |
+
+La rama se rebasa sobre la punta final de B antes de construir, para que la migración de C tenga como padre la de B y el merge no quite la adenda de B.
