@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -22,18 +22,20 @@ import {
   useDestinations,
   useNextRemissionNumber,
   usePendingRemissionSales,
+  usePlateSuggestions,
   useRemission,
   useRemissionOptions,
   useUpdateRemission,
 } from "@/hooks/useDispatchRemissions";
 import { buildRoute, ROUTES } from "@/utils/constants";
-import { formatWeight, toLocalDateInput } from "@/utils/formatters";
+import { formatDate, formatWeight, toLocalDateInput } from "@/utils/formatters";
 import { fullSum, lineNetKg, splitReceived } from "@/utils/remissionWeights";
 import {
   REMISSION_STATUS_LABELS,
   VEHICLE_TYPES,
   type LineSource,
   type OpenRemissionStatus,
+  type PlateSuggestion,
   type RemissionLineInput,
 } from "@/types/dispatch-remission";
 
@@ -245,6 +247,45 @@ export default function RemissionFormPage() {
       driver_phone: driver?.phone ?? "",
     });
   };
+
+  // ------------------------------------------------ placa → conductor por historial (entrega A)
+  // La placa la normaliza el SERVIDOR (`key` y `query_key`, con `_plate`): aqui no hay otra regla.
+  const plates = usePlateSuggestions(header.plate);
+  const [plateFocused, setPlateFocused] = useState(false);
+  const plateMatch: PlateSuggestion | undefined = plates.data?.query_key
+    ? plates.data.items.find((i) => i.key === plates.data!.query_key)
+    : undefined;
+  const plateOptions = (plates.data?.items ?? []).filter((i) => i.key !== plates.data?.query_key);
+
+  const fromPlate = (s: PlateSuggestion): Partial<Header> => ({
+    // El conductor del catalogo solo si sigue activo (el servidor manda null si no) y si este
+    // usuario ve el catalogo; si no, quedan las copias de texto.
+    driver_id: canViewDrivers && s.driver_id && drivers.some((d) => d.id === s.driver_id) ? s.driver_id : "",
+    driver_name: s.driver_name ?? "",
+    driver_document: s.driver_document ?? "",
+    driver_phone: s.driver_phone ?? "",
+    vehicle_type: s.vehicle_type ?? "",
+  });
+  const applyPlate = (s: PlateSuggestion) => set(fromPlate(s));
+
+  // Remision NUEVA con conductor y tipo vacios: se llenan solos, una vez por placa.
+  // Si ya hay algo escrito, o si se esta editando, no se pisa nada: sale la pista con «Usar».
+  const autoFilledKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (isEdit || !plateMatch || autoFilledKey.current === plateMatch.key) return;
+    autoFilledKey.current = plateMatch.key;
+    const empty =
+      !header.driver_id && !header.driver_name.trim() && !header.driver_document.trim()
+      && !header.driver_phone.trim() && !header.vehicle_type.trim();
+    if (empty) applyPlate(plateMatch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- solo al cambiar la placa encontrada; lo escrito despues no la re-dispara
+  }, [plateMatch?.key, isEdit]);
+
+  const plateHint = plateMatch && Object.entries(fromPlate(plateMatch)).some(
+    ([k, v]) => (header[k as keyof Header] ?? "") !== v,
+  )
+    ? plateMatch
+    : undefined;
 
   const saveDriver = () => {
     if (!driverDialog || !driverDialog.name.trim()) return;
@@ -464,9 +505,39 @@ export default function RemissionFormPage() {
             <Label>Celular</Label>
             <Input value={header.driver_phone} onChange={(e) => set({ driver_phone: e.target.value })} maxLength={30} />
           </div>
-          <div className="space-y-1">
-            <Label>Placa</Label>
-            <Input value={header.plate} onChange={(e) => set({ plate: e.target.value.toUpperCase() })} maxLength={20} />
+          <div className="space-y-1 relative">
+            <Label htmlFor="remission-plate">Placa</Label>
+            <Input
+              id="remission-plate"
+              value={header.plate}
+              onChange={(e) => set({ plate: e.target.value.toUpperCase() })}
+              onFocus={() => setPlateFocused(true)}
+              onBlur={() => setPlateFocused(false)}
+              maxLength={20}
+              autoComplete="off"
+            />
+            {plateFocused && plateOptions.length > 0 && (
+              <ul
+                className="absolute z-20 left-0 right-0 mt-1 max-h-56 overflow-y-auto rounded-md border bg-white shadow-md"
+                data-testid="plate-options"
+              >
+                {plateOptions.map((o) => (
+                  <li key={o.key}>
+                    <button
+                      type="button"
+                      className="w-full text-left px-3 py-2 text-sm hover:bg-slate-100"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        set({ plate: o.plate.toUpperCase() });
+                      }}
+                    >
+                      <span className="font-medium">{o.plate}</span>
+                      {o.driver_name && <span className="text-slate-500"> · {o.driver_name}</span>}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
           <div className="space-y-1">
             <Label>Tipo de vehículo</Label>
@@ -475,6 +546,16 @@ export default function RemissionFormPage() {
               {VEHICLE_TYPES.map((t) => <option key={t} value={t} />)}
             </datalist>
           </div>
+          {plateHint && (
+            <div className="sm:col-span-2 md:col-span-4 text-sm text-slate-600 flex flex-wrap items-center gap-x-2" data-testid="plate-hint">
+              <span>
+                La última vez salió con {plateHint.driver_name || "sin conductor"} · {plateHint.vehicle_type || "sin tipo"} ({plateHint.remission_label} del {formatDate(plateHint.date)})
+              </span>
+              <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => applyPlate(plateHint)}>
+                Usar
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
 
