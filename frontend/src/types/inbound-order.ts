@@ -159,6 +159,32 @@ export interface InboundLiquidateRequest {
   supplier_retentions?: InboundSupplierRetentions[] | null;
   supplier_payments?: InboundSupplierPayment[] | null;
   purchase_taxes?: InboundPurchaseTaxes[] | null;
+  /** Q-84: cobro del faltante a una o varias personas. Ausente = sin cobro */
+  shortage_charges?: InboundShortageCharge[] | null;
+}
+
+/** Q-84 D1/D2: a quién se le cobra parte del faltante, y cuánto. */
+export interface InboundShortageCharge {
+  third_party_id: string;
+  amount: number;
+  /** v1.6 D10: cobrado de contado en esta cuenta (monto = el del cobro) */
+  cash_account_id?: string;
+}
+
+/** Q-84 D8: un cobro del lote de la ÚLTIMA liquidación (vivo o anulado).
+ *  `amount` llega como string (Decimal): coercionar con num(). */
+export interface InboundShortageChargeResponse {
+  movement_id: string;
+  movement_number: number | null;
+  third_party_id: string;
+  third_party_name: string | null;
+  amount: number | string;
+  status: string;
+  /** v1.6 D15: el contado de ese cobro, o null */
+  cash_movement_id?: string | null;
+  cash_movement_number?: number | null;
+  cash_account_name?: string | null;
+  cash_status?: string | null;
 }
 
 export interface InboundAllocationResponse {
@@ -312,6 +338,12 @@ export interface InboundOrderResponse {
   purchases: InboundPurchaseSummary[];
   /** Solo en el detalle (el listado no los trae) */
   discrepancy_adjustments?: InboundDiscrepancyAdjustment[];
+  /** Q-84 D8: cobros del faltante del último lote. Solo en una Entrada;
+   *  vacío en el listado y para un usuario con alcance de recolector. */
+  shortage_charges?: InboundShortageChargeResponse[];
+  /** v1.6 C1: contado VIVO por persona, de todas las liquidaciones. Solo en una
+   *  Entrada; vacío con alcance. `amount` llega como string (Decimal). */
+  live_shortage_cash?: { third_party_id: string; amount: number | string }[];
   /** #93 D10: auditoría de revisión */
   reviewed_by_name: string | null;
   reviewed_at: string | null;

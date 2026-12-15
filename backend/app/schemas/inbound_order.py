@@ -258,6 +258,20 @@ class InboundPurchaseTaxes(BaseModel):
     taxes: list[DocumentTaxCreate] = Field(..., min_length=1)
 
 
+class InboundShortageCharge(BaseModel):
+    """Q-84 (plan cobro-faltante v1.4 D1/D2/D8): cobrarle a una persona parte
+    del faltante de la Entrada. El monto digitado es la verdad (#79 F1); el
+    servidor lo cuantiza a centavos y exige que la suma no pase el valor del
+    faltante (O2)."""
+    model_config = ConfigDict(extra="forbid")
+
+    third_party_id: UUID
+    amount: Decimal = Field(..., gt=0)
+    # v1.6 D10: cobrado de contado en esta cuenta, por el monto ENTERO del
+    # cobro (el monto no viaja). Ausente = cuenta por cobrar (v1.4).
+    cash_account_id: Optional[UUID] = None
+
+
 class InboundLiquidateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -269,6 +283,8 @@ class InboundLiquidateRequest(BaseModel):
     supplier_payments: Optional[list[InboundSupplierPayment]] = None
     # Ausente/vacio = sin IVA, camino de siempre
     purchase_taxes: Optional[list[InboundPurchaseTaxes]] = None
+    # Q-84: ausente/vacio = sin cobro del faltante, camino de siempre byte a byte
+    shortage_charges: Optional[list[InboundShortageCharge]] = None
 
 
 class InboundAllocationResponse(BaseModel):
@@ -341,6 +357,30 @@ class InboundDiscrepancyAdjustment(BaseModel):
     unit_cost: Optional[Decimal] = None
     total_value: Decimal            # signed: + ganancia, − perdida
     status: str
+
+
+class InboundShortageChargeResponse(BaseModel):
+    """Q-84 D8: un cobro del faltante del lote de la ULTIMA liquidacion (vivo
+    o anulado). Solo en las respuestas de UNA Entrada (detalle y acciones)."""
+    movement_id: UUID
+    movement_number: Optional[int] = None
+    third_party_id: UUID
+    third_party_name: Optional[str] = None
+    amount: Decimal
+    status: str
+    # v1.6 D15: el contado de ESE cobro (mismo lote), o null si no hubo
+    cash_movement_id: Optional[UUID] = None
+    cash_movement_number: Optional[int] = None
+    cash_account_name: Optional[str] = None
+    cash_status: Optional[str] = None
+
+
+class InboundLiveShortageCash(BaseModel):
+    """v1.6 C1 de QA 1 (pasada 1): contado VIVO de la Entrada por persona —
+    TODOS los confirmed, no solo los del ultimo lote. La pantalla no ofrece
+    otro contado a quien ya lo tiene (el candado D13 lo rechazaria)."""
+    third_party_id: UUID
+    amount: Decimal
 
 
 class InboundOrderLineResponse(BaseModel):
@@ -434,6 +474,12 @@ class InboundOrderResponse(BaseModel):
     # #93 D7: los ajustes de descuadre generados al liquidar (SOLO en el
     # detalle — el listado no los necesita y serian una query por pagina)
     discrepancy_adjustments: list[InboundDiscrepancyAdjustment] = []
+    # Q-84 D8: cobros del faltante del ultimo lote (SOLO en una Entrada; vacio
+    # en el listado y para un usuario con alcance de recolector)
+    shortage_charges: list[InboundShortageChargeResponse] = []
+    # v1.6 C1: contado vivo por persona (todos los lotes); mismo alcance que
+    # shortage_charges (solo en una Entrada, vacio con alcance)
+    live_shortage_cash: list[InboundLiveShortageCash] = []
     # #93 D10: auditoria de revision
     reviewed_by_name: Optional[str] = None
     reviewed_at: Optional[datetime] = None
