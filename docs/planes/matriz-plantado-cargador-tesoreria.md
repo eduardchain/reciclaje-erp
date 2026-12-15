@@ -1,0 +1,51 @@
+# Matriz de plantado — Cargador de tesorería SAC
+
+Plan: `plan-sac-cargador-tesoreria.md` v1.2 (`ce9ea7e` + C9 `6ceb891`). GO de QA 1 sobre `ce9ea7e`, con C9 y C10.
+Se commitea **antes de construir**. La columna «cae» no se reescribe después de plantar: si un resultado no coincide, se explica en el informe al lado de la fila.
+
+**Tests:** `backend/tests/test_cargar_tesoreria_sac.py`, puros (`--noconftest`). Los nombres de abajo son los que van a tener.
+
+**Cómo se planta:**
+- cada defecto va sobre una **copia** del script (`backend/scripts/cargar_tesoreria_sac.py`), nunca en el árbol vivo;
+- se corre el archivo de tests entero contra esa copia;
+- el cierre se hace por sha del árbol: copia restaurada == vivo.
+- Una fila marcada «≥» toca una vía compartida y puede tumbar tests de más; ahí la predicción es «al menos estos».
+
+| Fila | Defecto plantado | Cae |
+|---|---|---|
+| P1 | La tabla de signos con `payment_to_supplier` en −1 | ≥ `test_signos_iguales_a_reports`, `test_efecto_por_fila` |
+| P2 | **C1:** el lote sale del sha del xlsx, no de `decisiones.json` | `test_c1_insertar_cambiar_y_otro_xlsx` |
+| P3 | **C1:** la identidad de la fila es su número, no su huella | ≥ `test_c1_insertar_cambiar_y_otro_xlsx`, `test_marca_viva_huerfana_detiene` |
+| P4 | La huella se calcula con el tercero ya resuelto por la equivalencia, no con el nombre crudo | `test_huella_estable_ante_equivalencias` |
+| P5 | `--retomar` no mira el estado: una marca anulada cuenta como cargada | `test_c2_marca_anulada_detiene` |
+| P6 | **C2:** `--retomar` recarga una marca anulada sin decisión | `test_c2_marca_anulada_detiene` |
+| P7 | Una marca viva huérfana (fila cambiada en la hoja) no detiene | ≥ `test_marca_viva_huerfana_detiene`, `test_c1_insertar_cambiar_y_otro_xlsx` |
+| P8 | La precondición de §3.4 apagada: un cliente sin categoría de proveedor que recibe un pago va como `payment_to_supplier` | `test_precondicion_cliente_sin_categoria_proveedor` |
+| P9 | Un tercero GREENLOOP nuevo se crea sin `collector_id` | `test_tercero_nuevo_greenloop_con_recolector_en_post` |
+| P10 | La marca de recolector va en un PATCH después del POST | ≥ `test_tercero_nuevo_greenloop_con_recolector_en_post`, `test_no_hay_patch_ni_put_sobre_maestros` |
+| P11 | G2b con tolerancia de 1 peso | `test_g2b_diferencia_declarada_exacta` |
+| P12 | G2b no suma el efecto de las diferidas | `test_g2b_suma_diferidas` |
+| P13 | El as-of supone 0 movimientos preexistentes del 1 al 11-dic | `test_g2a_con_movimiento_preexistente` |
+| P14 | El detector (a) compara con el monto exacto, sin el ±1 % | `test_detector_a_tolerancia_contado_total_neto` |
+| P15 | El detector (b) apagado: un proveedor que cambia de lado no se marca | `test_detector_b1_b2_b3` |
+| P16 | El gate no mira los movimientos ajenos (G4): uno sin origen que toca una cuenta del lote pasa | `test_g4_ajeno_sin_origen_falla` |
+| P17 | **C10:** el orden no carga primero las entradas puras | `test_orden_entradas_puras_primero` |
+| P18 | **C10:** sin reintento dentro de la corrida de lo que espera fondos | `test_orden_reintenta_lo_que_espera_fondos` |
+| P19 | La equivalencia de terceros se resuelve por nombre, no por id | `test_equivalencia_por_id` |
+| P20 | La fecha sin chequeo de rango | `test_fecha_fuera_de_rango_detiene` |
+| P21 | `ECO_TOKEN_LOCAL` aceptado contra una URL remota | `test_eco_token_local_solo_url_local` |
+| P22 | El informe para Johana omite una no cargada | `test_informe_johana_exacto` |
+| P23 | El informe para Johana incluye una cargada | `test_informe_johana_exacto` |
+| P24 | Una exclusión que deja salidas sin fondos no exige diferirlas | `test_exclusion_que_arrastra_salidas_exige_diferir` |
+| P25 | «Gastos Financieros» distinta de lo esperado: se manda un PATCH en vez de detener | ≥ `test_raiz_existente_distinta_detiene`, `test_no_hay_patch_ni_put_sobre_maestros` |
+| P26 | Un payload con una clave que el schema no tiene | `test_contrato_payloads_schema_real` |
+| P27 | `--aplicar` no compara el sha del xlsx con el de su `--plan` | `test_xlsx_sha_distinto_entre_plan_y_aplicar` |
+| P28 | El origen `[Retenciones] …` de un cruce no detiene | `test_cruce_desde_retenciones_detiene` |
+| P29 | Un motivo sin texto en el catálogo se reemplaza por un texto genérico en vez de fallar | `test_catalogo_motivo_sin_texto_falla` |
+| P30 | Dos marcas vivas con la misma huella no detienen | `test_dos_marcas_vivas_misma_huella_detiene` |
+| P31 | El aplanado D1 deja el tercer nivel afuera (hija = nivel 2) | `test_aplanado_d1_y_reubicacion_d2` |
+| P32 | La lista de «cambió de lado» no incluye a un tercero nuevo con cobros | `test_cambio_de_lado_con_motivo` |
+
+Lo que no se planta aquí y por qué:
+- **El ensayo sobre la copia** (§6) es el gate de integración, con sus propios controles positivos del gate (§5).
+- **La simulación de fondos contra un servidor real** se prueba en el ensayo. Aquí la prueba el fake, que exige fondos sobre el saldo vivo.
