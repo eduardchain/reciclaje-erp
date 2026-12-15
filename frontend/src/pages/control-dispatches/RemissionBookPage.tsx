@@ -34,7 +34,13 @@ const STATUS_LABELS: Record<string, string> = {
   held_discrepancy: "En discrepancia",
   received: "Recibido",
   annulled: "Anulada",
+  // Ventas (Q-98): la venta se CANCELA, no se anula; se nombra como en su módulo.
+  cancelled: "Cancelada",
 };
+
+// Estados que cubren su número pero no cuentan (mismo predicado que
+// VOID_STATUSES del servidor, remission_book.py).
+const VOID_STATUSES = new Set(["annulled", "cancelled"]);
 
 /** Tramo sin documento (desviación (b), aprobada por el Coordinador): un
  *  número sin documento no es por fuerza una remisión perdida. Plan v1.3 §11.5:
@@ -58,6 +64,7 @@ const GAP_NOTE =
 function docLabel(item: RemissionBookItem): string {
   if (item.doc_type === "control_dispatch") return `Salida de control #${item.doc_number}`;
   if (item.doc_type === "transfer") return `Traslado #${item.doc_number}`;
+  if (item.doc_type === "sale") return `Venta #${item.doc_number}`;
   return `Entrada #${item.doc_number}`;
 }
 
@@ -66,6 +73,8 @@ function docLink(item: RemissionBookItem): string {
     return buildRoute(ROUTES.CONTROL_DISPATCH_DETAIL, { id: item.doc_id! });
   if (item.doc_type === "transfer")
     return buildRoute(ROUTES.TRANSFER_DETAIL, { id: item.doc_id! });
+  if (item.doc_type === "sale")
+    return buildRoute(ROUTES.SALE_DETAIL, { id: item.doc_id! });
   return buildRoute(ROUTES.INBOUND_DETAIL, { id: item.doc_id! });
 }
 
@@ -78,17 +87,19 @@ function Direction({ item }: { item: RemissionBookItem }) {
       </Badge>
     );
   }
-  const out = item.doc_type === "control_dispatch";
+  const out = item.doc_type === "control_dispatch" || item.doc_type === "sale";
   return (
     <Badge variant="secondary" className={out ? "bg-sky-50 text-sky-700" : "bg-emerald-50 text-emerald-700"}>
-      {out ? "Sale" : item.inbound_type === "willard" ? "Entra · Willard" : "Entra"}
+      {item.doc_type === "sale"
+        ? "Sale · Venta"
+        : out ? "Sale" : item.inbound_type === "willard" ? "Entra · Willard" : "Entra"}
     </Badge>
   );
 }
 
 function StatusText({ status }: { status: string | null }) {
   const label = status ? (STATUS_LABELS[status] ?? status) : "—";
-  return <span className={status === "annulled" ? "text-red-600" : "text-slate-600"}>{label}</span>;
+  return <span className={status && VOID_STATUSES.has(status) ? "text-red-600" : "text-slate-600"}>{label}</span>;
 }
 
 function Repeated() {
@@ -103,7 +114,7 @@ const toDigits = (v: string): string | undefined => {
   return /^[0-9]+$/.test(t) ? t : undefined;
 };
 
-/** Talonario de remisiones (Q-75): Entradas, Salidas de control y Traslados en
+/** Talonario de remisiones (Q-75): Entradas, Salidas de control, Traslados y Ventas (Q-98) en
  *  una sola lista por remisión, con los números sin documento intercalados. */
 export default function RemissionBookPage() {
   const navigate = useNavigate();
@@ -138,7 +149,7 @@ export default function RemissionBookPage() {
     <div className="space-y-4">
       <PageHeader
         title="Talonario de remisiones"
-        description="Entradas, Salidas de control y Traslados por número de remisión"
+        description="Entradas, Salidas de control, Traslados y Ventas por número de remisión"
       >
         <Button variant="outline" onClick={() => navigate(-1)} className="w-full sm:w-auto">
           <ArrowLeft className="h-4 w-4 mr-2" /> Volver

@@ -127,6 +127,8 @@ export default function SaleEditPage() {
   const [date, setDate] = useState("");
   const [vehiclePlate, setVehiclePlate] = useState("");
   const [invoiceNumber, setInvoiceNumber] = useState("");
+  // Q-98: remisión del talonario, solo SAC y opcional.
+  const [remission, setRemission] = useState("");
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<LineFormData[]>([]);
   const [commissions, setCommissions] = useState<CommissionFormData[]>([]);
@@ -140,6 +142,7 @@ export default function SaleEditPage() {
       setDate(utcToLocalDateInput(sale.date));
       setVehiclePlate(sale.vehicle_plate ?? "");
       setInvoiceNumber(sale.invoice_number ?? "");
+      setRemission(sale.remission_number ?? "");
       setNotes(sale.notes ?? "");
       setLines(
         sale.lines.map((line) => ({
@@ -213,6 +216,9 @@ export default function SaleEditPage() {
           date,
           vehicle_plate: vehiclePlate || null,
           invoice_number: invoiceNumber || null,
+          // Con la bandera, vaciar el campo manda null (la borra). Sin la
+          // bandera la clave queda undefined y no viaja: el servidor no cambia nada.
+          remission_number: kgEnabled ? remission.trim() || null : undefined,
           notes: notes || null,
           lines: lines.map(({ _key, ...rest }) => rest),
           commissions: commissions.map(({ _key, ...rest }) => rest),
@@ -299,6 +305,13 @@ export default function SaleEditPage() {
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Numero Factura</Label>
               <Input value={invoiceNumber} onChange={(e) => setInvoiceNumber(e.target.value)} placeholder="FV-001" />
             </div>
+            {kgEnabled && (
+              <div>
+                <Label htmlFor="sale-remission" className="text-xs font-semibold uppercase tracking-wider text-slate-500">Remisión</Label>
+                <Input id="sale-remission" value={remission} onChange={(e) => setRemission(e.target.value)} placeholder="11068" maxLength={50} className="w-full" />
+                <p className="text-xs text-slate-500 mt-0.5">Número del talonario de remisiones (opcional)</p>
+              </div>
+            )}
             <div>
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Notas</Label>
               <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Observaciones..." rows={2} />

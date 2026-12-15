@@ -96,7 +96,7 @@ class RemissionBookItem(BaseModel):
     """Una fila del talonario: un documento o un hueco («Faltan N»)."""
     kind: Literal["doc", "gap"]
     # doc
-    doc_type: Optional[Literal["inbound", "control_dispatch", "transfer"]] = None
+    doc_type: Optional[Literal["inbound", "control_dispatch", "transfer", "sale"]] = None
     doc_id: Optional[UUID] = None
     doc_number: Optional[int] = None
     remission: Optional[str] = None

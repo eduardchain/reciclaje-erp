@@ -16,7 +16,10 @@ import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { LinkedPaymentChoice } from "@/components/shared/LinkedPaymentChoice";
 import { ThirdPartyLink } from "@/components/shared/EntityLink";
 import { WarningsList } from "@/components/shared/WarningsList";
-import { useSale, useCancelSale } from "@/hooks/useSales";
+import { useSale, useCancelSale, useUpdateSaleRemission } from "@/hooks/useSales";
+import { useOrgSettings } from "@/hooks/useOrgSettings";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { formatCurrency, formatDate, formatDateTime, formatWeight, formatPercentage } from "@/utils/formatters";
 import { CHARGE_TYPE_LABELS } from "@/utils/constants";
 import { exportSalePDF } from "@/utils/pdfExport";
@@ -39,6 +42,13 @@ export default function SaleDetailPage() {
   const canViewProfit = hasPermission("sales.view_profit");
   const pdfTitle = usePdfTitle();
   const cancel = useCancelSale();
+  // Q-98: la remisión del talonario existe solo en SAC. Los hooks van ANTES de
+  // cualquier return temprano (#93).
+  const { flagEnabled } = useOrgSettings();
+  const kgEnabled = flagEnabled("kg_ledger_enabled");
+  const updateRemission = useUpdateSaleRemission();
+  const [remOpen, setRemOpen] = useState(false);
+  const [remValue, setRemValue] = useState("");
 
   const [showCancel, setShowCancel] = useState(false);
   const [annulChoice, setAnnulChoice] = useState<"annul" | "advance" | null>(null);
@@ -75,6 +85,19 @@ export default function SaleDetailPage() {
   // La venta que DERIVA una Salida de Plomo se maneja desde la Salida (anular la
   // Salida la cancela con todo lo que arrastra). Se decide por el ID, jamas por el label.
   const fromWillard = !!sale.willard_delivery_id;
+  // Q-98 (D-e): las derivadas (Salida de Plomo o pasa mano) no son del talonario.
+  const showRemission = kgEnabled && !fromWillard && !sale.double_entry_id;
+  const canFixRemission =
+    showRemission &&
+    (sale.status === "registered" || sale.status === "liquidated") &&
+    hasPermission("sales.edit");
+  const currentRemission = (sale.remission_number ?? "").trim();
+  const openRemissionDialog = () => {
+    setRemValue(sale.remission_number ?? "");
+    setRemOpen(true);
+  };
+  // Vaciar el campo borra la remisión; sin cambio (con trim) no se guarda.
+  const remissionReady = remValue.trim() !== currentRemission;
 
   return (
     <div className="space-y-6">
@@ -93,6 +116,11 @@ export default function SaleDetailPage() {
           {(sale.status === "registered" || sale.status === "liquidated") && !sale.double_entry_id && !fromWillard && hasPermission("sales.cancel") && (
             <Button variant="outline" onClick={() => setShowCancel(true)} className="text-red-600 border-red-200 hover:bg-red-50">
               <XCircle className="h-4 w-4 mr-2" />Cancelar
+            </Button>
+          )}
+          {canFixRemission && (
+            <Button variant="outline" onClick={openRemissionDialog}>
+              <Pencil className="h-4 w-4 mr-2" />Corregir remisión
             </Button>
           )}
           <Button variant="outline" onClick={() => exportSalePDF(sale, pdfTitle, { showPrices: canViewPrices, showProfit: canViewProfit })}>
@@ -144,6 +172,7 @@ export default function SaleDetailPage() {
               {sale.warehouse_name && <div className="flex justify-between"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Bodega</dt><dd>{sale.warehouse_name}</dd></div>}
               {sale.vehicle_plate && <div className="flex justify-between"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Placa</dt><dd>{sale.vehicle_plate}</dd></div>}
               {sale.invoice_number && <div className="flex justify-between"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Factura</dt><dd>{sale.invoice_number}</dd></div>}
+              {showRemission && <div className="flex justify-between gap-3"><dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">Remisión</dt><dd className="break-all">{sale.remission_number || "—"}</dd></div>}
             </dl>
           </CardContent>
         </Card>
@@ -392,6 +421,35 @@ export default function SaleDetailPage() {
           />
         </CardContent>
       </Card>
+
+      {/* Corregir remisión (Q-98): solo el número del papel */}
+      <ConfirmDialog
+        open={remOpen}
+        onOpenChange={setRemOpen}
+        title={`Corregir remisión de la venta #${sale.sale_number}`}
+        description="No cambia inventario, saldos ni la factura: solo el número del papel."
+        confirmLabel="Guardar"
+        loading={updateRemission.isPending}
+        disabled={!remissionReady}
+        onConfirm={() =>
+          updateRemission.mutate(
+            { id: sale.id, remissionNumber: remValue.trim() || null },
+            { onSuccess: () => setRemOpen(false) }
+          )
+        }
+      >
+        <div className="space-y-1.5">
+          <Label htmlFor="sale-remission-fix">Remisión</Label>
+          <Input
+            id="sale-remission-fix"
+            className="w-full"
+            value={remValue}
+            maxLength={50}
+            placeholder="Número del papel (vacío = sin remisión)"
+            onChange={(e) => setRemValue(e.target.value)}
+          />
+        </div>
+      </ConfirmDialog>
 
       {/* Cancel Dialog */}
       <ConfirmDialog
