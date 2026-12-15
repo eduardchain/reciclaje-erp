@@ -1,8 +1,10 @@
 # Plan — Remisión en Ventas, cuarta fuente del Talonario (SAC, Q-98)
 
-Versión 1.0 · 15-dic-2026 · autor: Eco Coder 2 · **nivel: lógica** · base: develop `4ba6c31` (rama `coder-2/remision-ventas`)
+Versión 1.1 · 15-dic-2026 · autor: Eco Coder 2 · **nivel: lógica** · base: develop `4ba6c31` (rama `coder-2/remision-ventas`)
 Pedido: Johana, 15-dic, vía Daniel (Q-98); decisión de Daniel por ventanita el 15-dic; brief del Coordinador el mismo día.
 Estado: **solo plan. No se construye hasta el GO de QA 2 y el OK de Daniel.**
+
+v1.1: aplica la C1 y la O-c del GO de QA 2 sobre la v1.0 `cfcd182` (`~/sac-evidencia/2026-12-15/qa-2-remision-ventas/plan_v1_0_veredicto.md`, 95b8a0d2…562b). C1: el aviso de repetida en crear y editar corre solo si la venta queda con remisión (y al editar, solo si cambió), así que Costa y Meta no hacen ninguna consulta nueva; T3b lo prueba (D-c, D-g). O-c: la guarda de `double_entry_id` tiene su propio test (T12a, separada del filtro T12b). Tests nuevos: 51; predicción de las dirigidas: 2867. Nada más cambia.
 
 ---
 
@@ -46,7 +48,7 @@ Estado: **solo plan. No se construye hasta el GO de QA 2 y el OK de Daniel.**
 - **D-c — La bandera es del servidor, no solo de la pantalla** (patrón #75 D9, «presente exige flag»).
   - En `POST /sales` y `PATCH /sales/{id}`, una `remission_number` con valor, en una org sin `kg_ledger_enabled`, da **422** que nombra el campo.
   - Ausente o `null` sigue el camino de hoy, byte a byte. Como el schema no lleva `extra="forbid"`, sin esta guarda la columna se podría llenar por API en Costa sin que nadie la vea.
-  - La lectura de la bandera va **solo** cuando viene un valor: sin valor no hay consulta nueva. La red es el PAR con y sin bandera (T3), lección #99.
+  - La lectura de la bandera va **solo** cuando viene un valor, y lo mismo el aviso de repetida (C1 de QA 2): `duplicate_remission_warning` corre solo si la venta queda con remisión, y al editar solo si la remisión cambió. Sin valor, Costa y Meta no hacen ninguna consulta nueva, ni la de la bandera ni la del aviso. La red es el PAR con y sin bandera (T3), y T3b lo mide con un aviso que revienta.
 - **D-d — Un solo predicado de «anulado» en el talonario.** `VOID_STATUSES = ("annulled", "cancelled")` en `remission_book.py`, y lo usan las cuatro cosas que hoy comparan contra `"annulled"`: `dup_keys`, la marca `duplicated` de cada fila, los bloques de `duplicate_remission_warning` y el color de la fila en pantalla. El estado se muestra como lo nombra su módulo: «Cancelada» para la venta, «Anulada» para las otras. Ninguna fuente actual tiene `cancelled`, así que para las tres de hoy el predicado da lo mismo (P-cerco: T11 de #142 y T9/T11 de #141 siguen en el set dirigido).
 - **D-e — Las ventas derivadas quedan fuera por dos lados:**
   1. **Guardas.** `POST /sales` con `double_entry_id` y una remisión da 422. El PATCH de una venta con `willard_delivery_id` da 400, que nombra la Salida («Venta #3 de Salidas de Plomo»); con `double_entry_id` da 400, que nombra el pasa mano. `willard_delivery.liquidate` nunca la pasa.
@@ -64,7 +66,7 @@ Estado: **solo plan. No se construye hasta el GO de QA 2 y el OK de Daniel.**
 - **D-g — Crear y editar.**
   - `SaleCreate.remission_number: Optional[RemissionStr] = None`.
   - `SaleFullUpdate.remission_number: Optional[RemissionStr] = None` con semántica `fields_set`: ausente no cambia nada, `null` la borra y un valor la cambia.
-  - Al crear, y al editar cuando cambió, la respuesta trae el aviso de repetida en `warnings`, junto a los de stock negativo que ya viajan ahí (#76).
+  - Al crear con remisión, y al editar cuando la remisión cambió y quedó con valor, la respuesta trae el aviso de repetida en `warnings`, junto a los de stock negativo que ya viajan ahí (#76). Sin remisión no se llama a `duplicate_remission_warning` (C1 de QA 2).
   - `SaleResponse.remission_number: Optional[str]`. El enrich la pone **explícita** (no solo por `__dict__`; C4 de QA 1 en #150: un atributo expirado no está en el dict).
 - **D-h — La caché.** `invalidateAfterSale` y `invalidateAfterSaleLiquidateOrCancel` ganan `["remissions"]`, y el PATCH usa un helper que también la invalida (#27). En una org sin talonario, invalidar una clave que nadie consultó no dispara ninguna request; el e2e de Costa lo mide (E1b).
 - **D-i — Ver y medir.** Las filas de venta se ven con `sales.view`. Quien abre el Talonario ya lo tiene (§0), así que no hace falta ningún filtro nuevo. Los huecos y las marcas se miden sobre todas las fuentes, como hoy (D-b de #142).
@@ -81,7 +83,7 @@ Estado: **solo plan. No se construye hasta el GO de QA 2 y el OK de Daniel.**
 | Modelo | `models/sale.py` | `remission_number: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, comment="Remision del talonario de SAC (Q-98)")`. |
 | Schema | `schemas/sale.py` | `SaleCreate` y `SaleFullUpdate` ganan `remission_number: Optional[RemissionStr] = None`; `SaleResponse` gana `remission_number: Optional[str] = None`. Nuevo `SaleRemissionUpdate` (`extra="forbid"`, `remission_number: Optional[RemissionStr]` **sin default**, o sea obligatoria). |
 | Schema | `schemas/control_dispatch.py` | `RemissionBookItem.doc_type` gana `"sale"`. |
-| Servicio | `services/sale.py` | `create`: D-c y D-e, guarda el valor; después del `flush`, el aviso (`exclude_sale_id`) va a `_warnings`. `update`: lo mismo con `fields_set`, y el aviso solo si cambió. `update_remission` (nuevo, D-f): devuelve `(sale, warnings)`. |
+| Servicio | `services/sale.py` | `create`: D-c y D-e, guarda el valor; **solo si quedó con remisión**, después del `flush`, el aviso (`exclude_sale_id`) va a `_warnings`. `update`: lo mismo con `fields_set`, y el aviso solo si la remisión cambió y quedó con valor. `update_remission` (nuevo, D-f): devuelve `(sale, warnings)`. |
 | Servicio | `services/remission_book.py` | `VOID_STATUSES` (D-d). `duplicate_remission_warning` gana `exclude_sale_id` y un cuarto bloque contra `Sale` no cancelada y no derivada («La remision X ya esta en la Venta #n»), en el orden Entrada → Salida de control → Traslado → Venta. `_union` gana la cuarta fuente (`doc_type='sale'`, `sale_number`, `remission_number`, `date`, `status`, filtro D-e). `_attach_materials` gana una cuarta consulta por página sobre `SaleLine`. |
 | Endpoint | `endpoints/sales.py` | `_enrich_sale_response` pone `remission_number` explícito. `PATCH /{sale_id}/remission` con `require_permission("sales.edit")` y `require_org_flag("kg_ledger_enabled")`; responde `SaleResponse` con `warnings`. Va antes de `PATCH /{sale_id}`, aunque no choca: son métodos y rutas distintos. |
 | Frontend | `types/sale.ts`, `types/control-dispatch.ts` | `remission_number`; `doc_type` gana `"sale"`. |
@@ -142,7 +144,7 @@ Estado: **solo plan. No se construye hasta el GO de QA 2 y el OK de Daniel.**
 
 ---
 
-## 6. Tests nuevos — `backend/tests/test_sac_remision_ventas.py` (50)
+## 6. Tests nuevos — `backend/tests/test_sac_remision_ventas.py` (51)
 
 Todo se lee **por HTTP**: un aviso se prueba en la respuesta (#100/#141). Los permisos se prueban con roles que tienen uno y no el otro, más una lectura en 200 como control positivo. La org SAC del archivo tiene `kg_ledger_enabled`; la org «sin bandera» es otra del mismo archivo.
 
@@ -151,6 +153,7 @@ Todo se lee **por HTTP**: un aviso se prueba en la respuesta (#100/#141). Los pe
 | T1 | Crear con remisión (con espacios): se guarda sin ellos y sale en el POST, en el detalle y en la lista. En 2 pasos y con `auto_liquidate`. `warnings == []` | 2 |
 | T2 | `""` y `"   "` dan 422 que nombra el campo; ausente y `null` dan 201 con `remission_number` null | 2 |
 | T3 | El PAR de la bandera: en una org sin `kg_ledger_enabled`, crear con remisión da 422 y sin ella da 201 | 2 |
+| T3b | Sin remisión no hay consulta nueva (C1 de QA 2): con `duplicate_remission_warning` y la lectura de la bandera reemplazados por un monkeypatch que revienta, crear y editar una venta sin remisión en la org sin bandera dan 201 y 200 | 1 |
 | T4 | La venta con la remisión de una Entrada, de una Salida de control, de un Traslado o de otra Venta avisa en `warnings` y **nombra** el documento; responde 201 | 4 |
 | T5 | Al revés: la Entrada, la Salida de control, el despacho del Traslado y el PATCH de remisión del Traslado, con la remisión de una venta, avisan «Venta #n» | 4 |
 | T6 | Una venta cancelada no cuenta para el aviso (al crear otra venta y al crear una Entrada) | 2 |
@@ -159,7 +162,8 @@ Todo se lee **por HTTP**: un aviso se prueba en la respuesta (#100/#141). Los pe
 | T9 | Una venta cancelada sigue en el talonario, cubre su número (sin hueco falso entre vecinos) y no lleva «Repetida» | 1 |
 | T10 | «Repetida» entre una venta y una Entrada, en las dos filas; si la venta se cancela, ninguna de las dos la lleva | 1 |
 | T11 | Huecos medidos contra toda la org con una venta en medio | 1 |
-| T12 | Derivadas: con `double_entry_id` y remisión, crear da 422. Una venta derivada de una Salida (creada liquidando una Salida) no sale en el talonario aunque se le cargue una remisión por el ORM, y no dispara avisos | 2 |
+| T12a | La guarda (O-c de QA 2): crear con `double_entry_id` y remisión da 422 que lo nombra, y no se escribe ninguna venta | 1 |
+| T12b | El filtro: una venta derivada de una Salida (creada liquidando una Salida) no sale en el talonario aunque se le cargue una remisión por el ORM, y no dispara avisos | 1 |
 | T13 | Alcance de recolector: `PATCH /sales/{id}/remission` da 403 sobre una venta existente | 1 |
 | T14 | `inbound_without_remission` no cuenta ventas | 1 |
 | T15 | Una venta sin remisión devuelve `null` en la lista y el detalle (sin 500) y no sale en el talonario | 1 |
@@ -181,7 +185,7 @@ Todo se lee **por HTTP**: un aviso se prueba en la respuesta (#100/#141). Los pe
 | VP10 | La Venta #1 de Johana: venta liquidada con «Factura 11068» y Entradas 11067 y 11069 en el talonario; la 11068 sale como hueco. Tras el PATCH con 11068 el hueco desaparece, la fila «Venta #n» la cubre y `invoice_number` sigue siendo 11068 | 1 |
 | VP11 | La línea de log: con un cambio, una línea con actor, venta, anterior y nueva, y nunca el cuerpo; sin cambio, ninguna (`caplog`) | 1 |
 
-Total: 32 + 18 = **50**.
+Total: 33 + 18 = **51**.
 
 ---
 
@@ -203,7 +207,7 @@ grep -rlE "archivar_org_sac|copiar_diciembre_sac|seed_demo_org" .
 # guardas, siempre: test_reloj_de_negocio, test_advisory_locks, test_crucible_charges
 ```
 
-Resultado: A=18, B=33, H=73, SCR=7. Con el cierre de importadores y las guardas: **95 archivos**. `--collect-only` = **2816** (`collect_plan.log`). El set es grande porque `sales` es compartida y casi todo flujo crea ventas. Predicción: **2816 + 50 = 2866** (si develop avanza antes de construir, la base se vuelve a medir con el mismo script y se escribe antes de correr).
+Resultado: A=18, B=33, H=73, SCR=7. Con el cierre de importadores y las guardas: **95 archivos**. `--collect-only` = **2816** (`collect_plan.log`). El set es grande porque `sales` es compartida y casi todo flujo crea ventas. Predicción: **2816 + 51 = 2867** (si develop avanza antes de construir, la base se vuelve a medir con el mismo script y se escribe antes de correr).
 
 Frontend: sin infra de test. `tsc`, `eslint` (techo 37) y `build`, más el e2e (§9). Suite completa: diferida al checkpoint.
 
