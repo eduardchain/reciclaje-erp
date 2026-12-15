@@ -93,7 +93,7 @@ Todo «a hoy». Signo del estado de cuenta: positivo = el tercero nos debe (#11)
 - **T8 · Permisos.** Con rol propio en la misma org: `view_projected_balance` + `view_values` da 200 (control positivo); sin el nuevo y con `view_values`, 403; con el nuevo y sin `view_values`, 403 (T8b, C3); logística solo con `dispatch_remissions.view`, 403 (O4). Sin bandera da 403 también para admin. Con alcance de recolector da 403. Un tercero de otra org da 404.
 - **T9 · Una sola regla.** `in_transit.amount` del endpoint es igual al `totals.value` de `GET /in-transit?supplier_id=` en el mismo escenario, pedido con un usuario que tiene `double_entries.view_values` (O3: sin él la clave `value` no viaja).
 - **T10 · Un pasa mano con varias líneas.** El pre-liquidado es la suma de qty × precio, a centavos.
-- **T11 · Migración.** El permiso existe con sort 154 y no está en ningún rol de sistema; `len(PERMISSIONS_CATALOG)` = la base medida con `ast` en el commit base + 1 (C1). El smoke de la migración cuenta filas de `permissions` antes y después del upgrade (+1) y después del downgrade (vuelve a la base).
+- **T11 · Migración.** El permiso existe con sort 154 y no está en ningún rol de sistema; `len(PERMISSIONS_CATALOG)` = la base medida con `ast` en el commit base + 1 (C1).
 
 **Frontend** (e2e a 1440 y 390, con control positivo):
 
@@ -123,12 +123,13 @@ Front: PF1, el hook pide sin el permiso nuevo; PF1b, el hook pide sin `view_valu
 
 **Golden: no aplica, a medir.** Ninguna captura llama a `/dispatch-remissions`, y el catálogo de permisos no es captura.
 
-**Parity**: la migración solo inserta datos, no cambia el esquema. Se corre igual y up/down/up.
+**Parity**: la migración solo inserta datos, no cambia el esquema. Se corre igual y up/down/up; en la copia de dev el smoke cuenta filas de `permissions` antes, después del upgrade (+1) y después del downgrade (la base).
 
 ## 7. Escrituras en prod después del deploy
 
 Las hace el Coordinador, cada una con el OK de Daniel:
 
+0. Después del deploy, la tabla `permissions` tiene **97** filas (hoy 96: el catálogo + `treasury.manage_distributions` y `treasury.view_all_movements`, que están solo en la tabla) y `dispatch_remissions.view_projected_balance` existe con sort 154.
 1. Leer el rol viewer de Costa y sus miembros.
 2. Si solo están Gabriel y Hender, `PATCH /roles/{id}` con la lista ENTERA más `dispatch_remissions.view_projected_balance`.
 3. Si hay otro miembro, parar y preguntar.
