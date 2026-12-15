@@ -273,7 +273,7 @@ El `total` es el conteo después del filtro de estado. El volumen de Costa lo pe
 - t6b (C1): una remisión con dos renglones de bodega del mismo material amarrada a una venta. «Facturado bodega» = el total de la venta una vez, y el valor de cada fila = sus kilos × el precio;
 - t6c (C1): lo mismo con dos renglones del mismo proveedor y su pasa mano;
 - t7: material repetido en el documento → ponderado; material ausente → la diferencia;
-- t7b (C3): una venta con recibido ≠ cantidad: precio = Σ total / Σ recibido, igual a su `unit_price`;
+- t7b (C3): una venta con recibido ≠ cantidad: precio = Σ total / Σ recibido, igual a su `unit_price` salvo el redondeo de `total_price` a centavos (el test lo compara con esa tolerancia escrita), y distinto de Σ total / Σ cantidad;
 - t7c (C2): una venta amarrada cancelada da «Sin venta», sin precio y fuera de «Facturado bodega»;
 - t8: claves por permiso, en las cuatro combinaciones (ninguno, solo `sales.view_prices`, solo `double_entries.view_values`, los dos) y con control positivo. Incluye las claves de los dos totales (C9): con solo `sales.view_prices` viaja «Facturado bodega» y no «Facturado pasa mano»;
 - t9: filtros y paginación, con `total` igual al conteo sin paginar. Incluye un filtro de estado del documento que saca filas de la página 1 (C4);
