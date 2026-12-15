@@ -304,8 +304,14 @@ export default function RemissionFormPage() {
 
   const fromPlate = (s: PlateSuggestion): Partial<Header> => ({
     // El conductor del catalogo solo si sigue activo (el servidor manda null si no) y si este
-    // usuario ve el catalogo; si no, quedan las copias de texto.
-    driver_id: canViewDrivers && s.driver_id && drivers.some((d) => d.id === s.driver_id) ? s.driver_id : "",
+    // usuario ve el catalogo; si no, quedan las copias de texto. Sin la flota no se puede
+    // verificar el catalogo: se conserva el conductor solo si es el mismo que ya tiene la
+    // remision, para que «Usar» no le quite un conductor del catalogo que no puede volver a elegir.
+    driver_id:
+      s.driver_id
+      && (canViewDrivers ? drivers.some((d) => d.id === s.driver_id) : s.driver_id === header.driver_id)
+        ? s.driver_id
+        : "",
     driver_name: s.driver_name ?? "",
     driver_document: s.driver_document ?? "",
     driver_phone: s.driver_phone ?? "",
