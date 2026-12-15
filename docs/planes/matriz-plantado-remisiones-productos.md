@@ -95,3 +95,19 @@ Un defecto en una vía compartida (por ejemplo, el filtro de organización) pued
 |---|---|---|
 | PF9 | Al editar, el marcador de «lo propuesto» arranca con el texto cargado, así que cambiar el material lo pisa | = E8 |
 | P12 | El schema del producto sin `max_length=150` | = T1b |
+
+## Adenda 2 (plantado r1, 14-dic; antes de re-plantar)
+
+En la r1, P2 (sin `position`) y P3 (sin `created_at`) no cayeron. T4b esperaba el renglón insertado primero y T4 la remisión creada primero, porque les subí la `position` y el `created_at`. Sin el desempate, Postgres desempata por el orden físico, que es el de inserción, y acertaba por casualidad. Cada test pasa a medir los DOS sentidos:
+
+| ID | Qué afirma |
+|---|---|
+| T4 | (amplía) Además del caso al revés, un material con el caso natural: dos remisiones del mismo día, gana la creada después |
+| T4b | (amplía) Además del caso al revés, un material con las positions naturales: gana el renglón 2 |
+
+| P | Defecto plantado | Cae |
+|---|---|---|
+| P2 | (otra vez) El desempate de las sugerencias sin `position` | = T4b |
+| P3 | (otra vez) El desempate de las sugerencias sin `created_at` | = T4 |
+
+Las filas de pantalla PF1–PF9 de la r1 se invalidaron por un error del instrumento: la prueba up/down/up de la migración borró la tabla de productos después del e2e, y el e2e no volvía a crearlos. Ahora los prepara siempre, y se re-plantan con la misma predicción.

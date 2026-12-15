@@ -156,7 +156,7 @@ class TestCatalogo:
 
 class TestSugerencias:
     def test_t4_gana_fecha_despues_created_at_despues_position(
-        self, client, org_headers, dest, mats, db_session,
+        self, client, org_headers, dest, mats, db_session, test_organization,
     ):
         a, b = mats
         # Fecha: la mas nueva gana aunque se haya creado antes.
@@ -169,8 +169,14 @@ class TestSugerencias:
         db_session.execute(update(DispatchRemission).where(DispatchRemission.id == r1["id"])
                            .values(created_at=base + timedelta(minutes=5)))
         db_session.commit()
+        # Y el sentido natural, en otro material: gana la creada despues. Con los dos sentidos,
+        # un desempate que falte no puede acertar por el orden fisico (adenda 2).
+        c = create_material(db_session, test_organization.id, "CHA-NAT", "Chatarra Natural", a.category_id)
+        db_session.commit()
+        _rem(client, org_headers, dest, [_ln(c, "C PRIMERA")], "5", days_ago=2)
+        _rem(client, org_headers, dest, [_ln(c, "C SEGUNDA")], "6", days_ago=2)
         got = _suggestions(client, org_headers)
-        assert got == {str(a.id): "A NUEVA", str(b.id): "B PRIMERA"}
+        assert got == {str(a.id): "A NUEVA", str(b.id): "B PRIMERA", str(c.id): "C SEGUNDA"}
 
     def test_t4b_mismo_documento_gana_la_mayor_position(
         self, client, org_headers, dest, mats, db_session,
@@ -183,7 +189,10 @@ class TestSugerencias:
         db_session.execute(update(DispatchRemissionLine).where(DispatchRemissionLine.id == first.id)
                            .values(position=99))
         db_session.commit()
-        assert _suggestions(client, org_headers) == {str(a.id): "RENGLON 1"}
+        # Y el sentido natural, en otro material: gana el renglon 2 (position mayor por insercion).
+        _, b = mats
+        _rem(client, org_headers, dest, [_ln(b, "B RENGLON 1"), _ln(b, "B RENGLON 2")], "11")
+        assert _suggestions(client, org_headers) == {str(a.id): "RENGLON 1", str(b.id): "B RENGLON 2"}
 
     def test_t5_anuladas_y_textos_vacios_no_cuentan(self, client, org_headers, dest, mats):
         a, b = mats
