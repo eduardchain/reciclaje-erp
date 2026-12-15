@@ -55,6 +55,9 @@ from app.schemas.dispatch_remission import (
     SaleLineSummary,
     SaleMismatch,
     SaleSummary,
+    TrackingItem,
+    TrackingResponse,
+    TrackingTotals,
 )
 from app.schemas.double_entry import DoubleEntryCreate
 from app.services.dispatch_remission import (
@@ -267,6 +270,40 @@ def get_in_transit(
     if not with_values:
         totals.pop("value")
     return InTransitResponse(suppliers=suppliers, totals=InTransitTotals(**totals))
+
+
+@router.get("/tracking", response_model=TrackingResponse, response_model_exclude_unset=True)
+def get_tracking(
+    date_from: Optional[date] = Query(None),
+    date_to: Optional[date] = Query(None),
+    destination_id: Optional[UUID] = Query(None),
+    supplier_id: Optional[UUID] = Query(None),
+    origin: Optional[Literal["bodega", "proveedor"]] = Query(None),
+    document_status: Optional[Literal["none", "registered", "liquidated"]] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW)),
+):
+    """Seguimiento (entrega D): un renglon por renglon de remision no anulada, con su documento.
+
+    Los kilos y el documento con su estado van con `dispatch_remissions.view`. El precio y el
+    «Facturado bodega» de las ventas, solo con `sales.view_prices`; los precios del pasa mano, el
+    ultimo pactado y el «Facturado pasa mano», solo con `double_entries.view_values`. Sin el permiso,
+    las claves no existen en el JSON (no viajan como null).
+    """
+    data = service.tracking(
+        db, context["organization_id"],
+        date_from=date_from, date_to=date_to, destination_id=destination_id, supplier_id=supplier_id,
+        origin=origin, document_status=document_status, skip=skip, limit=limit,
+        with_sale_prices=_can(context, "sales.view_prices"),
+        with_double_entry_values=_can(context, "double_entries.view_values"),
+    )
+    return TrackingResponse(
+        items=[TrackingItem(**item) for item in data["items"]],
+        total=data["total"],
+        totals=TrackingTotals(**data["totals"]),
+    )
 
 
 @router.get("/pair-prices", response_model=PairPricesResponse)

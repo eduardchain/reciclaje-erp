@@ -176,6 +176,60 @@ def double_entry_mismatch(remission: DispatchRemission, entry: DoubleEntry) -> l
     ]
 
 
+def line_weight(received_kg, tare_kg, gross_kg, dispatched_kg) -> Optional[Decimal]:
+    """Kilos de un renglon de remision: el recibido; si falta, lleno - vacio; si falta, el despachado.
+
+    UNA sola regla (entrega D del cierre de remisiones): la usan el valor en camino (`in_transit`) y la
+    vista Seguimiento (`tracking`). None si el renglon no tiene ningun peso.
+    """
+    if received_kg is not None:
+        return received_kg
+    if tare_kg is not None and gross_kg is not None:
+        return gross_kg - tare_kg
+    return dispatched_kg
+
+
+def live_sale_of(remission: DispatchRemission):
+    """La venta amarrada que cuenta en Seguimiento: una CANCELADA es «Sin venta» (C2 de QA 2).
+
+    Igual que un pasa mano cancelado (`live_double_entry_of`) y que `sale_mismatch`, que la ignora.
+    """
+    sale = remission.sale
+    return sale if sale is not None and sale.status != "cancelled" else None
+
+
+def sale_material_price(sale, material_id: UUID) -> Optional[Decimal]:
+    """Precio del material en la venta, ponderado: Σ total_price / Σ (recibido, o la cantidad si no hay).
+
+    Respeta #18 (C3 de QA 2): con recibido, `total_price` es recibido x precio, asi que dividir por la
+    cantidad original no daria un precio. None si el material no esta en la venta.
+    """
+    lines = [line for line in sale.lines if line.material_id == material_id]
+    if not lines:
+        return None
+    qty = sum(
+        (line.received_quantity if line.received_quantity is not None else line.quantity for line in lines),
+        Decimal("0"),
+    )
+    if qty <= 0:
+        return None
+    return sum((line.total_price for line in lines), Decimal("0")) / qty
+
+
+def double_entry_material_prices(entry: DoubleEntry, material_id: UUID) -> Optional[tuple[Decimal, Decimal]]:
+    """(compra, venta) del material en el pasa mano, ponderados por cantidad (total = precio x cantidad).
+
+    None si el material no esta en el pasa mano.
+    """
+    lines = [line for line in entry.lines if line.material_id == material_id]
+    qty = sum((line.quantity for line in lines), Decimal("0"))
+    if not lines or qty <= 0:
+        return None
+    purchase = sum((line.purchase_unit_price * line.quantity for line in lines), Decimal("0")) / qty
+    sale = sum((line.sale_unit_price * line.quantity for line in lines), Decimal("0")) / qty
+    return purchase, sale
+
+
 def _kg(value: float) -> str:
     """Kilos como se leen aca: 23380.5 -> «23.380,5»."""
     text = f"{value:,.3f}".rstrip("0").rstrip(".")
@@ -1069,12 +1123,7 @@ class DispatchRemissionService:
             row["remissions"].add(line.remission_id)
             if line.client_id is None:
                 row["no_client"].add(line.remission_id)
-            if line.received_kg is not None:
-                weight = line.received_kg
-            elif line.tare_kg is not None and line.gross_kg is not None:
-                weight = line.gross_kg - line.tare_kg
-            else:
-                weight = line.dispatched_kg
+            weight = line_weight(line.received_kg, line.tare_kg, line.gross_kg, line.dispatched_kg)
             if weight is None:
                 row["no_weight"] += 1
                 continue
@@ -1160,6 +1209,193 @@ class DispatchRemissionService:
             if len(items) >= self.PLATES_LIMIT:
                 break
         return items
+
+    # ------------------------------------------------ entrega D: vista Seguimiento
+
+    TRACKING_DOCUMENT_STATUSES = ("none", "registered", "liquidated")
+
+    def tracking(
+        self, db: Session, organization_id: UUID, *,
+        date_from: Optional[date] = None, date_to: Optional[date] = None,
+        destination_id: Optional[UUID] = None, supplier_id: Optional[UUID] = None,
+        origin: Optional[str] = None, document_status: Optional[str] = None,
+        skip: int = 0, limit: int = 50, with_sale_prices: bool = False, with_double_entry_values: bool = False,
+    ) -> dict:
+        """Un renglon por renglon de remision NO anulada, con su documento y, por permiso, sus precios.
+
+        Orden de los filtros (C4 de QA 2): SQL filtra por fechas, destino, proveedor y origen; Python
+        deriva el documento de cada renglon con las funciones UNICAS (`live_sale_of`,
+        `live_double_entry_of`), filtra por estado del documento y recien entonces cuenta y pagina.
+        Los totales salen de TODAS las filas filtradas, no de la pagina (N1).
+
+        Precios (las claves solo se ponen con el permiso; sin el, no existen en el JSON):
+        - bodega, con `sales.view_prices`: el precio ponderado de la venta amarrada viva;
+        - proveedor, con `double_entries.view_values`: compra y venta ponderadas del pasa mano vivo, o,
+          sin pasa mano vivo y con cliente, el ULTIMO PACTADO del par (`pair_prices`), que no trae total.
+        El valor de una fila es kilos de la fila x el precio de venta del documento (C1): nunca el total
+        del documento repetido. «Facturado» cuenta cada (documento, material) una sola vez (C1) y va en
+        dos totales separados, cada uno con su permiso (C9); el ultimo pactado no entra en ninguno.
+        """
+        filters = [DispatchRemission.organization_id == organization_id, DispatchRemission.status != "anulada"]
+        if date_from:
+            filters.append(DispatchRemission.date >= _day_start(date_from))
+        if date_to:
+            filters.append(DispatchRemission.date <= _day_end(date_to))
+        if destination_id:
+            filters.append(DispatchRemission.destination_id == destination_id)
+        line_conditions = []
+        if supplier_id:
+            line_conditions.append(DispatchRemissionLine.supplier_id == supplier_id)
+        if origin:
+            line_conditions.append(DispatchRemissionLine.source == origin)
+        if line_conditions:
+            # EXISTS y no join: el renglon se vuelve a filtrar abajo, una remision no se repite.
+            filters.append(exists().where(DispatchRemissionLine.remission_id == DispatchRemission.id, *line_conditions))
+        order = [DispatchRemission.date.desc()] + remission_order(
+            DispatchRemission.number, desc=True,
+            tiebreak=[DispatchRemission.created_at.desc(), DispatchRemission.id],
+        )
+        remissions = db.execute(self._query(organization_id).where(*filters).order_by(*order)).scalars().all()
+
+        rows = []
+        for remission in remissions:
+            client = charged_third_party(remission)
+            sale = live_sale_of(remission)
+            for line in remission.lines:
+                if origin and line.source != origin:
+                    continue
+                if supplier_id and line.supplier_id != supplier_id:
+                    continue
+                document = sale if line.source == "bodega" else live_double_entry_of(remission, line.supplier_id)
+                status_value = document.status if document is not None else "none"
+                if document_status and status_value != document_status:
+                    continue
+                rows.append((remission, line, document, status_value, client))
+
+        zero = Decimal("0")
+        totals = {"rows": len(rows), "kg": zero, "lines_no_weight": 0}
+        billed_sales: dict = {}
+        billed_double_entries: dict = {}
+        for remission, line, document, _status, _client in rows:
+            weight = line_weight(line.received_kg, line.tare_kg, line.gross_kg, line.dispatched_kg)
+            if weight is None:
+                totals["lines_no_weight"] += 1
+            else:
+                totals["kg"] += weight
+            if document is None:
+                continue
+            key = (document.id, line.material_id)
+            if line.source == "bodega":
+                if key not in billed_sales:
+                    billed_sales[key] = sum(
+                        (s.total_price for s in document.lines if s.material_id == line.material_id), zero
+                    )
+            elif key not in billed_double_entries:
+                billed_double_entries[key] = sum(
+                    (d.sale_unit_price * d.quantity for d in document.lines if d.material_id == line.material_id), zero
+                )
+        if with_sale_prices:
+            totals["billed_sales"] = sum(billed_sales.values(), zero).quantize(Decimal("0.01"))
+        if with_double_entry_values:
+            totals["billed_double_entries"] = sum(billed_double_entries.values(), zero).quantize(Decimal("0.01"))
+
+        page = rows[skip: skip + limit]
+        pairs = {
+            (line.supplier_id, client.id)
+            for _r, line, document, _s, client in page
+            if line.source == "proveedor" and document is None and client is not None
+        }
+        agreed = self.pair_prices(db, organization_id, pairs) if with_double_entry_values and pairs else {}
+        sale_gaps = {}
+        entry_gaps = {}
+        items = []
+        for remission, line, document, status_value, client in page:
+            weight = line_weight(line.received_kg, line.tare_kg, line.gross_kg, line.dispatched_kg)
+            unit = (line.material.default_unit if line.material else None) or "kg"
+            item = {
+                "remission_id": remission.id,
+                "remission_label": _label(remission),
+                "remission_status": remission.status,
+                "date": remission.date,
+                "destination_name": remission.destination.short_name if remission.destination else None,
+                "client_id": client.id if client is not None else None,
+                "client_name": client.name if client is not None else None,
+                "line_id": line.id,
+                "position": line.position,
+                "source": line.source,
+                "supplier_id": line.supplier_id,
+                "supplier_name": line.supplier.name if line.supplier else None,
+                "material_id": line.material_id,
+                "material_code": line.material.code if line.material else None,
+                "material_name": line.material.name if line.material else None,
+                "material_unit": unit,
+                "kg": weight,
+                "document_type": "sale" if line.source == "bodega" else "double_entry",
+                "document_id": document.id if document is not None else None,
+                "document_number": (
+                    (document.sale_number if line.source == "bodega" else document.double_entry_number)
+                    if document is not None else None
+                ),
+                "document_status": status_value,
+                "material_in_document": None,
+                "document_kg_difference": None,
+            }
+            sees_prices = with_sale_prices if line.source == "bodega" else with_double_entry_values
+            price = None
+            if document is not None:
+                if line.source == "bodega":
+                    price = sale_material_price(document, line.material_id)
+                    gaps = sale_gaps.setdefault(remission.id, {g["material_id"]: g for g in sale_mismatch(remission)})
+                    gap = gaps.get(line.material_id)
+                    if gap is not None:
+                        item["document_kg_difference"] = {
+                            "remission_kg": gap["remission_kg"], "document_quantity": gap["sale_quantity"],
+                        }
+                    item["material_in_document"] = any(s.material_id == line.material_id for s in document.lines)
+                    if sees_prices and price is not None:
+                        item["sale_unit_price"] = price.quantize(Decimal("0.01"))
+                else:
+                    pair = double_entry_material_prices(document, line.material_id)
+                    gaps = entry_gaps.setdefault(
+                        (remission.id, document.id),
+                        {g["material_id"]: g for g in double_entry_mismatch(remission, document)},
+                    )
+                    gap = gaps.get(line.material_id)
+                    if gap is not None:
+                        item["document_kg_difference"] = {
+                            "remission_kg": gap["remission_kg"], "document_quantity": gap["double_entry_quantity"],
+                        }
+                    item["material_in_document"] = pair is not None
+                    if pair is not None:
+                        price = pair[1]
+                        if sees_prices:
+                            item["purchase_unit_price"] = pair[0].quantize(Decimal("0.01"))
+                            item["sale_unit_price"] = pair[1].quantize(Decimal("0.01"))
+            if sees_prices:
+                if price is not None:
+                    item["price_source"] = f"document_{status_value}"
+                    if weight is not None and unit == "kg":
+                        item["value"] = (weight * price).quantize(Decimal("0.01"))
+                elif line.source == "proveedor" and document is None and client is not None:
+                    found = agreed.get((line.supplier_id, client.id, line.material_id))
+                    purchase = self.price_or_none(found.purchase) if found is not None else None
+                    sale_price = self.price_or_none(found.sale) if found is not None else None
+                    if purchase is not None or sale_price is not None:
+                        day = found.date.date() if isinstance(found.date, datetime) else found.date
+                        item["price_source"] = "last_agreed"
+                        item["last_agreed"] = {
+                            "purchase_unit_price": purchase,
+                            "sale_unit_price": sale_price,
+                            "double_entry_id": found.double_entry_id,
+                            "double_entry_number": found.number,
+                            "date": day,
+                        }
+                    else:
+                        item["price_source"] = "none"
+                else:
+                    item["price_source"] = "none"
+            items.append(item)
+        return {"items": items, "total": len(rows), "totals": totals}
 
     def next_number(self, db: Session, organization_id: UUID) -> Optional[str]:
         """El mayor numero usado + 1 (propuesta editable; los anulados cuentan)."""
