@@ -54,3 +54,14 @@ Archivos: `tests/test_sac_cobro_faltante_v2.py` (V) y `tests/test_sac_cobro_falt
 - U4: `chargeProblems` marca la cantidad mayor que el faltante.
 - U5: una cantidad de 0,5 en un material por unidad da valor 0,5 × precio, sin problema.
 - U6: `reviveShortage` con un borrador sin `materials`.
+
+## Adenda 1 (pasada 1 de QA 1, 15-dic) — antes de plantar
+
+D1 de QA 1: la fila P15 predecía V6, pero V6 tiene un solo material, y con uno el redondeo del total y el por material dan igual. Tampoco lo distinguen t2 ni V10, porque sus precios son exactos. La fila de arriba no se reescribe; esta la reemplaza para el plantado:
+
+| # | Defecto plantado (dónde) | Debe caer |
+|---|---|---|
+| P15′ | `charge_value` cuantiza el TOTAL y no cada material | V6b (dos materiales a 0,5 × 10,01: por material 10,02, total 10,01) |
+
+D2: V14 afirma `real > 0` antes de comparar, para que no quede vacuo si el contador no ve consultas. P13 sigue prediciendo «≥ V1, V14».
+D3: V3 afirma el texto completo «El cobro del faltante de SCR-SG es demasiado pequeño». Ninguna fila cambia.
