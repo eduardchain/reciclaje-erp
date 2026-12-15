@@ -900,3 +900,149 @@ class TestCredenciales:
         a.base_url = "http://127.1:8016"
         C.autenticar(a, None, None)
         assert a.token == "tok"
+
+
+# ============================================================================
+# G7: exime lo que nace de un documento COPIADO del volcado (D4 de prod, 14-dic)
+# Matriz: docs/planes/matriz-plantado-g7-hijos.md (bd09d04 + adenda 21dd9a6)
+# ============================================================================
+
+ARCHIVADO = "2026-12-14T18:30:00-05:00"
+LEIDO = "2026-12-14T19:30:00-05:00"
+ANTES_LEER = "2026-12-14T19:13:51-05:00"   # entre el archivado y la lectura
+DESPUES_LEER = "2026-12-14T19:45:00-05:00"
+ANTES_ARCHIVAR = "2026-12-14T10:00:00-05:00"
+
+E_DIC = {"id": "e-dic", "order_number": 312, "remission_number": "16562", "date": "2026-12-07T12:00:00Z",
+         "status": "liquidated", "created_at": ANTES_ARCHIVAR}
+E_NOV = {"id": "e-nov", "order_number": 250, "remission_number": "16400", "date": "2026-11-20T12:00:00Z",
+         "status": "liquidated", "created_at": ANTES_ARCHIVAR}
+E_DIC_FUERA = {"id": "e-fuera", "order_number": 330, "remission_number": "16580", "date": "2026-12-09T12:00:00Z",
+               "status": "draft", "created_at": ANTES_ARCHIVAR}
+T_DIC = {"id": "t-dic", "transfer_number": 40, "remission_number": "11200", "dispatch_date": "2026-12-08T12:00:00Z",
+         "status": "received", "created_at": ANTES_ARCHIVAR}
+
+
+def _volcado_g7(**extra_docs):
+    docs = {"entrada": [E_DIC], "traslado": [T_DIC], "transformacion": [], "salida_control": []}
+    for tipo, lista in extra_docs.items():
+        docs[tipo] = docs[tipo] + lista
+    return {"desde": DESDE, "leido_en": LEIDO, "documentos": docs}
+
+
+def _listas_g7(entradas=(), traslados=(), transformaciones=(), salidas=(), compras=(), movs=(), ajustes=(),
+               ventas=()):
+    return {"/inbound-orders": [E_DIC, E_NOV, E_DIC_FUERA, *entradas], "/transfers": [T_DIC, *traslados],
+            "/inventory/transformations": list(transformaciones), "/control-dispatches": list(salidas),
+            "/purchases": list(compras), "/money-movements": list(movs), "/inventory/adjustments": list(ajustes),
+            "/sales": list(ventas), "/willard-deliveries": [], "/crucible-charges": [], "/service-invoices": [],
+            "/double-entries": []}
+
+
+def _g7(volcado, listas):
+    g = C.Gate(volcado, {"filas": []}, m1(), {"documentos": {}})
+    g.g7(listas, C.instante(ARCHIVADO))
+    return g
+
+
+COMPRA_HIJA = {"id": "p-400", "purchase_number": 400, "inbound_order_id": "e-dic", "created_at": ANTES_LEER}
+
+
+class TestG7Hijos:
+    def test_t1_compra_hija_de_entrada_copiada_se_exime_y_se_declara(self):
+        g = _g7(_volcado_g7(), _listas_g7(compras=[COMPRA_HIJA]))
+        assert g.fallas == []
+        assert len(g.declaradas) == 1
+        assert "p-400" in g.declaradas[0] and "entrada #312 rem 16562" in g.declaradas[0]
+        assert "eximidos y declarados: 1" in "\n".join(g.lineas)
+
+    def test_t2_hijos_de_entrada_copiada_pago_comision_y_descuadre(self):
+        movs = [{"id": "mm-pago", "movement_type": "payment_to_supplier", "purchase_id": "p-400",
+                 "created_at": ANTES_LEER},
+                {"id": "mm-com", "movement_type": "expense_accrual", "source_type": "collector_commission",
+                 "source_id": "e-dic", "created_at": ANTES_LEER}]
+        ajustes = [{"id": "aj-desc", "reason": "Descuadre de entrada #312", "created_at": ANTES_LEER}]
+        g = _g7(_volcado_g7(), _listas_g7(compras=[COMPRA_HIJA], movs=movs, ajustes=ajustes))
+        assert g.fallas == []
+        texto = "\n".join(g.declaradas)
+        for x in ("mm-pago", "mm-com", "aj-desc"):
+            assert x in texto
+
+    def test_t3_hijos_de_traslado_copiado(self):
+        movs = [{"id": "mm-maq", "movement_type": "internal_maquila_expense", "source_type": "transfer",
+                 "source_id": "t-dic", "created_at": ANTES_LEER}]
+        ajustes = [{"id": "aj-merma", "reason": "Merma traslado #40", "created_at": ANTES_LEER}]
+        g = _g7(_volcado_g7(), _listas_g7(movs=movs, ajustes=ajustes))
+        assert g.fallas == []
+        texto = "\n".join(g.declaradas)
+        assert "mm-maq" in texto and "aj-merma" in texto and "traslado #40 rem 11200" in texto
+
+    def test_t4a_entrada_nueva_del_volcado(self):
+        e = {"id": "e-nueva", "order_number": 360, "remission_number": "16620", "date": "2026-12-14T12:00:00Z",
+             "status": "draft", "created_at": ANTES_LEER}
+        g = _g7(_volcado_g7(entrada=[e]), _listas_g7(entradas=[e]))
+        assert g.fallas == [] and len(g.declaradas) == 1 and "entrada #360 rem 16620" in g.declaradas[0]
+
+    def test_t4b_traslado_nuevo_del_volcado(self):
+        t = {"id": "t-nuevo", "transfer_number": 50, "remission_number": "11210",
+             "dispatch_date": "2026-12-14T12:00:00Z", "status": "dispatched", "created_at": ANTES_LEER}
+        g = _g7(_volcado_g7(traslado=[t]), _listas_g7(traslados=[t]))
+        assert g.fallas == [] and len(g.declaradas) == 1 and "traslado #50" in g.declaradas[0]
+
+    def test_t4c_transformacion_nueva_del_volcado(self):
+        x = {"id": "x-nueva", "transformation_number": 9, "date": "2026-12-14T12:00:00Z",
+             "status": "confirmed", "created_at": ANTES_LEER}
+        g = _g7(_volcado_g7(transformacion=[x]), _listas_g7(transformaciones=[x]))
+        assert g.fallas == [] and len(g.declaradas) == 1 and "transformacion #9" in g.declaradas[0]
+
+    def test_t4d_salida_de_control_nueva_del_volcado(self):
+        sc = {"id": "sc-nueva", "dispatch_number": 5, "remission_number": "16621", "date": "2026-12-14T12:00:00Z",
+              "status": "confirmed", "created_at": ANTES_LEER}
+        g = _g7(_volcado_g7(salida_control=[sc]), _listas_g7(salidas=[sc]))
+        assert g.fallas == [] and len(g.declaradas) == 1 and "salida_control #5" in g.declaradas[0]
+
+    def test_t5_hijo_de_entrada_excluida_de_noviembre_es_falla(self):
+        p = {"id": "p-nov", "purchase_number": 401, "inbound_order_id": "e-nov", "created_at": ANTES_LEER}
+        g = _g7(_volcado_g7(), _listas_g7(compras=[p]))
+        assert len(g.fallas) == 1 and "p-nov" in g.fallas[0] and "EXCLUIDO" in g.fallas[0]
+        assert g.declaradas == []
+
+    def test_t5b_hijo_de_entrada_de_diciembre_que_no_esta_en_el_volcado_es_falla(self):
+        p = {"id": "p-fuera", "purchase_number": 402, "inbound_order_id": "e-fuera", "created_at": ANTES_LEER}
+        g = _g7(_volcado_g7(), _listas_g7(compras=[p]))
+        assert len(g.fallas) == 1 and "p-fuera" in g.fallas[0]
+        assert g.declaradas == []
+
+    def test_t6_sueltos_son_falla(self):
+        movs = [{"id": "mm-suelto", "movement_type": "expense_accrual", "created_at": ANTES_LEER}]
+        compras = [{"id": "p-directa", "purchase_number": 403, "inbound_order_id": None, "created_at": ANTES_LEER}]
+        ajustes = [{"id": "aj-manual", "reason": "Ajuste manual de conteo", "created_at": ANTES_LEER}]
+        g = _g7(_volcado_g7(), _listas_g7(compras=compras, movs=movs, ajustes=ajustes))
+        assert len(g.fallas) == 3 and g.declaradas == []
+
+    def test_t7_hijo_de_copiado_creado_despues_de_leer_es_falla(self):
+        p = dict(COMPRA_HIJA, id="p-tarde", created_at=DESPUES_LEER)
+        g = _g7(_volcado_g7(), _listas_g7(compras=[p]))
+        assert len(g.fallas) == 1 and "despues de la lectura del volcado" in g.fallas[0]
+        assert g.declaradas == []
+
+    def test_t8_ruta_sin_regla_es_falla(self):
+        v = {"id": "s-1", "sale_number": 9, "created_at": ANTES_LEER}
+        g = _g7(_volcado_g7(), _listas_g7(ventas=[v]))
+        assert len(g.fallas) == 1 and "/sales s-1" in g.fallas[0]
+
+    def test_t9_nada_creado_despues(self):
+        g = _g7(_volcado_g7(), _listas_g7())
+        assert g.fallas == [] and g.declaradas == []
+        assert g.lineas[-1] == "  0"
+
+    def test_t10_lo_creado_antes_del_archivado_no_entra(self):
+        movs = [{"id": "mm-viejo", "movement_type": "expense_accrual", "created_at": ANTES_ARCHIVAR}]
+        g = _g7(_volcado_g7(), _listas_g7(movs=movs))
+        assert g.fallas == [] and g.declaradas == [] and g.lineas[-1] == "  0"
+
+    def test_t11_eximidos_no_van_a_fallas(self):
+        g = _g7(_volcado_g7(), _listas_g7(compras=[COMPRA_HIJA]))
+        assert g.fallas == []
+        assert f"RESULTADO: {len(g.fallas)} fallas" == "RESULTADO: 0 fallas"
+        assert any("p-400" in d for d in g.declaradas)
