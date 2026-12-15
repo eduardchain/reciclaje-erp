@@ -56,3 +56,18 @@ Lo que no se planta aquí y por qué:
 |---|---|---|
 | P33 | **A1:** G2a acepta 1 peso de diferencia, en el saldo vivo o al 11-dic | `test_g2a_un_peso_falla` (mira exactamente 1 peso en las dos comparaciones) |
 | P34 | **A2:** la detención por «fila del manifiesto sin su movimiento» (§4.3) apagada | `test_manifiesto_sin_movimiento_detiene` |
+
+## Adenda 2 (pasada 1 de QA 1, `pasada1_veredicto.md`, sha `f0f9c49b…3eff`), antes de plantar
+
+P33 se planta partido, como pidió QA 1: **P33a** (saldo vivo) y **P33b** (as-of), y `test_g2a_un_peso_falla` cae en los dos.
+
+| Fila | Defecto plantado | Cae |
+|---|---|---|
+| P35 | **H1:** `--aplicar`/`--retomar` planean sobre `lectura.json` sin releer lo vivo | ≥ `test_retomar_tras_caida_no_duplica` |
+| P36 | **H1 (§4.7):** la comparación de lo releído contra la lectura apagada | `test_cambio_tras_leer_detiene` |
+| P37 | **H2:** el gate invierte el signo de las diferidas al llamar a G2b | `test_gate_g2b_con_excluidas` |
+| P38 | **H3:** G1 no compara cuenta, tercero ni categoría | `test_g1_compara_cuenta_tercero_categoria` |
+| P39 | **H3:** G1 no da falla por una fila no excluida sin marca viva | `test_g1_fila_sin_marca_falla` |
+| P40 | **H4:** la ventana de falla de G4 es desde S0, no la de cada corrida | `test_g4_dos_corridas_manual_en_medio` |
+| P41 | **H5:** con la corrida detenida no se escribe el informe para Johana | `test_informe_con_corrida_detenida` |
+| P42 | **H7:** `url_local` por prefijo de texto («127.algo.com» pasa) | `test_eco_token_local_solo_url_local` |
