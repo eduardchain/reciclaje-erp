@@ -521,13 +521,13 @@ export default function StockPage() {
       </PageHeader>
 
       {isLoading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           {Array.from({ length: 4 }).map((_, i) => (
             <Skeleton key={i} className="h-28 rounded-lg" />
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4" data-testid="stock-kpis">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4" data-testid="stock-kpis">
           <KpiCard label="Materiales" metric={metric(rows.length)} icon={<Package className="h-4 w-4" />} accentColor="violet" formatValue={(n) => String(n)} />
           {showKgLead && <KpiCard label="Plomo en Stock" metric={metric(kgLeadTotal)} icon={<Scale className="h-4 w-4" />} accentColor="indigo" formatValue={(n) => formatQty2(n) + " kg"} />}
           {canViewValues && (

@@ -261,6 +261,27 @@ def require_permission(*perms: str):
     return checker
 
 
+def ensure_can_auto_liquidate(org_context: dict, auto_liquidate: bool, permission: str) -> None:
+    """
+    Crear y liquidar en un paso exige tambien el permiso de liquidar.
+
+    Las tres rutas de creacion piden solo `*.create`; sin esto, el flag
+    `auto_liquidate` liquidaba por la API lo que PATCH /liquidate niega. Se
+    llama ANTES del servicio, para no escribir nada. Admin bypassa, igual que
+    en `require_permission`.
+    """
+    if not auto_liquidate or org_context["is_admin"]:
+        return
+    if permission not in org_context["user_permissions"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"Permisos insuficientes: {permission}. Sin ese permiso puede "
+                "registrar, pero no liquidar en el mismo paso."
+            ),
+        )
+
+
 def require_any_permission(*perms: str):
     """
     ⚠️ `api/v1/endpoints/attachments.py::_check` REPLICA esta semantica a mano
@@ -285,6 +306,29 @@ def require_any_permission(*perms: str):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Permisos insuficientes: necesita al menos uno de {', '.join(sorted(perms))}",
+            )
+        return org_context
+
+    return checker
+
+
+def require_any_org_flag(*flag_keys: str):
+    """Como `require_org_flag`, pero basta con UNO de los flags encendido.
+
+    Para maestros que comparten dos modulos (el catalogo de conductores lo usan
+    SAC y las remisiones de despacho). 403 si ninguno esta encendido, tambien
+    para admins.
+    """
+    from app.utils.org_settings import get_org_setting
+
+    async def checker(
+        db: Session = Depends(get_db),
+        org_context: dict = Depends(get_required_org_context),
+    ) -> dict:
+        if not any(get_org_setting(db, org_context["organization_id"], k) for k in flag_keys):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Modulo no habilitado para esta organizacion",
             )
         return org_context
 

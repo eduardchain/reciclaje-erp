@@ -20,6 +20,7 @@ import { DateRangePicker } from "@/components/shared/DateRangePicker";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { KpiCard } from "@/components/shared/KpiCard";
+import { ResponsiveFilterBar } from "@/components/shared/ResponsiveFilterBar";
 import { OperationListCard } from "@/components/shared/OperationListCard";
 import { useDoubleEntries, useCancelDoubleEntry } from "@/hooks/useDoubleEntries";
 import { usePdfTitle } from "@/hooks/usePdfTitle";
@@ -258,11 +259,11 @@ export default function DoubleEntriesPage() {
         const cards: number = (canViewValues ? 2 : 0) + (canViewProfit ? 2 : 0) + 1;
         const gridClass =
           cards >= 5
-            ? "grid grid-cols-2 lg:grid-cols-5 gap-4"
+            ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4"
             : cards >= 3
-              ? "grid grid-cols-2 md:grid-cols-3 gap-4"
+              ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
               : cards === 2
-                ? "grid grid-cols-2 gap-4"
+                ? "grid grid-cols-1 sm:grid-cols-2 gap-4"
                 : "grid grid-cols-1 gap-4";
         return isLoading ? (
           <div className={gridClass}>
@@ -396,10 +397,10 @@ export default function DoubleEntriesPage() {
           );
         }}
         toolbar={
-          <div className="flex items-center gap-3">
+          <ResponsiveFilterBar className="sm:gap-3">
             <SearchInput value={search} onChange={(v) => setParam({ search: v, page: null })} placeholder="Buscar..." />
             <DateRangePicker dateFrom={effectiveDateFrom} dateTo={effectiveDateTo} onDateFromChange={handleDateFromChange} onDateToChange={handleDateToChange} />
-          </div>
+          </ResponsiveFilterBar>
         }
       />
     </div>

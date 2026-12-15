@@ -1,5 +1,5 @@
-import { useState, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useMemo, useEffect, useCallback } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,13 +13,16 @@ import { EntitySelect } from "@/components/shared/EntitySelect";
 import { PriceSuggestion } from "@/components/shared/PriceSuggestion";
 import { FormLineGrid, lineLabelClass } from "@/components/shared/FormLineGrid";
 import { useCreateDoubleEntry } from "@/hooks/useDoubleEntries";
+import { useCreateRemissionDoubleEntry, usePairPrices, useRemission } from "@/hooks/useDispatchRemissions";
+import { prefillDoubleEntry } from "@/utils/remissionLiquidation";
+import { pairSuggestionLabel } from "@/utils/pairPrices";
 import { useSimilarDoubleEntryGuard } from "@/hooks/useSimilarDoubleEntryGuard";
 import { SimilarDoubleEntryDialog } from "@/components/double-entries/SimilarDoubleEntryDialog";
 import { usePriceSuggestions } from "@/hooks/usePriceSuggestions";
 import { useSuppliers, usePayableProviders, useCustomers, useMaterials } from "@/hooks/useMasterData";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { formatCurrency, toLocalDateInput } from "@/utils/formatters";
-import { ROUTES } from "@/utils/constants";
+import { buildRoute, ROUTES } from "@/utils/constants";
 import { usePermissions } from "@/hooks/usePermissions";
 import { cn } from "@/utils";
 import type { DoubleEntryLineCreate } from "@/types/double-entry";
@@ -60,7 +63,7 @@ export default function DoubleEntryCreatePage() {
     const u = materials.find((m) => m.id === materialId)?.default_unit;
     return u ? ` (${u})` : "";
   };
-  const { getSuggestedPrice } = usePriceSuggestions();
+  const { getSuggestedPrice, priceMap } = usePriceSuggestions();
 
   const [lines, setLines] = useState<LineFormData[]>([createEmptyLine()]);
   const [supplierId, setSupplierId] = useState("");
@@ -72,20 +75,105 @@ export default function DoubleEntryCreatePage() {
   const [commissions, setCommissions] = useState<CommissionFormData[]>([]);
   const [autoLiquidate, setAutoLiquidate] = useState(false);
 
+  // Sugerencia de cada lado: el último precio del par proveedor × cliente si lo hay (fase 3a, B) y, si no,
+  // la lista general, que es lo de siempre. Sin la bandera, sin los permisos o sin proveedor y cliente,
+  // `pair` no consulta nada y todo sale de la lista como hoy.
+  const pair = usePairPrices(supplierId, customerId);
+  const suggestionFor = useCallback((materialId: string, side: "purchase" | "sale"): { price: number; label?: string } | null => {
+    const hit = pair.byMaterial.get(materialId);
+    const pairPrice = side === "purchase" ? hit?.purchase_unit_price : hit?.sale_unit_price;
+    if (hit && pairPrice) return { price: pairPrice, label: pairSuggestionLabel(pairPrice, hit) };
+    const list = getSuggestedPrice(materialId, side);
+    return list ? { price: list } : null;
+  }, [pair.byMaterial, getSuggestedPrice]);
+
+  // Desde una remisión de despacho (`?remission=&supplier=`): se precarga y se
+  // guarda por el módulo, que amarra la doble partida en la misma transacción.
+  // Sin el parámetro no se pide nada nuevo.
+  const [searchParams] = useSearchParams();
+  const remissionId = searchParams.get("remission");
+  const remissionSupplier = searchParams.get("supplier") ?? "";
+  const { data: remission, isError: remissionError } = useRemission(remissionId ?? undefined);
+  const createLinked = useCreateRemissionDoubleEntry();
+  const [prefill, setPrefill] = useState<{ usedDispatched: string[]; missing: string[] } | null>(null);
+  const [pricesPending, setPricesPending] = useState(false);
+
+  useEffect(() => {
+    if (!remission || prefill || !materialsData || !customersData) return;
+    const result = prefillDoubleEntry(
+      remission.lines,
+      remissionSupplier,
+      (materialId) => materialsData.items.find((m) => m.id === materialId)?.default_unit,
+    );
+    if (result.lines.length > 0) {
+      setLines(result.lines.map((l) => ({ ...createEmptyLine(), ...l })));
+      setPricesPending(true);
+    }
+    setSupplierId(remissionSupplier);
+    if (customersData.items.some((c) => c.id === remission.third_party_id)) {
+      setCustomerId(remission.third_party_id ?? "");
+    }
+    setDate(remission.date.slice(0, 10));
+    setVehiclePlate(remission.plate ?? "");
+    setInvoiceNumber(remission.invoice_number ?? "");
+    setNotes(`Remisión ${remission.doc_type} ${remission.number}`);
+    setPrefill(result);
+  }, [remission, prefill, materialsData, customersData, remissionSupplier]);
+
+  // Los precios de lista pueden llegar después que la remisión. Con la consulta del par en curso se espera a que
+  // termine (con éxito o con error: sin reintentos, así que un fallo no deja esperando) y se rellena con el
+  // precio del par si lo hay y, si no, con la lista. Sin la consulta, `settling` es false y el camino es el de hoy.
+  useEffect(() => {
+    if (!pricesPending || Object.keys(priceMap).length === 0 || pair.settling) return;
+    setLines((prev) => prev.map((l) => ({
+      ...l,
+      purchase_unit_price: l.purchase_unit_price || suggestionFor(l.material_id, "purchase")?.price || 0,
+      sale_unit_price: l.sale_unit_price || suggestionFor(l.material_id, "sale")?.price || 0,
+    })));
+    setPricesPending(false);
+  }, [pricesPending, priceMap, pair.settling, suggestionFor]);
+
+  const backRoute = remissionId
+    ? buildRoute(ROUTES.DISPATCH_REMISSION_DETAIL, { id: remissionId })
+    : ROUTES.DOUBLE_ENTRIES;
+
   const updateLine = (key: number, field: keyof DoubleEntryLineCreate, value: string | number) => {
     setLines((prev) => prev.map((l) => l._key === key ? { ...l, [field]: value } : l));
+  };
+
+  // «Lista: $X» va flotando bajo el campo, como siempre. El texto del par es largo: va en una fila propia de ancho
+  // completo bajo el renglón (en el flujo, sin descuadrar los campos ni montarse con el del lado vecino a 768).
+  const suggestionNode = (line: LineFormData, side: "purchase" | "sale", field: "purchase_unit_price" | "sale_unit_price") => {
+    const s = suggestionFor(line.material_id, side);
+    if (s?.label) return null;
+    return (
+      <div className="absolute left-0 w-max" style={{ top: "100%" }}>
+        <PriceSuggestion suggestedPrice={s?.price ?? null} onApply={(p) => updateLine(line._key, field, p)} />
+      </div>
+    );
+  };
+  const pairRow = (line: LineFormData) => {
+    const compra = suggestionFor(line.material_id, "purchase");
+    const venta = suggestionFor(line.material_id, "sale");
+    if (!compra?.label && !venta?.label) return null;
+    return (
+      <div className="md:col-span-12 md:row-start-2 flex flex-wrap gap-x-6 gap-y-0.5 md:mt-4" data-testid="pair-suggestions">
+        {compra?.label && <PriceSuggestion suggestedPrice={compra.price} label={`Compra · ${compra.label}`} onApply={(p) => updateLine(line._key, "purchase_unit_price", p)} />}
+        {venta?.label && <PriceSuggestion suggestedPrice={venta.price} label={`Venta · ${venta.label}`} onApply={(p) => updateLine(line._key, "sale_unit_price", p)} />}
+      </div>
+    );
   };
 
   const handleLineMaterialChange = (key: number, materialId: string) => {
     const line = lines.find((l) => l._key === key);
     updateLine(key, "material_id", materialId);
     if (!line || line.purchase_unit_price === 0) {
-      const sp = getSuggestedPrice(materialId, "purchase");
-      if (sp) updateLine(key, "purchase_unit_price", sp);
+      const sp = suggestionFor(materialId, "purchase");
+      if (sp) updateLine(key, "purchase_unit_price", sp.price);
     }
     if (!line || line.sale_unit_price === 0) {
-      const sp = getSuggestedPrice(materialId, "sale");
-      if (sp) updateLine(key, "sale_unit_price", sp);
+      const sp = suggestionFor(materialId, "sale");
+      if (sp) updateLine(key, "sale_unit_price", sp.price);
     }
   };
 
@@ -114,24 +202,28 @@ export default function DoubleEntryCreatePage() {
     customerId &&
     supplierId !== customerId &&
     date &&
-    commissions.every((c) => c.third_party_id && c.concept && c.commission_value > 0);
+    commissions.every((c) => c.third_party_id && c.concept && c.commission_value > 0) &&
+    (!remissionId || !!prefill);
 
   const doCreate = () => {
-    create.mutate(
-      {
-        lines: lines.map(({ _key, ...rest }) => rest),
-        supplier_id: supplierId,
-        customer_id: customerId,
-        date,
-        invoice_number: invoiceNumber || null,
-        vehicle_plate: vehiclePlate || null,
-        notes: notes || null,
-        commissions: commissions.map(({ _key, ...rest }) => rest),
-        auto_liquidate: autoLiquidate,
-      },
-      { onSuccess: (de) => navigate(`/double-entries/${de.id}`) },
-    );
+    const data = {
+      lines: lines.map(({ _key, ...rest }) => rest),
+      supplier_id: supplierId,
+      customer_id: customerId,
+      date,
+      invoice_number: invoiceNumber || null,
+      vehicle_plate: vehiclePlate || null,
+      notes: notes || null,
+      commissions: commissions.map(({ _key, ...rest }) => rest),
+      auto_liquidate: autoLiquidate,
+    };
+    if (remissionId) {
+      createLinked.mutate({ id: remissionId, data }, { onSuccess: () => navigate(backRoute) });
+      return;
+    }
+    create.mutate(data, { onSuccess: (de) => navigate(`/double-entries/${de.id}`) });
   };
+  const saving = create.isPending || createLinked.isPending;
 
   const handleSubmit = () => {
     if (!canSubmit) return;
@@ -151,8 +243,31 @@ export default function DoubleEntryCreatePage() {
   return (
     <div className="space-y-6">
       <PageHeader title="Nueva Doble Partida" description="Operacion Pasa Mano (compra + venta simultanea)">
-        <Button variant="outline" onClick={() => navigate(ROUTES.DOUBLE_ENTRIES)}><ArrowLeft className="h-4 w-4 mr-2" />Volver</Button>
+        <Button variant="outline" onClick={() => navigate(backRoute)}><ArrowLeft className="h-4 w-4 mr-2" />Volver</Button>
       </PageHeader>
+
+      {remissionId && (
+        <div className="rounded-md border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900 space-y-1">
+          {remissionError ? (
+            <p className="text-red-700">No se pudo leer la remisión. Vuelva a abrir «Crear pasa mano» desde ella.</p>
+          ) : !prefill ? (
+            <p>Cargando la remisión…</p>
+          ) : (
+            <>
+              <p>
+                Desde la remisión {remission?.doc_type} {remission?.number}: el proveedor queda fijo y el pasa mano
+                queda amarrado a ella. Revise cantidades y precios.
+              </p>
+              {prefill.usedDispatched.length > 0 && (
+                <p className="text-amber-800">Sin peso recibido, se puso lo despachado: {prefill.usedDispatched.join(", ")}.</p>
+              )}
+              {prefill.missing.length > 0 && (
+                <p className="text-amber-800">Escriba la cantidad de: {prefill.missing.join(", ")}.</p>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {/* Datos Generales */}
       <Card className="shadow-sm">
@@ -161,7 +276,7 @@ export default function DoubleEntryCreatePage() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Proveedor *</Label>
-              <EntitySelect value={supplierId} onChange={setSupplierId} options={suppliers.map((s) => ({ id: s.id, label: s.name }))} placeholder="Seleccionar proveedor..." />
+              <EntitySelect value={supplierId} onChange={setSupplierId} options={suppliers.map((s) => ({ id: s.id, label: s.name }))} placeholder="Seleccionar proveedor..." disabled={!!remissionId} />
             </div>
             <div>
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Cliente *</Label>
@@ -235,16 +350,12 @@ export default function DoubleEntryCreatePage() {
                 <div className="md:col-span-2 relative">
                   <Label className={cn("text-xs font-semibold uppercase tracking-wider text-slate-500", lineLabelClass(idx))}>P. Compra</Label>
                   <MoneyInput value={line.purchase_unit_price} onChange={(v) => updateLine(line._key, "purchase_unit_price", v)} decimals={2} />
-                  <div className="absolute left-0 w-max" style={{ top: "100%" }}>
-                    <PriceSuggestion suggestedPrice={getSuggestedPrice(line.material_id, "purchase")} onApply={(p) => updateLine(line._key, "purchase_unit_price", p)} />
-                  </div>
+                  {suggestionNode(line, "purchase", "purchase_unit_price")}
                 </div>
                 <div className="md:col-span-2 relative">
                   <Label className={cn("text-xs font-semibold uppercase tracking-wider text-slate-500", lineLabelClass(idx))}>P. Venta</Label>
                   <MoneyInput value={line.sale_unit_price} onChange={(v) => updateLine(line._key, "sale_unit_price", v)} decimals={2} />
-                  <div className="absolute left-0 w-max" style={{ top: "100%" }}>
-                    <PriceSuggestion suggestedPrice={getSuggestedPrice(line.material_id, "sale")} onApply={(p) => updateLine(line._key, "sale_unit_price", p)} />
-                  </div>
+                  {suggestionNode(line, "sale", "sale_unit_price")}
                 </div>
                 {canViewProfit && (
                   <div className="md:col-span-2 md:text-right md:pt-2 flex md:block items-center justify-between">
@@ -254,6 +365,7 @@ export default function DoubleEntryCreatePage() {
                     </span>
                   </div>
                 )}
+                {pairRow(line)}
               </FormLineGrid>
             );
           })}
@@ -357,8 +469,8 @@ export default function DoubleEntryCreatePage() {
 
       <div className="sticky bottom-0 bg-white/95 backdrop-blur-sm border-t border-slate-100 py-4 -mx-3 px-3 md:-mx-6 md:px-6 mt-6 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="flex flex-col sm:flex-row sm:justify-end gap-2">
-          <Button variant="outline" onClick={() => navigate(ROUTES.DOUBLE_ENTRIES)} className="w-full sm:w-auto">Cancelar</Button>
-          <Button onClick={handleSubmit} disabled={!canSubmit || create.isPending || similar.checking} className="bg-emerald-600 hover:bg-emerald-700 w-full sm:w-auto">{similar.checking ? "Verificando..." : create.isPending ? "Creando..." : autoLiquidate ? "Crear y Liquidar" : "Crear Doble Partida"}</Button>
+          <Button variant="outline" onClick={() => navigate(backRoute)} className="w-full sm:w-auto">Cancelar</Button>
+          <Button onClick={handleSubmit} disabled={!canSubmit || saving || similar.checking} className="bg-emerald-600 hover:bg-emerald-700 w-full sm:w-auto">{similar.checking ? "Verificando..." : saving ? "Creando..." : autoLiquidate ? "Crear y Liquidar" : "Crear Doble Partida"}</Button>
         </div>
       </div>
 

@@ -216,12 +216,14 @@ class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate
         user_id: UUID = None,
         *,
         warnings_out: Optional[list] = None,
+        commit: bool = True,
     ) -> DoubleEntry:
         """
         Registrar doble partida con multiples materiales.
         SIN efectos financieros (balances, comisiones).
 
         `warnings_out` recibe los avisos de pasa mano parecido (no bloquean).
+        Con `commit=False` (remisiones) la transaccion la cierra quien llama.
         """
         # Step 1: Generar numero secuencial
         double_entry_number = self._generate_double_entry_number(db, organization_id)
@@ -360,7 +362,12 @@ class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate
         purchase.double_entry_id = double_entry.id
         sale.double_entry_id = double_entry.id
 
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            # Como el commit: lo cargado se expira y lo que sigue se re-lee.
+            db.flush()
+            db.expire_all()
         db.refresh(double_entry)
 
         print(f"✅ Double-entry #{double_entry_number} registered ({len(obj_in.lines)} materiales)")
@@ -373,6 +380,7 @@ class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate
                 double_entry_id=double_entry.id,
                 organization_id=organization_id,
                 user_id=user_id,
+                commit=commit,
             )
 
         return double_entry
@@ -390,6 +398,8 @@ class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate
         line_updates: Optional[List[DoubleEntryLiquidateLineUpdate]] = None,
         commissions_data: Optional[List[SaleCommissionCreate]] = None,
         liquidation_date: Optional[datetime] = None,
+        *,
+        commit: bool = True,
     ) -> DoubleEntry:
         """
         Liquidar doble partida registrada: confirmar precios, actualizar balances, pagar comisiones.
@@ -530,7 +540,10 @@ class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate
         double_entry.liquidated_at = liq_dt
         double_entry.liquidated_by = user_id
 
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         db.refresh(double_entry)
 
         print(f"✅ Double-entry #{double_entry.double_entry_number} liquidated")

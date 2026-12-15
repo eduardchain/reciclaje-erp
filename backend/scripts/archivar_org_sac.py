@@ -25,8 +25,15 @@ Para volver atras, --modo restaurar --org-id <la archivada> le devuelve el
 nombre «SAC» y la deja activa, aunque ya este dada de baja (la pantalla de
 Sistema renombra pero no reactiva). Exige que no haya otra «SAC» activa.
 
-Antes de los tres, --modo revisar (solo lectura, nunca escribe) lista lo que
-la «SAC» nueva NO va a heredar de la vieja: miembros que el seeder no vuelve a
+El origen va siempre por id (A10 del plan del corte al 30-nov): --origen-id
+es el id de la SAC que se carga de nuevo. Archivar se niega si la «SAC» activa
+es el origen, salvo con --archivar-origen (C14), que solo vale si la activa ES
+el origen: es la ronda 1 local y el paso 1 de prod, y queda escrito en el log.
+La baja se niega con el id de origen (N1). Cada archivada lleva los segundos en
+el nombre y no se pisa uno que ya exista (A11).
+
+Antes de los tres, --modo revisar --org-id <origen> (solo lectura, nunca
+escribe) lista lo que la «SAC» nueva NO va a heredar de esa org: miembros que el seeder no vuelve a
 agregar, tarifas vigentes distintas de las del seeder, centros Willard, precios
 del plomo y documentos ya registrados. Archivar no borra nada (la vieja queda
 intacta, renombrada), pero lo que el cliente configuro en ella no pasa solo.
@@ -53,7 +60,9 @@ PREFIJO_ARCHIVADA = f"{seed.ORG_NAME} (archivada"
 
 
 def nombre_archivada(ahora: datetime) -> str:
-    return f"{PREFIJO_ARCHIVADA} {ahora.strftime('%Y-%m-%d %H%M')})"
+    # Con segundos (A11): dos archivadas en el mismo minuto quedaban con el
+    # mismo nombre, y el selector las mostraba iguales.
+    return f"{PREFIJO_ARCHIVADA} {ahora.strftime('%Y-%m-%d %H%M%S')})"
 
 
 def _orgs(api) -> list[dict]:
@@ -74,6 +83,17 @@ def org_activa(api) -> dict:
     return activas[0]
 
 
+def org_por_id(api, org_id: str, que: str) -> dict:
+    """La org de ese id, activa. Se busca siempre por id, nunca por nombre
+    (A10): desde la ronda 2 la «SAC» activa ya no es la de origen."""
+    org = {str(o["id"]): o for o in _orgs(api)}.get(str(org_id))
+    if org is None:
+        raise SystemExit(f"No existe la org {que} {org_id}. No se sigue.")
+    if not org.get("is_active", True):
+        raise SystemExit(f"La org {que} «{org['name']}» ({org_id}) está dada de baja. No se sigue.")
+    return org
+
+
 def miembros(usuarios: list[dict], org_id: str) -> list[dict]:
     return [u for u in usuarios
             if any(str(m["organization_id"]) == str(org_id) for m in u.get("memberships", []))]
@@ -86,10 +106,32 @@ def rol_en(usuario: dict, org_id: str) -> str:
     raise KeyError(org_id)
 
 
-def archivar(api, apply: bool, ahora: datetime) -> dict:
+def archivar(api, apply: bool, ahora: datetime, origen_id: str, archivar_origen: bool = False) -> dict:
+    """Renombra la «SAC» activa. Todo se valida ANTES de escribir:
+      - el origen existe y esta activo (A10);
+      - la activa es el origen  -> exige --archivar-origen (C14);
+      - --archivar-origen con otra activa -> se niega (C14);
+      - el nombre nuevo no lo tiene ya otra org, activa o no (A11).
+    """
+    origen = org_por_id(api, origen_id, "de origen")
     org = org_activa(api)
+    es_origen = str(org["id"]) == str(origen["id"])
+    if archivar_origen and not es_origen:
+        raise SystemExit(
+            f"--archivar-origen solo vale si la «{seed.ORG_NAME}» activa es el origen: la activa es "
+            f"{org['id']} y el origen es {origen['id']}. No se sigue."
+        )
+    if es_origen and not archivar_origen:
+        raise SystemExit(
+            f"La «{seed.ORG_NAME}» activa ({org['id']}) es el origen: archivarlo exige --archivar-origen "
+            "(solo la ronda 1 y el paso 1 de prod). No se sigue."
+        )
     nuevo = nombre_archivada(ahora)
+    if any(o["name"] == nuevo for o in _orgs(api)):
+        raise SystemExit(f"Ya existe una org «{nuevo}» (activa o no). No se sigue.")
     gente = miembros(api.get("/system/users"), org["id"])
+    if archivar_origen:
+        logging.info(f"ARCHIVAR ORIGEN (--archivar-origen): la activa es el origen {origen['id']}")
     logging.info(f"Org a archivar: {org['name']} id={org['id']} ({len(gente)} miembros)")
     for u in gente:
         logging.info(f"  {u['email']} ({rol_en(u, org['id'])})")
@@ -99,11 +141,86 @@ def archivar(api, apply: bool, ahora: datetime) -> dict:
     r = api.patch(f"/system/organizations/{org['id']}", {"name": nuevo}, label="archivar")
     if r.get("name") != nuevo or not r.get("is_active", True):
         raise SystemExit(f"El renombre no quedó como se esperaba: {r}")
-    logging.info(f"Archivada: «{nuevo}». Sigue activa y sus usuarios conservan el acceso.")
+    # C11: el instante del archivado queda en el log sellado (lo usa el paso 2).
+    logging.info(f"Archivada: «{nuevo}» id={org['id']}, instante {ahora.isoformat()}. "
+                 "Sigue activa y sus usuarios conservan el acceso.")
     return r
 
 
-def dar_de_baja(api, org_id: str, apply: bool, copiar: bool) -> None:
+def _sha256(ruta: Path) -> str:
+    import hashlib
+    return hashlib.sha256(Path(ruta).read_bytes()).hexdigest()
+
+
+def verificar_baja_final_paso2(org_id: str, origen_id: str, ruta_m2: str, ruta_gate: str) -> dict:
+    """E2 del plan del paso 2 (§10, paso 7): la baja del ORIGEN solo con
+    evidencia. Devuelve el manifiesto del paso 2 si todo cuadra; si no, se
+    niega y dice por que. Las condiciones:
+
+    - el manifiesto del paso 2 nombra esta org como origen;
+    - el log del gate existe, su sha256 es el que registro el manifiesto y
+      dice 0 fallas (en el manifiesto Y en su ultima linea);
+    - el volcado de diciembre existe con su sha256;
+    - N4, las orgs coinciden: la origen y la nueva del log del gate son las del
+      manifiesto del paso 2, y la origen del manifiesto del paso 1 (con su
+      sha256) es la misma org que se da de baja.
+    """
+    import json
+
+    org_id, origen_id = str(org_id), str(origen_id)
+    if org_id != origen_id:
+        raise SystemExit("--baja-final-paso2 es para dar de baja el ORIGEN: --org-id y --origen-id "
+                         "tienen que ser la misma org.")
+    p2 = Path(ruta_m2)
+    if not p2.exists():
+        raise SystemExit(f"No existe el manifiesto del paso 2 {ruta_m2}. No se da de baja.")
+    m2 = json.loads(p2.read_text())
+    cab = m2.get("cabecera") or {}
+    if str(cab.get("org_origen")) != org_id:
+        raise SystemExit(f"El manifiesto del paso 2 nombra como origen a {cab.get('org_origen')}, no a {org_id}.")
+    gate = m2.get("gate")
+    if not gate:
+        raise SystemExit("El manifiesto del paso 2 no registra ningun gate (--comparar). No se da de baja.")
+    pg = Path(ruta_gate)
+    if not pg.exists():
+        raise SystemExit(f"No existe el log del gate {ruta_gate}. No se da de baja.")
+    if _sha256(pg) != gate.get("sha256"):
+        raise SystemExit("El sha256 del log del gate no es el que registro el manifiesto del paso 2.")
+    lineas = pg.read_text().strip().splitlines()
+    if gate.get("fallas") != 0 or not lineas or lineas[-1].strip() != "RESULTADO: 0 fallas":
+        raise SystemExit(f"El gate no esta en verde (fallas={gate.get('fallas')}, ultima linea "
+                         f"«{lineas[-1] if lineas else ''}»). No se da de baja.")
+    cabecera_log = dict(x.split(": ", 1) for x in lineas[:6] if ": " in x)
+    if cabecera_log.get("origen") != org_id or cabecera_log.get("nueva") != str(cab.get("org_nueva")):
+        raise SystemExit(f"N4: el log del gate es de origen {cabecera_log.get('origen')} y nueva "
+                         f"{cabecera_log.get('nueva')}; el manifiesto del paso 2 dice {org_id} y "
+                         f"{cab.get('org_nueva')}.")
+    if str(gate.get("org_origen")) != org_id or str(gate.get("org_nueva")) != str(cab.get("org_nueva")):
+        raise SystemExit("N4: las orgs del gate registrado no son las de la cabecera del manifiesto del paso 2.")
+    vol = cab.get("volcado") or {}
+    if not vol.get("ruta") or not Path(vol["ruta"]).exists():
+        raise SystemExit(f"No existe el volcado de diciembre {vol.get('ruta')}. No se da de baja.")
+    if _sha256(Path(vol["ruta"])) != vol.get("sha256"):
+        raise SystemExit("El sha256 del volcado de diciembre no es el que registro el manifiesto del paso 2.")
+    m1 = cab.get("manifiesto_paso1") or {}
+    if not m1.get("ruta") or not Path(m1["ruta"]).exists():
+        raise SystemExit(f"No existe el manifiesto del paso 1 {m1.get('ruta')}. No se da de baja.")
+    if _sha256(Path(m1["ruta"])) != m1.get("sha256"):
+        raise SystemExit("El sha256 del manifiesto del paso 1 no es el que registro el manifiesto del paso 2.")
+    origen_m1 = (json.loads(Path(m1["ruta"]).read_text()).get("org_origen") or {}).get("id")
+    if str(origen_m1) != org_id:
+        raise SystemExit(f"N4: el manifiesto del paso 1 es de la org {origen_m1}, no de {org_id}.")
+    logging.info(f"Baja final del paso 2: gate {gate['sha256'][:12]}… en verde, volcado y manifiestos "
+                 f"verificados; origen {org_id}, nueva {cab.get('org_nueva')}.")
+    return m2
+
+
+def dar_de_baja(api, org_id: str, apply: bool, copiar: bool, origen_id: str,
+                final_paso2: dict | None = None) -> None:
+    if str(org_id) == str(origen_id) and final_paso2 is None:
+        # N1: en las rondas nunca se da de baja el origen; la baja final de prod
+        # va con --baja-final-paso2 (plan del paso 2, §10).
+        raise SystemExit(f"La org {org_id} es el origen: no se da de baja. No se sigue.")
     orgs = {str(o["id"]): o for o in _orgs(api)}
     vieja = orgs.get(str(org_id))
     if vieja is None:
@@ -116,6 +233,9 @@ def dar_de_baja(api, org_id: str, apply: bool, copiar: bool) -> None:
     if not vieja.get("is_active", True):
         raise SystemExit(f"La org «{vieja['name']}» ya está dada de baja.")
     nueva = org_activa(api)
+    if final_paso2 is not None and str(nueva["id"]) != str(final_paso2["cabecera"]["org_nueva"]):
+        raise SystemExit(f"N4: la «{seed.ORG_NAME}» activa es {nueva['id']} y el manifiesto del paso 2 "
+                         f"copio a {final_paso2['cabecera']['org_nueva']}. No se da de baja.")
     usuarios = api.get("/system/users")
     en_nueva = {u["id"] for u in miembros(usuarios, nueva["id"])}
     # SIN excepcion para superusuarios (B2 de QA, 10-nov): el backend
@@ -263,14 +383,15 @@ def _numero(x) -> Decimal:
     return Decimal(str(x))
 
 
-def revisar(api) -> list[str]:
-    """Solo lectura. Devuelve lo que la «SAC» nueva no heredaria de la activa.
+def revisar(api, org_id: str) -> list[str]:
+    """Solo lectura. Devuelve lo que la «SAC» nueva no heredaria de la org
+    `org_id` (el origen, siempre por id: A10).
 
     Archivar no borra nada: todo esto queda en la org archivada. Pero la nueva
     nace con lo que siembran el seeder y la carga, y nada mas. Cada aviso es algo
     que Daniel decide antes de escribir (C3 de QA, 10-nov).
     """
-    org = org_activa(api)
+    org = org_por_id(api, org_id, "a revisar")
     avisos: list[str] = []
 
     def leer(ruta, params=None):
@@ -451,9 +572,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Archivar / dar de baja la org SAC")
     parser.add_argument("--modo", choices=("revisar", "archivar", "baja", "restaurar"),
                         required=True)
-    parser.add_argument("--org-id", help="Con --modo baja o restaurar: la org archivada")
+    parser.add_argument("--org-id", help="Con --modo revisar: la org a revisar (el origen); "
+                                         "con baja o restaurar: la org archivada")
+    parser.add_argument("--origen-id", help="Id de la SAC de origen (A10): obligatorio con archivar y baja")
+    parser.add_argument("--archivar-origen", action="store_true",
+                        help="Con --modo archivar: permite archivar el origen (C14); solo si la "
+                             "«SAC» activa es el origen")
     parser.add_argument("--copiar-miembros", action="store_true",
                         help="Con --modo baja: agrega a la nueva los miembros que le falten")
+    parser.add_argument("--baja-final-paso2", action="store_true",
+                        help="Con --modo baja: da de baja el ORIGEN despues del paso 2 (§10), solo con "
+                             "--manifiesto-paso2 y --gate en verde")
+    parser.add_argument("--manifiesto-paso2", help="Con --baja-final-paso2: el manifiesto del paso 2")
+    parser.add_argument("--gate", help="Con --baja-final-paso2: el log del gate (--comparar)")
     parser.add_argument("--apply", action="store_true", help="Escribir (default: solo imprime)")
     parser.add_argument("--api-url", default=seed.BASE_URL)
     parser.add_argument("--superuser-email", default=os.environ.get("SEED_SU_EMAIL"))
@@ -464,8 +595,20 @@ def main() -> None:
     seed.rechazar_clave_en_argv(args)
     args.superuser_password = os.environ.get("SEED_SU_PASSWORD")
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    if args.modo in ("baja", "restaurar") and not args.org_id:
+    if args.modo in ("revisar", "baja", "restaurar") and not args.org_id:
         raise SystemExit(f"--modo {args.modo} necesita --org-id")
+    if args.modo in ("archivar", "baja") and not args.origen_id:
+        raise SystemExit(f"--modo {args.modo} necesita --origen-id (A10)")
+    if args.archivar_origen and args.modo != "archivar":
+        raise SystemExit("--archivar-origen solo va con --modo archivar")
+    if args.baja_final_paso2 and args.modo != "baja":
+        raise SystemExit("--baja-final-paso2 solo va con --modo baja")
+    if args.baja_final_paso2 and not (args.manifiesto_paso2 and args.gate):
+        raise SystemExit("--baja-final-paso2 necesita --manifiesto-paso2 y --gate")
+    final_paso2 = None
+    if args.baja_final_paso2:
+        # Antes de tocar la API: si la evidencia no cuadra, no se hace ni el login.
+        final_paso2 = verificar_baja_final_paso2(args.org_id, args.origen_id, args.manifiesto_paso2, args.gate)
     if not args.superuser_email or not args.superuser_password:
         raise SystemExit("Faltan credenciales: SEED_SU_EMAIL / SEED_SU_PASSWORD en el entorno")
     api = seed.APIClient(dry_run=False, base_url=args.api_url)
@@ -473,13 +616,14 @@ def main() -> None:
         logging.warning(f"*** DESTINO REMOTO: {args.api_url} ***")
     api.login(args.superuser_email, args.superuser_password)
     if args.modo == "revisar":
-        revisar(api)
+        revisar(api, args.org_id)
     elif args.modo == "archivar":
-        archivar(api, args.apply, datetime.now(ZoneInfo("America/Bogota")))
+        archivar(api, args.apply, datetime.now(ZoneInfo("America/Bogota")), args.origen_id,
+                 args.archivar_origen)
     elif args.modo == "restaurar":
         restaurar(api, args.org_id, args.apply)
     else:
-        dar_de_baja(api, args.org_id, args.apply, args.copiar_miembros)
+        dar_de_baja(api, args.org_id, args.apply, args.copiar_miembros, args.origen_id, final_paso2)
 
 
 if __name__ == "__main__":

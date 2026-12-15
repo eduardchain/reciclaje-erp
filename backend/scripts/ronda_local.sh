@@ -8,7 +8,7 @@
 #
 # El orden es la solucion de G1: `initial_balance` solo existe al CREAR, y el
 # seeder es get-or-create por nombre. Primero una org VACIA, despues los saldos
-# (crean Willard S.A, Caja Circunvalar... con su saldo), y recien entonces el
+# (crean WILLARD MAQUILAS Y FLETES, Caja Circunvalar... con su saldo), y recien entonces el
 # seeder en provision, que los reutiliza por nombre (incluido el titular de las
 # cuentas kg).
 set -euo pipefail

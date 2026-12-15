@@ -25,6 +25,13 @@ interface TpLike {
 export const isProvisionThirdParty = (t: TpLike): boolean =>
   (t.categories ?? []).some((c) => c.behavior_type === "provision");
 
+/** Q-84 v1.6 C3: el único predicado «generic» de la pantalla — el mismo
+ *  criterio del servidor (`has_behavior_type(["generic"])`, en CUALQUIERA de
+ *  sus categorías). Decide si el cobro del faltante ofrece «de contado»
+ *  (`collection_from_generic` lo exige). */
+export const isGenericThirdParty = (t: TpLike): boolean =>
+  (t.categories ?? []).some((c) => c.behavior_type === "generic");
+
 export function accrualThirdPartyOptions<T extends TpLike>(
   thirdParties: T[],
   holderIds?: ReadonlySet<string>,

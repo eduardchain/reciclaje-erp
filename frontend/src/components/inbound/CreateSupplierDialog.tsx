@@ -23,6 +23,7 @@ import { useThirdPartyCategoriesFlat } from "@/hooks/useMasterData";
 import { usePermissions } from "@/hooks/usePermissions";
 import { thirdPartyService } from "@/services/thirdParties";
 import { getApiErrorMessage } from "@/utils/formatters";
+import { hasExactMatch, onlySimilarMatches } from "@/utils/similarMatch";
 import type { SimilarThirdParty } from "@/types/third-party";
 
 /**
@@ -73,8 +74,8 @@ export function CreateSupplierDialog({
   const [categoryId, setCategoryId] = useState("");
   const [matches, setMatches] = useState<SimilarThirdParty[] | null>(null);
   const [busy, setBusy] = useState(false);
-  const hasExact = (matches ?? []).some((m) => m.match !== "similar");
-  const onlySimilar = (matches?.length ?? 0) > 0 && !hasExact;
+  const hasExact = hasExactMatch(matches);
+  const onlySimilar = onlySimilarMatches(matches);
 
   const { data: catData } = useThirdPartyCategoriesFlat("material_supplier");
   const categories = (catData?.items ?? []).filter((c) => c.is_active);

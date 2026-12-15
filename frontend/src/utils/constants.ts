@@ -54,6 +54,12 @@ export const ROUTES = {
   SERVICE_INVOICE_NEW: "/service-invoices/new",
   SERVICE_INVOICE_DETAIL: "/service-invoices/:id",
   REMISSION_BOOK: "/remissions",
+  // Remisiones de despacho (Costa). No confundir con el talonario de SAC.
+  DISPATCH_REMISSIONS: "/dispatch-remissions",
+  DISPATCH_REMISSION_NEW: "/dispatch-remissions/new",
+  DISPATCH_REMISSION_CATALOGS: "/dispatch-remissions/catalogs",
+  DISPATCH_REMISSION_DETAIL: "/dispatch-remissions/:id",
+  DISPATCH_REMISSION_EDIT: "/dispatch-remissions/:id/edit",
   TRANSFERS: "/transfers",
   TRANSFER_NEW: "/transfers/new",
   TRANSFER_DETAIL: "/transfers/:id",

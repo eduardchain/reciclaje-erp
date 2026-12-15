@@ -12,6 +12,7 @@ import { PageHeader } from "@/components/shared/PageHeader";
 import { EntitySelect } from "@/components/shared/EntitySelect";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { CreateSupplierDialog } from "@/components/inbound/CreateSupplierDialog";
+import { CreatePersonDialog } from "@/components/inbound/CreatePersonDialog";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useInboundOrder, useLiquidateInboundOrder } from "@/hooks/useInboundOrders";
 import {
@@ -20,7 +21,22 @@ import {
   useRetentionRows,
   useScopeSupplierIds,
   useSuppliers,
+  useThirdParties,
 } from "@/hooks/useMasterData";
+import { useFinancialObligations } from "@/hooks/useFinancialObligations";
+import { accrualThirdPartyOptions, isGenericThirdParty, isProvisionThirdParty } from "@/utils/accrualThirdParties";
+import {
+  chargesPayload,
+  editAmount,
+  effectiveAmounts,
+  hasShortage,
+  precargaShortage,
+  reviveShortage,
+  shortageProblems,
+  shortageValue,
+  withoutBlockedCash,
+} from "@/utils/shortageCharge";
+import type { ShortageState } from "@/utils/shortageCharge";
 import { retentionRowLabel } from "@/pages/treasury/RetentionsPage";
 import {
   IVA_DEFAULT_RATE_PCT,
@@ -381,6 +397,9 @@ interface Draft {
   lines: LineState[];
   cols: PurchaseCol[];
   collector: { enabled: boolean; tpId: string; amount: number; touched: boolean };
+  /** Q-84: cobro del faltante. Un borrador anterior no lo trae → revive sin
+   *  cobros; uno sin `auto` revive con el reparto apagado (D2 v1.4). */
+  shortage?: ShortageState;
 }
 
 const readDraft = (key: string): Draft | null => {
@@ -453,6 +472,8 @@ function assertDraftShape(d: Draft): void {
   if (!isObj(c)) bad();
   if (typeof c.enabled !== "boolean" || typeof c.tpId !== "string" ||
       typeof c.amount !== "number" || typeof c.touched !== "boolean") bad();
+  // Q-84: lanza si la forma del cobro no cuadra
+  reviveShortage(d.shortage);
   for (const l of d.lines as unknown[]) {
     if (!isObj(l) || typeof l._key !== "number" || typeof l.material_id !== "string" ||
         typeof l.weighed !== "number" || typeof l.rowPrice !== "number" ||
@@ -629,6 +650,49 @@ export default function InboundLiquidatePage() {
   const [extraMaterialId, setExtraMaterialId] = useState("");
   // Ítem 2 (Hugo): el caso más común es que todo el camión sea de un proveedor
   const [bulkSupplier, setBulkSupplier] = useState("");
+  // Q-84: cobro del faltante (D1/D2). Con alcance no hay tarjeta (D6).
+  const [shortage, setShortage] = useState<ShortageState>({ rows: [], auto: true });
+  const [createPersonFor, setCreatePersonFor] = useState<number | null>(null);
+  const [createdPersonNames, setCreatedPersonNames] = useState<Record<string, string>>({});
+  // D9 + N1 de QA 1: crear exige los dos permisos (las categorías salen de
+  // /third-party-categories/flat, que pide third_parties.view)
+  const canCreatePerson =
+    hasPermission("third_parties.create") && hasPermission("third_parties.view");
+  // Personas: el filtro de #147 (C4), no una copia. Las obligaciones activas
+  // solo con el permiso del módulo; sin él la lista no se achica y el
+  // servidor responde con un 400 legible.
+  const { data: thirdPartiesData } = useThirdParties(undefined, { enabled: !scoped });
+  const { data: activeObligations } = useFinancialObligations(
+    { status: "active" },
+    unscoped && hasPermission("treasury.view_obligations"),
+  );
+  const holderIds = useMemo(
+    () => new Set((activeObligations ?? []).map((o) => o.third_party_id)),
+    [activeObligations],
+  );
+  const personOptions = useMemo(() => {
+    const opts = accrualThirdPartyOptions(thirdPartiesData?.items ?? [], holderIds).map(
+      (t) => ({ id: t.id, label: t.name }),
+    );
+    const known = new Set(opts.map((o) => o.id));
+    for (const [pid, name] of Object.entries(createdPersonNames)) {
+      if (!known.has(pid)) opts.push({ id: pid, label: name });
+    }
+    return opts;
+  }, [thirdPartiesData, holderIds, createdPersonNames]);
+  const personUnavailable = (pid: string): string | null => {
+    if (holderIds.has(pid)) return "Es titular de una obligación activa: no se le cobra desde aquí";
+    const tp = (thirdPartiesData?.items ?? []).find((t) => t.id === pid);
+    if (tp && isProvisionThirdParty(tp)) return "Es una provisión: no se le cobra un faltante";
+    return null;
+  };
+  // v1.6 D12 (C3): el contado solo para personas generic. Las creadas desde la
+  // tarjeta nacen con una categoría generic (D9).
+  const personIsGeneric = (pid: string): boolean => {
+    if (createdPersonNames[pid]) return true;
+    const tp = (thirdPartiesData?.items ?? []).find((t) => t.id === pid);
+    return tp ? isGenericThirdParty(tp) : false;
+  };
 
   // Catálogo de retenciones (v2 #79) — la ruta ya está gated por el flag (FP)
   const { data: retentionRows } = useRetentionRows(unscoped);
@@ -683,10 +747,17 @@ export default function InboundLiquidatePage() {
     const initialCols = [...bySlot.values()];
     const startCols = initialCols.length > 0 ? initialCols : [newCol(1)];
     setCols(startCols);
+    // Q-84 D5/D2 v1.4: los cobros del último lote, con el reparto APAGADO
+    const startShortage = precargaShortage(
+      (order.shortage_charges ?? []).map((c) => ({ third_party_id: c.third_party_id, amount: num(c.amount) })),
+      nextKey,
+    );
+    setShortage(startShortage);
     baselineRef.current = JSON.stringify({
       lines: initial,
       cols: startCols,
       collector: { enabled: !!order.collector_id, tpId: order.collector_id ?? "", amount: 0, touched: false },
+      shortage: startShortage,
     });
 
     // Borrador de una visita anterior, si sigue correspondiendo a lo pesado
@@ -706,9 +777,11 @@ export default function InboundLiquidatePage() {
             ivaRate: reviveDraftIvaRate(c.ivaRate),
             retentions: reviveDraftRetentions(c.retentions, retentionCatalog, scoped),
           }));
+          const draftShortage = reviveShortage(d.shortage) ?? { rows: [], auto: true };
           keyCounter = Math.max(
             keyCounter,
             ...d.lines.map((l) => l._key),
+            ...draftShortage.rows.map((r) => r.key),
             ...draftCols.flatMap((c) => c.retentions.map((r) => r._key)),
           );
           setLines(d.lines);
@@ -717,6 +790,7 @@ export default function InboundLiquidatePage() {
           setCollectorTpId(d.collector.tpId);
           setCollectorAmount(d.collector.amount);
           setCollectorTouched(d.collector.touched);
+          setShortage(draftShortage);
           setRecoveredAt(d.savedAt);
         } catch {
           // Malformado: se borra y se sigue con lo del servidor (ya puesto arriba)
@@ -742,15 +816,15 @@ export default function InboundLiquidatePage() {
       amount: collectorAmount,
       touched: collectorTouched,
     };
-    const snap = JSON.stringify({ lines, cols, collector });
+    const snap = JSON.stringify({ lines, cols, collector, shortage });
     if (snap === baselineRef.current) {
       removeDraft(draftKey);
     } else {
-      writeDraft(draftKey, { v: 1, sig: draftSig, savedAt: Date.now(), lines, cols, collector });
+      writeDraft(draftKey, { v: 1, sig: draftSig, savedAt: Date.now(), lines, cols, collector, shortage });
     }
   }, [
     initialized, draftKey, draftSig, lines, cols,
-    collectorEnabled, collectorTpId, collectorAmount, collectorTouched,
+    collectorEnabled, collectorTpId, collectorAmount, collectorTouched, shortage,
   ]);
 
   // Materiales elegibles para reparto extra (D16): compra regular, no presentes
@@ -1148,6 +1222,21 @@ export default function InboundLiquidatePage() {
   const activeCols = sortedCols.filter((c) => (statsBySlot.get(c.slot)?.rows.length ?? 0) > 0);
   const emptyColCount = sortedCols.length - activeCols.length;
 
+  // Q-84: el faltante con la MISMA fórmula del servidor (C1). La tarjeta
+  // existe solo con algún material faltante y sin alcance (D3, D6); si el
+  // faltante desaparece, los cobros no viajan (PF4).
+  const shortageLines = lines.map((l) => ({ disc: lineDisc(l), refPrice: l.rowPrice }));
+  const showShortage = !scoped && hasShortage(shortageLines);
+  const shortageVal = shortageValue(shortageLines);
+  const shortageEff = effectiveAmounts(shortage, shortageVal);
+  // C1 de QA 1: contado vivo por persona, de TODAS las liquidaciones
+  const liveCash = new Map(
+    (order.live_shortage_cash ?? []).map((c) => [c.third_party_id, num(c.amount)] as [string, number]),
+  );
+  const shortageToSend = withoutBlockedCash(shortage, liveCash);
+  const shortageSum = shortageEff.reduce((a, b) => a + b, 0);
+  const personName = (pid: string) => personOptions.find((o) => o.id === pid)?.label ?? "—";
+
   // ---------- validación ----------
 
   const lineProblem = (l: LineState): string | null => {
@@ -1234,6 +1323,7 @@ export default function InboundLiquidatePage() {
           : []),
       ];
   problems.push(...reliqBlocks);
+  if (showShortage) problems.push(...shortageProblems(shortageToSend, shortageVal, personName, fmtMoney));
 
   // Con alcance la comision no la arma la pantalla (fila 9): no bloquea.
   const collectorValid = scoped || !collectorEnabled || (!!collectorTpId && effCollectorAmount > 0);
@@ -1299,6 +1389,7 @@ export default function InboundLiquidatePage() {
         });
       }
     }
+    const chargesForPayload = showShortage ? chargesPayload(shortageToSend, shortageVal) : [];
     liquidateOrder.mutate(
       {
         id: order.id,
@@ -1314,6 +1405,8 @@ export default function InboundLiquidatePage() {
           supplier_retentions: retentionBlocks.length > 0 ? retentionBlocks : undefined,
           supplier_payments: paymentBlocks.length > 0 ? paymentBlocks : undefined,
           purchase_taxes: taxBlocks.length > 0 ? taxBlocks : undefined,
+          // Q-84: solo con faltante; ausente si no hay a quién cobrar
+          shortage_charges: chargesForPayload.length > 0 ? chargesForPayload : undefined,
         },
       },
       {
@@ -2169,6 +2262,186 @@ export default function InboundLiquidatePage() {
         </CardContent>
       </Card>
 
+      {/* Q-84: cobro del faltante — solo con faltante y sin alcance (D3, D6) */}
+      {showShortage && (
+        <Card className="shadow-sm border-rose-100" data-testid="shortage-card">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-2">
+              <UserPlus className="h-4 w-4" />
+              Cobro del faltante
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="text-sm text-slate-600">
+              <p>
+                Faltante:{" "}
+                <strong data-testid="shortage-value">{fmtMoney(shortageVal)}</strong>
+                <span className="text-slate-500">
+                  {" "}— {lines
+                    .filter((l) => lineDisc(l) < 0)
+                    .map((l) => `${formatWeight(-lineDisc(l), l.material_unit)} ${l.material_code}`)
+                    .join(", ")}
+                </span>
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Opcional: a quién se le cobra y cuánto. Queda como cuenta por cobrar a cada persona.
+              </p>
+              {order.driver_name && (
+                <p className="text-xs text-slate-500 mt-0.5">Conductor de la Entrada: {order.driver_name}</p>
+              )}
+            </div>
+            {shortage.rows.map((r, i) => (
+              <div
+                key={r.key}
+                data-testid="shortage-row"
+                className="relative grid grid-cols-1 md:grid-cols-12 gap-2 md:items-start rounded-md border border-slate-100 p-2 md:border-0 md:p-0"
+              >
+                <div className="md:col-span-6">
+                  <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500 md:sr-only">Persona</Label>
+                  <EntitySelect
+                    value={r.tpId}
+                    onChange={(v) =>
+                      setShortage((prev) => ({
+                        ...prev,
+                        // otra persona: el contado y la nota del anterior no aplican
+                        rows: prev.rows.map((x) =>
+                          x.key === r.key ? { ...x, tpId: v, cashAccount: null } : x,
+                        ),
+                      }))
+                    }
+                    options={personOptions}
+                    placeholder="Persona a quien se le cobra..."
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500 md:sr-only">Monto</Label>
+                  <MoneyInput
+                    value={shortageEff[i]}
+                    onChange={(v) => {
+                      if (v === shortageEff[i]) return; // C5: un blur sin cambio no apaga el reparto
+                      setShortage((prev) => editAmount(prev, shortageVal, r.key, v));
+                    }}
+                    decimals={2}
+                    placeholder="0"
+                  />
+                </div>
+                <div className="md:col-span-3 flex gap-2">
+                  {canCreatePerson && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="flex-1 md:flex-none"
+                      data-testid="create-person"
+                      onClick={() => setCreatePersonFor(r.key)}
+                    >
+                      <UserPlus className="h-4 w-4 mr-1" />
+                      Crear persona
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    aria-label="Quitar persona"
+                    onClick={() =>
+                      setShortage((prev) => ({ ...prev, rows: prev.rows.filter((x) => x.key !== r.key) }))
+                    }
+                  >
+                    <Trash2 className="h-4 w-4 text-slate-400" />
+                  </Button>
+                </div>
+                {r.tpId && liveCash.has(r.tpId) && (
+                  <p className="md:col-span-12 text-xs text-amber-700" data-testid="shortage-live-cash">
+                    Ya cobrado de contado {fmtMoney(liveCash.get(r.tpId) ?? 0)}, queda a su favor. Para volver a cobrarle de
+                    contado, anule ese cobro en Tesorería.
+                  </p>
+                )}
+                {r.tpId && !liveCash.has(r.tpId) && personIsGeneric(r.tpId) && (
+                  <div className="md:col-span-12 flex flex-col sm:flex-row sm:items-center gap-2">
+                    <label className="flex items-center gap-2 text-sm text-slate-600 cursor-pointer">
+                      <Checkbox
+                        data-testid="shortage-cash"
+                        checked={r.cashAccount !== null}
+                        onCheckedChange={(v) =>
+                          setShortage((prev) => ({
+                            ...prev,
+                            rows: prev.rows.map((x) =>
+                              x.key === r.key ? { ...x, cashAccount: v === true ? "" : null } : x,
+                            ),
+                          }))
+                        }
+                      />
+                      Cobrado de contado
+                    </label>
+                    {r.cashAccount !== null && (
+                      <Select
+                        value={r.cashAccount || undefined}
+                        onValueChange={(v) =>
+                          setShortage((prev) => ({
+                            ...prev,
+                            rows: prev.rows.map((x) => (x.key === r.key ? { ...x, cashAccount: v } : x)),
+                          }))
+                        }
+                      >
+                        <SelectTrigger className="w-full sm:w-64" data-testid="shortage-cash-account">
+                          <SelectValue placeholder="Cuenta donde entra el dinero..." />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {accounts.map((a) => (
+                            <SelectItem key={a.id} value={a.id}>
+                              {a.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    setShortage((prev) => ({
+                      ...prev,
+                      rows: [...prev.rows, { key: nextKey(), tpId: "", amount: 0, cashAccount: null }],
+                    }))
+                  }
+                >
+                  <Plus className="h-4 w-4 mr-1" />
+                  Agregar persona
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={shortage.auto}
+                  data-testid="shortage-split"
+                  onClick={() => setShortage((prev) => ({ ...prev, auto: true }))}
+                >
+                  Repartir en partes iguales
+                </Button>
+              </div>
+              <p
+                className={cn(
+                  "text-xs tabular-nums",
+                  Math.round(shortageSum * 100) > Math.round(shortageVal * 100) ? "text-rose-600" : "text-slate-500",
+                )}
+                data-testid="shortage-sum"
+              >
+                Cobrado {fmtMoney(shortageSum)} de {fmtMoney(shortageVal)}
+                {shortage.auto && shortage.rows.some((x) => x.tpId) && " · en partes iguales"}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {problems.length > 0 && (
         <div className="rounded-md bg-red-50 border border-red-100 px-3 py-2 text-xs text-red-600 space-y-0.5">
           {problems.map((p) => (
@@ -2195,6 +2468,7 @@ export default function InboundLiquidatePage() {
                 {retAll > 0 && canViewPrices && ` · retenciones ${formatCurrency(retAll)}`}
                 {collectorEnabled && effCollectorAmount > 0 && canViewPrices &&
                   ` · comisión ${formatCurrency(effCollectorAmount)}`}
+                {showShortage && shortageSum > 0 && ` · cobro faltante ${fmtMoney(shortageSum)}`}
               </>
             )}
           </div>
@@ -2221,6 +2495,25 @@ export default function InboundLiquidatePage() {
           if (createFor !== null) setColSupplier(createFor, sid);
         }}
       />
+      {canCreatePerson && !scoped && (
+        <CreatePersonDialog
+          open={createPersonFor !== null}
+          onOpenChange={(o) => !o && setCreatePersonFor(null)}
+          unavailableReason={personUnavailable}
+          onCreated={(pid, name) => {
+            setCreatedPersonNames((prev) => ({ ...prev, [pid]: name }));
+            const key = createPersonFor;
+            if (key !== null) {
+              setShortage((prev) => ({
+                ...prev,
+                rows: prev.rows.map((x) =>
+                  x.key === key ? { ...x, tpId: pid, cashAccount: null } : x,
+                ),
+              }));
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

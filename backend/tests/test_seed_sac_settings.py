@@ -189,7 +189,7 @@ class TestRevisarClaveAjena:
     def test_la_clave_ajena_se_avisa_para_reaplicar(self):
         r = _con(lambda r: r[f"/organizations/{VIEJA}"]["settings"].update(
             plant_third_party_id=PLANTA))
-        avisos = A.revisar(FakeApiRevisar(respuestas=r))
+        avisos = A.revisar(FakeApiRevisar(respuestas=r), VIEJA)
         assert len(avisos) == 1, avisos
         assert "plant_third_party_id" in avisos[0]
         assert "fuera del seeder" in avisos[0]

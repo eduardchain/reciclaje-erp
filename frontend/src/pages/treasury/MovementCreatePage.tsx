@@ -20,6 +20,7 @@ import { effectiveRetentionAmount, isAmountEdit, suggestedRetentionAmount } from
 import { usePermissions } from "@/hooks/usePermissions";
 import { formatCurrency, toLocalDateInput } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
+import { InTransitCard } from "@/components/dispatch-remissions/InTransitCard";
 import type { ThirdPartyTransferCreate } from "@/types/money-movement";
 
 type MovementType = "payment_to_supplier" | "collection_from_client" | "expense" | "service_income" | "transfer" | "capital_injection" | "capital_return" | "commission_payment" | "provision_deposit" | "provision_expense" | "advance_payment" | "advance_collection" | "asset_payment" | "expense_accrual" | "expense_credit_note" | "liability_payment" | "payment_to_generic" | "collection_from_generic" | "tp_transfer" | "tp_adjustment";
@@ -523,6 +524,9 @@ export default function MovementCreatePage() {
                 <EntitySelect value={thirdPartyId} onChange={setThirdPartyId} options={getThirdPartyOptions()} placeholder="Seleccionar..." />
               </div>
             )}
+
+            {/* Lo que ese proveedor ya tiene en camino (fase 3a): informativo, no bloquea nada */}
+            {type === "advance_payment" && thirdPartyId && <InTransitCard supplierId={thirdPartyId} />}
 
             {optionalThirdParty && (
               <div>

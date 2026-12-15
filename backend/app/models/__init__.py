@@ -41,6 +41,15 @@ from .control_dispatch import ControlDispatch, ControlDispatchLine
 from .attachment import Attachment
 from .document_tax import DocumentTax
 from .service_invoice import ServiceInvoice, ServiceInvoiceLine
+from .dispatch_remission import (
+    BillingCompany,
+    DeliveryDestination,
+    DispatchRemission,
+    DispatchRemissionDoubleEntry,
+    DispatchRemissionExemptSale,
+    DispatchRemissionLine,
+    RemissionPrintProduct,
+)
 from .inbound_order import (
     InboundLineAllocation,
     InboundOrder,
@@ -110,6 +119,13 @@ __all__ = [
     "WillardDeliveryLine",
     "ControlDispatch",
     "ControlDispatchLine",
+    "BillingCompany",
+    "DeliveryDestination",
+    "DispatchRemission",
+    "DispatchRemissionDoubleEntry",
+    "DispatchRemissionExemptSale",
+    "RemissionPrintProduct",
+    "DispatchRemissionLine",
     "ServiceInvoice",
     "ServiceInvoiceLine",
     "InboundOrder",

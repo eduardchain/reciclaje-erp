@@ -118,7 +118,7 @@ class TestSigno:
             Terceros=[
                 _tercero("CLI", "Por cobrar", 100, "Cliente", fila=2),
                 _tercero("PROV", "Por pagar", -40, "Proveedor de material", fila=3),
-                _tercero("WILLARD", "Por pagar", -9, L.TIPO_WILLARD, fila=4),
+                _tercero(L.seed.WILLARD_TITULAR, "Por pagar", -9, "Proveedor de material", fila=4),
             ],
             Cuentas=[{"_fila": 2, "nombre": "BBVA", "saldo": 55, "tipo": "Banco",
                       "cuenta": "Cta Cte BBVA", "entra": "Sí"}],
@@ -147,31 +147,50 @@ class TestSigno:
 
 
 # ---------------------------------------------------------------------------
-# T3 — Willard: un solo saldo neto, con las categorias del seeder
+# T3 — Willard (A2/A7 del corte al 30-nov): cada fila es su propio tercero, el
+# Tipo viejo que los sumaba es un error con nombre, y el titular de las cuentas
+# kg se llama como en el libro
 # ---------------------------------------------------------------------------
 
 class TestWillard:
     def _plan(self):
         return _plan(Terceros=[
-            _tercero("WILLARD MAQUILAS", "Por cobrar", 1000, L.TIPO_WILLARD.upper(), fila=2),
-            _tercero("WILLARD", "Por cobrar", 500, "Willard (se suman en un tercero)", fila=3),
-            _tercero("MATERIALES WILLARD", "Por pagar", -900, "Willard (se suman en un tercero)", fila=4),
+            _tercero(L.seed.WILLARD_TITULAR, "Por cobrar", 1000, "Cliente", fila=2),
+            _tercero("MATERIALES WILLARD", "Por pagar", -900, "Proveedor de material", fila=3),
         ])
 
-    def test_se_suman_en_willard_sa(self):
+    def test_cada_fila_es_su_propio_tercero(self):
         plan = self._plan()
-        (w,) = _pasos(plan, "third_party")
-        cats_seeder = dict(L.seed.THIRD_PARTIES)[L.WILLARD]
-        assert w.nombre == L.WILLARD
-        assert w.esperado == Decimal("600")
-        assert w.payload["categorias"] == cats_seeder
-        assert w.rubro == "Cuentas por cobrar"
-        assert w.piezas == {"Cuentas por cobrar": Decimal("1500"), "Cuentas por pagar": Decimal("-900")}
+        assert not plan.errores, plan.errores
+        ps = {p.nombre: p for p in _pasos(plan, "third_party")}
+        assert set(ps) == {L.seed.WILLARD_TITULAR, "MATERIALES WILLARD"}
+        tit, mat = ps[L.seed.WILLARD_TITULAR], ps["MATERIALES WILLARD"]
+        assert (tit.esperado, tit.rubro) == (Decimal("1000"), "Cuentas por cobrar")
+        assert tit.piezas == {"Cuentas por cobrar": Decimal("1000")}
+        assert (mat.esperado, mat.rubro) == (Decimal("-900"), "Cuentas por pagar")
 
-    def test_el_neto_se_explica_en_los_dos_rubros(self):
+    def test_el_neto_no_se_mezcla_entre_rubros(self):
         exp = L.explicar_rubros(self._plan())
-        assert sum(m for _, m in exp["Cuentas por pagar"]) == Decimal("-900")
-        assert sum(m for _, m in exp["Cuentas por cobrar"]) == Decimal("900")
+        assert exp["Cuentas por pagar"] == [] and exp["Cuentas por cobrar"] == []
+
+    def test_el_tipo_viejo_es_error_con_nombre(self):
+        plan = _plan(Terceros=[
+            _tercero("WILLARD", "Por cobrar", 500, "Willard (se suman en un tercero)", fila=7)])
+        (e,) = plan.errores
+        assert "fila 7 (WILLARD)" in e and "ya no existe" in e
+        assert not _pasos(plan, "third_party")
+
+    def test_el_titular_entra_con_el_nombre_y_las_categorias_del_seeder(self):
+        plan = _plan(Terceros=[_tercero("Willard Maquilas y Fletes", "Por cobrar", 1000, "Cliente")])
+        (w,) = _pasos(plan, "third_party")
+        assert w.nombre == L.seed.WILLARD_TITULAR == w.payload["name"]
+        assert w.payload["categorias"] == dict(L.seed.THIRD_PARTIES)[L.seed.WILLARD_TITULAR]
+
+    def test_las_cuentas_kg_y_el_tercero_usan_el_mismo_nombre(self):
+        titulares = {c[4] for c in L.seed.KG_ACCOUNTS if c[4]}
+        assert titulares == {L.seed.WILLARD_TITULAR}
+        assert L.seed.WILLARD_TITULAR in dict(L.seed.THIRD_PARTIES)
+        assert "Willard S.A" not in dict(L.seed.THIRD_PARTIES)
 
     def test_ningun_paso_usa_el_endpoint_de_balance(self):
         """`POST /third-parties/{id}/balance` mueve el saldo sin movimiento y rompe
@@ -221,6 +240,156 @@ class TestRepetidos:
         assert not plan.errores
 
 
+class TestSocioPorPagar:
+    """A1/D8: la seccion nueva del libro va dentro de las cuentas por pagar; el
+    informe muestra el total de Johana de esa seccion en una linea aparte."""
+
+    def _plan(self):
+        return _plan(Terceros=[
+            _tercero("SOCIO A", "Socio por pagar", -300, "Socio", fila=2),
+            _tercero("SOCIO B", "Socio por pagar", -200, "Socio", "No", fila=3),
+            _tercero("PROV", "Por pagar", -40, "Proveedor de material", fila=4),
+        ])
+
+    def test_va_a_cuentas_por_pagar(self):
+        plan = self._plan()
+        assert not plan.errores, plan.errores
+        (a,) = [p for p in _pasos(plan, "third_party") if p.nombre == "SOCIO A"]
+        assert (a.rubro, a.esperado) == ("Cuentas por pagar", Decimal("-300"))
+        (b,) = plan.exclusiones
+        assert (b.nombre, b.rubro, b.monto) == ("SOCIO B", "Cuentas por pagar", Decimal("-200"))
+
+    def test_el_total_de_la_seccion_es_el_de_johana_entren_o_no(self):
+        assert self._plan().socios_por_pagar == Decimal("-500")
+
+    def _texto(self, plan):
+        plan.johana = {r: Decimal("0") for r in L.RUBROS}
+        s = _sistema_que_cuadra(plan)
+        s["balance"] = {"assets": {}, "total_assets": 0, "total_liabilities": 0, "equity": 0}
+        s["balance_corte"] = s["balance"]
+        s["utilidad"] = Decimal("0")
+        texto, _ = L.informe(plan, s, "libro de prueba")
+        return texto
+
+    def test_el_informe_lo_muestra_aparte(self):
+        assert "cuentas por pagar a socios: -500." in self._texto(self._plan())
+
+    def test_sin_la_seccion_no_hay_linea(self):
+        plan = _plan(Terceros=[_tercero("PROV", "Por pagar", -40, "Proveedor de material")])
+        assert plan.socios_por_pagar is None
+        assert "cuentas por pagar a socios" not in self._texto(plan)
+
+
+class TestFilasEnCero:
+    """C3 de QA 1: una fila de Inventario con un 0 escrito se salta antes de
+    validar «¿Entra?» y el material. La hoja que sale de B las trae con
+    decisiones del corte anterior."""
+
+    def test_un_cero_escrito_se_salta_con_aviso(self):
+        plan = _plan(Inventario=[
+            _inv("BAT-G07", "Circunvalar", 0, 20158, entra="Ver hoja Entradas", fila=3),
+            _inv("EST-PLA", "Exportaciones por liquidar", 0, 115000, fila=4),
+            _inv("PLO-LIN", "Juan Mina", "0", 5543, entra="No", fila=5),
+            _inv("PLO-RET", "Juan Mina", 10, 7, fila=6),
+        ])
+        assert not plan.errores, plan.errores
+        assert not plan.exclusiones
+        assert [p.nombre for p in _pasos(plan, "increase")] == ["PLO-RET @ Juan Mina"]
+        (aviso,) = [a for a in plan.avisos if "cantidad 0" in a]
+        assert aviso.startswith("Inventario: 3 filas en cantidad 0")
+
+    def test_un_negativo_sigue_fallando(self):
+        # El mismo par que arriba pero en -2: no se salta y cae con el error de A4.
+        plan = _plan(Inventario=[
+            _inv("BAT-G07", "Circunvalar", 0, 20158, entra="Ver hoja Entradas", fila=3),
+            _inv("BAT-G07", "Circunvalar", -2, 20158, entra="Ver hoja Entradas", fila=4),
+        ])
+        (e,) = plan.errores
+        assert "Inventario fila 4" in e and "«Ver hoja Entradas» ya no existe" in e
+
+    @pytest.mark.parametrize("vacia", [None, "", "-"])
+    def test_una_celda_vacia_sigue_como_antes(self, vacia):
+        # a_decimal la lee como 0 desde la ronda 1: no se salta, y con un material
+        # que no existe falla igual que siempre.
+        plan = _plan(Inventario=[_inv("EST-PLA", "Juan Mina", vacia, 1, fila=7)])
+        (e,) = plan.errores
+        assert "fila 7" in e and "no está en el seeder" in e
+        assert not [a for a in plan.avisos if "cantidad 0" in a]
+
+
+class TestConciliacionCorte30Nov:
+    """C2 de QA 1: la conciliacion por rubro con un grupo de neto negativo (A3) y
+    una fila «socio por pagar» (A1), pura: el sistema sale de lo que la carga
+    dejaria, y el balance se arma a mano con la misma cuenta."""
+
+    def _plan(self):
+        plan = _plan(
+            Terceros=[
+                _tercero("SOCIO A", "Socio por pagar", -500, "Socio", fila=2),
+                _tercero("PROV", "Por pagar", -40, "Proveedor de material", fila=3),
+                # Adenda 1 de la matriz (P12): el rubro de la seccion pesa en las
+                # EXCLUSIONES. Una fila de socio en «No» tiene que explicarse en
+                # Cuentas por pagar; con el rubro equivocado, la conciliacion falla.
+                _tercero("SOCIO B", "Socio por pagar", -200, "Socio", "No", fila=4),
+            ],
+            Inventario=[
+                _inv("SCR-LSB", "Circunvalar", -14, 1950, fila=2),
+                _inv("PLO-RET", "Juan Mina", 10, 7, fila=3),
+            ],
+        )
+        assert not plan.errores, plan.errores
+        plan.johana = {r: Decimal("0") for r in L.RUBROS}
+        plan.johana["Inventario"] = Decimal("-27300") + Decimal("70")   # lo que Johana suma
+        plan.johana["Cuentas por pagar"] = Decimal("-740")             # socios (500 + 200) + proveedor
+        return plan
+
+    def _informe(self, plan):
+        s = _sistema_que_cuadra(plan)
+        pasivo = -sum(p.esperado for p in _pasos(plan, "third_party") if p.esperado < 0)
+        assert pasivo == Decimal("27840")  # socio 500 + proveedor 40 + INVENTARIO POR LIQUIDAR 27.300
+        s["balance"] = {"assets": {"inventory": 70}, "total_assets": 70,
+                        "total_liabilities": float(pasivo), "equity": 70 - float(pasivo)}
+        s["balance_corte"] = s["balance"]
+        s["utilidad"] = Decimal("0")
+        return L.informe(plan, s, "libro de prueba")
+
+    @staticmethod
+    def _fila(texto, rubro):
+        (linea,) = [x for x in texto.splitlines() if x.startswith(f"| {rubro} |")]
+        return linea
+
+    def test_inventario_y_cuentas_por_pagar_cuadran(self):
+        texto, fallas = self._informe(self._plan())
+        assert fallas == 0, texto
+        assert self._fila(texto, "Inventario").endswith("| -27.300 | 0 |")
+        assert self._fila(texto, "Cuentas por pagar").endswith("| 27.100 | 0 |")  # 27.300 - 200
+        assert "cuentas por pagar a socios: -700." in texto
+
+    def test_control_sin_la_otra_punta_falla_en_cuentas_por_pagar(self):
+        # Sin `en_el_sistema`, la exclusion explica el Inventario pero no el pasivo
+        # que la carga crea: exactamente 1 falla, y es Cuentas por pagar.
+        plan = self._plan()
+        for e in plan.exclusiones:
+            if e.motivo.endswith(L.MOTIVO_POR_LIQUIDAR):
+                e.en_el_sistema = None
+        texto, fallas = self._informe(plan)
+        assert fallas == 1, texto
+        assert self._fila(texto, "Inventario").endswith("| 0 |")
+        assert self._fila(texto, "Cuentas por pagar").endswith("| 27.300 |")
+
+    def test_control_con_el_signo_invertido_fallan_las_dos_puntas(self):
+        # Con el signo de la exclusion invertido, las dos puntas quedan mal:
+        # Inventario y Cuentas por pagar, cada una con el doble.
+        plan = self._plan()
+        for e in plan.exclusiones:
+            if e.motivo.endswith(L.MOTIVO_POR_LIQUIDAR):
+                e.monto = -e.monto
+        texto, fallas = self._informe(plan)
+        assert fallas == 2, texto
+        assert self._fila(texto, "Inventario").endswith("| -54.600 |")
+        assert self._fila(texto, "Cuentas por pagar").endswith("| 54.600 |")
+
+
 # ---------------------------------------------------------------------------
 # T6 — inventario: agrupa, conserva el valor, y no carga netos <= 0
 # ---------------------------------------------------------------------------
@@ -239,13 +408,41 @@ class TestInventario:
         assert p.payload["reason"] == L.MARCADOR
         assert p.payload["reason"].startswith("Carga inicial migracion")
 
-    def test_neto_negativo_va_a_exclusion(self):
-        plan = _plan(Inventario=[
+    def _por_liquidar(self):
+        # Dos grupos con neto <= 0 (uno de dos filas que netean -3) y uno positivo.
+        return _plan(Inventario=[
             _inv("SCR-LSB", "Circunvalar", -14, 1950, fila=2),
+            _inv("PLO-LIN", "Juan Mina", 5, 100, fila=3),
+            _inv("PLO-LIN", "Juan Mina", -8, 100, fila=4),
+            _inv("PLO-RET", "Juan Mina", 10, 7, fila=5),
         ])
-        assert not _pasos(plan, "increase")
-        (e,) = plan.exclusiones
-        assert e.monto == Decimal("-27300") and "negativo" in e.motivo
+
+    def test_neto_negativo_va_a_inventario_por_liquidar(self):
+        """A3 (12-nov: «no llevamos inventario negativo»): el grupo no entra como
+        entrada; su valor nace como pasivo en la fase saldos, por la suma."""
+        plan = self._por_liquidar()
+        assert not plan.errores, plan.errores
+        assert [p.nombre for p in _pasos(plan, "increase")] == ["PLO-RET @ Juan Mina"]
+        excl = sorted(plan.exclusiones, key=lambda e: e.fila)
+        assert [e.monto for e in excl] == [Decimal("-27300"), Decimal("-300")]
+        assert all(e.motivo.endswith(L.MOTIVO_POR_LIQUIDAR) and e.en_el_sistema == "Cuentas por pagar"
+                   for e in excl)
+        (t,) = _pasos(plan, "third_party")
+        assert (t.fase, t.nombre, t.rubro) == ("saldos", L.INVENTARIO_POR_LIQUIDAR, "Cuentas por pagar")
+        assert t.esperado == Decimal("-27600") == Decimal(t.payload["initial_balance"])
+        assert t.payload["categorias"] == ["Pasivo"]
+        (cruce,) = [c for c in plan.cruces if L.INVENTARIO_POR_LIQUIDAR in c[0]]
+        assert cruce[1] == cruce[2] == Decimal("-27600")
+
+    def test_el_pasivo_explica_las_dos_puntas(self):
+        exp = L.explicar_rubros(self._por_liquidar())
+        assert sum(m for d, m in exp["Inventario"] if L.MOTIVO_POR_LIQUIDAR in d) == Decimal("-27600")
+        assert sum(m for _, m in exp["Cuentas por pagar"]) == Decimal("27600")
+
+    def test_sin_netos_negativos_no_hay_pasivo(self):
+        plan = _plan(Inventario=[_inv("PLO-RET", "Juan Mina", 10, 7)])
+        assert not _pasos(plan, "third_party")
+        assert not [c for c in plan.cruces if L.INVENTARIO_POR_LIQUIDAR in c[0]]
 
     def test_ver_hoja_kilos_es_exclusion_con_su_motivo(self):
         plan = _plan(Inventario=[_inv("PB POSC", "", -10, 4043, entra="Ver hoja Kilos", fila=2)])
@@ -258,45 +455,31 @@ def _entrada(numero, material, cantidad, bodega="Circunvalar", fila=2, fecha="13
             "cantidad": cantidad, "material": material, "bodega": bodega}
 
 
-class TestComprasPorLiquidar:
-    """La compra sin liquidar ya esta en la bodega de Johana pero todavia no en el
-    sistema: se descuenta de su bodega y la entrada abierta la suma al liquidarse.
-    Cargarla bruta la contaria dos veces."""
+class TestSinEntradas:
+    """A4 (Q-90, 12-nov): ya no se abren Entradas. La pestana es opcional y tiene
+    que ir vacia; «Ver hoja Entradas» en el inventario ya no existe."""
 
-    def _plan(self, cant_entrada=2, bodega_fila="Circunvalar"):
-        return _plan(
-            Inventario=[
-                _inv("BAT-G07", "Circunvalar", 698, 20158, fila=2),
-                _inv("BAT-G07", bodega_fila, -2, 20158, entra="Ver hoja Entradas", fila=3,
-                     ubic="COMPRAS POR LIQUIDAR"),
-            ],
-            **{"Entradas por liquidar": [_entrada(14744, "BAT-G07", cant_entrada)]},
-        )
+    def test_una_fila_en_la_pestana_es_error(self):
+        plan = _plan(**{"Entradas por liquidar": [_entrada(14744, "BAT-G07", 2)]})
+        (e,) = plan.errores
+        assert "Entradas fila 2 (14744)" in e and "ya no se abren Entradas" in e
 
-    def test_se_descuenta_de_su_bodega_y_no_es_exclusion(self):
-        plan = self._plan()
-        assert not plan.errores, plan.errores
-        (inc,) = _pasos(plan, "increase")
-        assert Decimal(inc.payload["quantity"]) == Decimal("696")
-        assert inc.esperado == Decimal(696 * 20158)
-        assert not plan.exclusiones
-        (cruce,) = [c for c in plan.cruces if "Compra sin liquidar" in c[0]]
-        assert cruce[1] == cruce[2] == Decimal("2")
-        (ent,) = _pasos(plan, "inbound_order")
-        assert ent.payload["lineas"] == [{"codigo": "BAT-G07", "quantity": "2.000"}]
+    def test_ver_hoja_entradas_en_inventario_es_error(self):
+        plan = _plan(Inventario=[_inv("BAT-G07", "Circunvalar", -2, 20158, entra="Ver hoja Entradas", fila=3)])
+        (e,) = plan.errores
+        assert "Inventario fila 3" in e and "«Ver hoja Entradas» ya no existe" in e
+        assert not plan.exclusiones and not _pasos(plan, "third_party")
 
-    def test_inventario_y_entradas_que_no_cuadran_es_error(self):
-        plan = self._plan(cant_entrada=3)
-        assert any("Inventario descuenta 2 y Entradas abre 3" in e for e in plan.errores)
+    def test_el_libro_sin_la_pestana_se_lee(self, tmp_path):
+        libro = L.leer_libro(str(_xlsx(tmp_path, sin_pestanas=("Entradas por liquidar",))))
+        assert libro["Entradas por liquidar"] == []
 
-    def test_entrada_sin_su_fila_en_inventario_es_error(self):
-        plan = _plan(**{"Entradas por liquidar": [_entrada(1, "BAT-G3", 1)]})
-        assert any("Inventario descuenta 0 y Entradas abre 1" in e for e in plan.errores)
+    def test_otra_pestana_sigue_siendo_obligatoria(self, tmp_path):
+        with pytest.raises(L.ErrorDeLibro, match="Falta la pestaña «Cuentas»"):
+            L.leer_libro(str(_xlsx(tmp_path, sin_pestanas=("Cuentas",))))
 
-    def test_fila_sin_bodega_es_error(self):
-        plan = self._plan(bodega_fila="")
-        assert any("no se sabe de qué bodega descontar" in e for e in plan.errores)
 
+class TestMateriales:
     def test_material_desconocido_o_crear_es_error(self):
         plan = _plan(Inventario=[
             _inv("NO-EXISTE", "Circunvalar", 1, 1, fila=2),
@@ -304,12 +487,127 @@ class TestComprasPorLiquidar:
         ])
         assert len(plan.errores) == 2
 
-    def test_material_nuevo_crea_categoria_y_material(self):
-        plan = _plan(Inventario=[_inv("EST-PLA", "Juan Mina", 10, 115000)])
-        assert [p.nombre for p in _pasos(plan, "material")] == ["EST-PLA"]
-        assert [p.nombre for p in _pasos(plan, "material_category")] == ["Estaño"]
+    def test_material_nuevo_de_categoria_del_seeder(self):
+        plan = _plan(Inventario=[_inv("ABS-TRI", "Juan Mina", 10, 1000)])
+        assert [p.nombre for p in _pasos(plan, "material")] == ["ABS-TRI"]
+        assert not _pasos(plan, "material_category")  # «Plomo» la siembra el seeder
         (m,) = _pasos(plan, "material")
         assert m.payload["perfil"]["lead_product"] == "none"
+
+    def test_los_que_el_libro_ya_no_trae_salen(self):
+        assert not {"PLO-ANT", "EST-PLA", "ESC-EST"} & set(L.MATERIALES_NUEVOS)
+
+    def _resto(self, codigos_extra=(), cats_extra=()):
+        gets = _org_provisionada()
+        codigos = [m[0] for m in L.seed.MATERIALS] + list(codigos_extra)
+        gets["/materials"] = {"items": [{"code": c, "id": _uid(c)} for c in codigos], "total": len(codigos)}
+        cats = list(L.seed.MATERIAL_CATEGORIES) + list(cats_extra)
+        gets["/material-categories"] = {"items": [{"name": c, "id": _uid(c)} for c in cats], "total": len(cats)}
+        return FakeApiUuid(gets)
+
+    def test_aplicar_no_crea_un_material_que_ya_existe(self):
+        """A5: en la SAC nueva el clonado trae el material con SU perfil y SU
+        formula; la carga no lo crea ni lo toca, y usa su id."""
+        api = self._resto(codigos_extra=["ABS-TRI"])
+        L.aplicar(_plan(Inventario=[_inv("ABS-TRI", "Juan Mina", 10, 1000)]), "resto", api)
+        assert not [p for p, _ in api.posts if p == "/materials/"]
+        assert not [p for p, _ in api.puts if p.startswith("/material-kg-profiles/")]
+        (inc,) = [b for p, b in api.posts if p == "/inventory/adjustments/increase"]
+        assert inc["material_id"] == _uid("ABS-TRI")
+
+    def test_aplicar_crea_el_que_falta(self):
+        # Control positivo del anterior: sin el material, se crea con su perfil.
+        api = self._resto()
+        L.aplicar(_plan(Inventario=[_inv("ABS-TRI", "Juan Mina", 10, 1000)]), "resto", api)
+        assert [b["code"] for p, b in api.posts if p == "/materials/"] == ["ABS-TRI"]
+        assert len([p for p, _ in api.puts if p.startswith("/material-kg-profiles/")]) == 1
+
+    def test_aplicar_no_crea_una_categoria_que_ya_existe(self, monkeypatch):
+        monkeypatch.setitem(L.MATERIALES_NUEVOS, "TST-NUE", ("MATERIAL DE PRUEBA", "Categoria de prueba"))
+        plan = _plan(Inventario=[_inv("TST-NUE", "Juan Mina", 1, 1)])
+        assert [p.nombre for p in _pasos(plan, "material_category")] == ["Categoria de prueba"]
+        api = self._resto(cats_extra=["Categoria de prueba"])
+        L.aplicar(plan, "resto", api)
+        assert not [p for p, _ in api.posts if p == "/material-categories/"]
+        (mat,) = [b for p, b in api.posts if p == "/materials/"]
+        assert mat["category_id"] == _uid("Categoria de prueba")
+
+    def test_categoria_escrita_distinto_no_se_duplica(self, monkeypatch):
+        """Barrido de la ronda 1b (pieza C): el clonado copia la categoria con el
+        nombre de prod; el libro la escribe distinto. Se reconoce por clave."""
+        monkeypatch.setitem(L.MATERIALES_NUEVOS, "TST-NUE", ("MATERIAL DE PRUEBA", "Categoría De Prueba"))
+        plan = _plan(Inventario=[_inv("TST-NUE", "Juan Mina", 1, 1)])
+        api = self._resto(cats_extra=["CATEGORIA DE PRUEBA"])
+        L.aplicar(plan, "resto", api)
+        assert not [p for p, _ in api.posts if p == "/material-categories/"]
+        (mat,) = [b for p, b in api.posts if p == "/materials/"]
+        assert mat["category_id"] == _uid("CATEGORIA DE PRUEBA")
+
+    @staticmethod
+    def _con_activo():
+        return _plan(**{"Activos fijos": [_activo()]})
+
+    def _con_depreciacion(self, **campos):
+        api = self._resto()
+        cat = {"name": "DEPRECIACION", "id": _uid("dep-prod"), "parent_id": None,
+               "is_direct_expense": False, "is_active": True, **campos}
+        api.gets["/expense-categories"] = {"items": [cat], "total": 1}
+        return api
+
+    def test_depreciacion_que_ya_existe_se_reusa_y_el_activo_la_lleva(self):
+        """Ronda 1b: el clonado copio «Depreciación» de prod. No se crea otra, y
+        el activo queda con el id de la que existe (cat_dep, QA 1)."""
+        plan = self._con_activo()
+        assert _pasos(plan, "expense_category")
+        api = self._con_depreciacion()
+        L.aplicar(plan, "resto", api)
+        assert not [p for p, _ in api.posts if p == "/expense-categories/"]
+        (act,) = [b for p, b in api.posts if p == "/fixed-assets/"]
+        assert act["expense_category_id"] == _uid("dep-prod")
+
+    def test_depreciacion_que_falta_se_crea_y_el_activo_la_lleva(self):
+        # Control positivo del anterior
+        api = self._resto()
+        L.aplicar(self._con_activo(), "resto", api)
+        (pos,) = [i for i, (p, _) in enumerate(api.posts) if p == "/expense-categories/"]
+        (act,) = [b for p, b in api.posts if p == "/fixed-assets/"]
+        assert act["expense_category_id"] == _uid(f"/expense-categories/{pos + 1}")
+
+    @pytest.mark.parametrize("campos", [{"parent_id": "otro"}, {"is_direct_expense": True},
+                                        {"is_active": False}])
+    def test_depreciacion_con_otra_forma_detiene_sin_escribir(self, campos):
+        api = self._con_depreciacion(**campos)
+        with pytest.raises(SystemExit, match="raíz, indirecta"):
+            L.aplicar(self._con_activo(), "resto", api)
+        assert not [p for p, _ in api.posts if p in ("/expense-categories/", "/fixed-assets/")]
+
+    def test_dos_depreciaciones_detienen(self):
+        api = self._con_depreciacion()
+        api.gets["/expense-categories"]["items"].append(
+            {"name": "Depreciación", "id": _uid("otra"), "parent_id": None, "is_direct_expense": False})
+        with pytest.raises(SystemExit, match="2 categorías de gasto"):
+            L.aplicar(self._con_activo(), "resto", api)
+
+    def test_material_inactivo_en_la_org_detiene_sin_escribir(self):
+        """El clonado copia de baja los codigos obsoletos de prod; el libro no
+        puede cargar inventario sobre uno de esos (pregunta de QA 2)."""
+        api = self._resto()
+        for m in api.gets["/materials"]["items"]:
+            if m["code"] == "PLO-LIN":
+                m["is_active"] = False
+        plan = _plan(Inventario=[_inv("PLO-LIN", "Juan Mina", 10, 5543)])
+        assert not _pasos(plan, "material")  # del seeder: solo el increase lo nombra
+        with pytest.raises(SystemExit, match="PLO-LIN esta inactivo"):
+            L.aplicar(plan, "resto", api)
+        assert api.posts == [] and api.puts == []
+
+    def test_tercero_o_cuenta_en_resto_detiene(self):
+        plan = _plan(Inventario=[_inv("PLO-LIN", "Juan Mina", 10, 5543)])
+        plan.pasos.append(L.Paso("resto", "third_party", "X", {"categorias": []}, origen="Terceros fila 9"))
+        api = self._resto()
+        with pytest.raises(SystemExit, match="third_party «X»"):
+            L.aplicar(plan, "resto", api)
+        assert api.posts == []
 
     def test_bodega_de_transito_no_recibe_carga(self):
         plan = _plan(Inventario=[_inv("PLO-LIN", "Juan Mina - Transito", 10, 1)])
@@ -420,7 +718,7 @@ class TestCategorias:
 # T9 — se lee por encabezado: una columna que falta detiene y se nombra
 # ---------------------------------------------------------------------------
 
-def _xlsx(tmp_path, quitar=None):
+def _xlsx(tmp_path, quitar=None, sin_pestanas=()):
     from openpyxl import Workbook
 
     wb = Workbook()
@@ -443,6 +741,8 @@ def _xlsx(tmp_path, quitar=None):
                                   "Cantidad", "Material en el sistema", "Bodega en el sistema"],
     }
     for nombre, cols in encabezados.items():
+        if nombre in sin_pestanas:
+            continue
         ws = wb.create_sheet(nombre)
         ws.append([c for c in cols if c != quitar])
     wb.create_sheet("Kilos").append(["Cuenta en plomo del sistema", "Qué es", "Kilos"])
@@ -740,17 +1040,13 @@ class TestFechas:
             Inventario=[
                 _inv("PLO-LIN", "Juan Mina", 10, 5, fila=2),
                 _inv("BAT-G3", "Circunvalar", 5, 46361, fila=3),
-                _inv("BAT-G3", "Circunvalar", -1, 46361, entra="Ver hoja Entradas", fila=4),
             ],
             Kilos=[
                 {"_fila": 2, "etiqueta": "Willard baterías (Circunvalar)", "valores": [None, 100]},
                 {"_fila": 3, "etiqueta": "Intersede, etapa horno", "valores": [None, 7]},
                 {"_fila": 4, "etiqueta": "Precio ($ por kg)", "valores": [None, 4043]},
             ],
-            **{"Activos fijos": [_activo()],
-               "Entradas por liquidar": [{"_fila": 2, "numero": 13586, "fecha": "08/01/2019",
-                                          "origen": "GREENLOOP", "cantidad": 1,
-                                          "material": "BAT-G3", "bodega": "Circunvalar"}]},
+            **{"Activos fijos": [_activo()]},
         )
         assert not plan.errores, plan.errores
         fechas = {}
@@ -763,7 +1059,6 @@ class TestFechas:
             "kg_movement": {"2020-01-31"},
             "lead_price": {"2020-01-31"},
             "fixed_asset": {"2020-01-31"},
-            "inbound_order": {"2019-01-08"},  # la entrada conserva su fecha propia
         }
 
     def test_kilos_valora_la_deuda_con_willard_y_cruza_con_inventario(self):
@@ -840,7 +1135,6 @@ import uuid  # noqa: E402
 
 from app.schemas.expense_category import ExpenseCategoryCreate  # noqa: E402
 from app.schemas.fixed_asset import FixedAssetCreate  # noqa: E402
-from app.schemas.inbound_order import InboundOrderCreate  # noqa: E402
 from app.schemas.inventory_adjustment import IncreaseCreate  # noqa: E402
 from app.schemas.kg_ledger import KgLedgerMovementManualCreate  # noqa: E402
 from app.schemas.lead_market_price import LeadMarketPriceCreate  # noqa: E402
@@ -862,7 +1156,6 @@ CONTRATO = {
     "/kg-ledger/movements": KgLedgerMovementManualCreate,
     "/lead-market-prices": LeadMarketPriceCreate,
     "/fixed-assets/": FixedAssetCreate,
-    "/inbound-orders": InboundOrderCreate,
 }
 
 
@@ -897,15 +1190,15 @@ def _plan_completo():
     return _plan(
         Terceros=[
             _tercero("CLI", "Por cobrar", 100, "Cliente", nit="900.1", fila=2),
-            _tercero("WILLARD", "Por pagar", -9, L.TIPO_WILLARD, fila=3),
+            _tercero(L.seed.WILLARD_TITULAR, "Por pagar", -9, "Proveedor de material", fila=3),
         ],
         Cuentas=[{"_fila": 2, "nombre": "BBVA", "saldo": 55, "tipo": "Banco",
                   "cuenta": "Cta Cte BBVA", "entra": "Sí"}],
         Inventario=[
             _inv("PLO-LIN", "Juan Mina", 10, 5543, fila=2),
-            _inv("EST-PLA", "Juan Mina", 3, 115000, fila=3),
+            _inv("TST-NUE", "Juan Mina", 3, 115000, fila=3),
             _inv("BAT-G3", "Circunvalar", 5, 46361, fila=4),
-            _inv("BAT-G3", "Circunvalar", -1, 46361, entra="Ver hoja Entradas", fila=5),
+            _inv("SCR-LSB", "Circunvalar", -14, 1950, fila=5),  # A3: INVENTARIO POR LIQUIDAR
         ],
         Kilos=[
             {"_fila": 2, "etiqueta": "Willard baterías (Circunvalar)", "valores": [None, 100]},
@@ -913,12 +1206,18 @@ def _plan_completo():
             {"_fila": 4, "etiqueta": "Precio ($ por kg)", "valores": [None, 4043]},
         ],
         **{"Créditos": [_credito("BANCO X", capital=500), _credito("INT X", intereses=7, fila=3)],
-           "Activos fijos": [_activo(), _activo(fecha=date(2019, 5, 1), vida=60) | {"nombre": "MOLINO", "_fila": 3}],
-           "Entradas por liquidar": [_entrada(13586, "BAT-G3", 1)]},
+           "Activos fijos": [_activo(), _activo(fecha=date(2019, 5, 1), vida=60) | {"nombre": "MOLINO", "_fila": 3}]},
     )
 
 
 class TestContratoConElBackend:
+    @pytest.fixture(autouse=True)
+    def _material_de_categoria_nueva(self, monkeypatch):
+        # Los MATERIALES_NUEVOS de hoy son todos de «Plomo», que el seeder ya
+        # siembra: sin esto nadie recorre el camino que crea una categoria de
+        # material y su contrato quedaria sin probar.
+        monkeypatch.setitem(L.MATERIALES_NUEVOS, "TST-NUE", ("MATERIAL DE PRUEBA", "Categoria de prueba"))
+
     def _enviado(self):
         plan = _plan_completo()
         assert not plan.errores, plan.errores
@@ -1054,3 +1353,17 @@ class TestMarcaDeMuestra:
     def test_sin_muestra_nada_cambia(self):
         a = self._activo(False)
         assert a.nombre == "CAMION" and "MUESTRA" not in a.payload["notes"]
+
+    def _avisos(self, muestra):
+        activos = [_activo(fecha=date(2019, 5, 1), vida=60),
+                   _activo(fecha=date(2019, 5, 1), vida=60) | {"nombre": "MOLINO", "_fila": 3}]
+        plan = L.armar_plan(_libro(**{"Activos fijos": activos}), CORTE, ensayo=False, muestra=muestra)
+        return [a for a in plan.avisos if "MUESTRA" in a]
+
+    def test_el_aviso_cuenta_los_marcados(self):
+        """A6: la cuenta sale de los pasos marcados, no de las filas del libro."""
+        (aviso,) = self._avisos(True)
+        assert aviso.startswith("Activos fijos: 2 van marcados «(MUESTRA)»")
+
+    def test_sin_muestra_no_hay_aviso(self):
+        assert self._avisos(False) == []

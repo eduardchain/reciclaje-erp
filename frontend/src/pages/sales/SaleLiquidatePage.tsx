@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, CreditCard, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,6 +21,9 @@ import { formatCurrency, formatDate, formatWeight } from "@/utils/formatters";
 import { usePermissions } from "@/hooks/usePermissions";
 import type { SaleCommissionCreate } from "@/types/sale";
 import { useOrgSettings } from "@/hooks/useOrgSettings";
+import { useRemission } from "@/hooks/useDispatchRemissions";
+import { prefillSaleReceived, type SalePrefill } from "@/utils/remissionLiquidation";
+import { buildRoute, ROUTES } from "@/utils/constants";
 import {
   DocumentTaxesCard, buildTaxPayload, taxNetDelta, taxRowsValid,
 } from "@/components/shared/DocumentTaxesCard";
@@ -76,9 +79,26 @@ export default function SaleLiquidatePage() {
   // Fecha de liquidacion SIN default: el liquidador debe elegirla conscientemente
   // (evita back-dating silencioso a la fecha del documento). Ver retro-fechado.
 
+  // Desde una remisión de despacho (`?remission=`): la cantidad recibida (#18)
+  // se precarga con la de la remisión. Sin el parámetro no se pide nada nuevo.
+  const [searchParams] = useSearchParams();
+  const remissionId = searchParams.get("remission");
+  const { data: remission, isError: remissionError } = useRemission(remissionId ?? undefined);
+  const [prefill, setPrefill] = useState<SalePrefill | null>(null);
+  const waitingRemission = !!remissionId && !remission && !remissionError;
+  const backRoute = remissionId
+    ? buildRoute(ROUTES.DISPATCH_REMISSION_DETAIL, { id: remissionId })
+    : `/sales/${id}`;
+
   // Inicializar líneas y comisiones desde la venta cargada
   useEffect(() => {
-    if (sale && lines.length === 0) {
+    if (sale && lines.length === 0 && !waitingRemission) {
+      const fromRemission = !remission
+        ? null
+        : remission.sale?.id === sale.id
+          ? prefillSaleReceived(sale.lines, remission.lines)
+          : ({ ok: false, reason: "La remisión no tiene amarrada esta venta." } as const);
+      setPrefill(fromRemission);
       setLines(
         sale.lines.map((line) => {
           let price = line.unit_price;
@@ -93,7 +113,7 @@ export default function SaleLiquidatePage() {
             material_code: line.material_code,
             material_unit: line.material_unit,
             quantity: line.quantity,
-            received_quantity: line.quantity,
+            received_quantity: (fromRemission?.ok ? fromRemission.received[line.id] : undefined) ?? line.quantity,
             unit_price: price,
             unit_cost: line.unit_cost,
           };
@@ -113,7 +133,7 @@ export default function SaleLiquidatePage() {
         );
       }
     }
-  }, [sale, getSuggestedPrice, lines.length, materials]);
+  }, [sale, getSuggestedPrice, lines.length, materials, remission, waitingRemission]);
 
   // Redirigir si la venta no es liquidable
   useEffect(() => {
@@ -228,7 +248,7 @@ export default function SaleLiquidatePage() {
             : {}),
         },
       },
-      { onSuccess: () => navigate(`/sales/${id}`) },
+      { onSuccess: () => navigate(backRoute) },
     );
   };
 
@@ -251,11 +271,32 @@ export default function SaleLiquidatePage() {
         title={`Liquidar Venta #${sale.sale_number}`}
         description={`Cliente: ${sale.customer_name} | Fecha: ${formatDate(sale.date)}`}
       >
-        <Button variant="outline" onClick={() => navigate(`/sales/${id}`)}>
+        <Button variant="outline" onClick={() => navigate(backRoute)}>
           <ArrowLeft className="h-4 w-4 mr-2" />
           Volver
         </Button>
       </PageHeader>
+
+      {remissionId && (
+        <div className="rounded-md border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900 space-y-1">
+          {remissionError ? (
+            <p className="text-red-700">No se pudo leer la remisión: escriba la cantidad recibida.</p>
+          ) : !prefill ? (
+            <p>Cargando la remisión…</p>
+          ) : !prefill.ok ? (
+            <p className="text-amber-800">{prefill.reason} No se precargó la cantidad recibida.</p>
+          ) : (
+            <>
+              <p>Cantidad recibida precargada desde la remisión {remission?.doc_type} {remission?.number}.</p>
+              {prefill.skipped.length > 0 && (
+                <p className="text-amber-800">
+                  Sin peso recibido en la remisión (queda la cantidad de la venta): {prefill.skipped.join(", ")}.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {/* Info resumida */}
       <Card className="shadow-sm border-t-[3px] border-t-amber-400">
@@ -609,7 +650,7 @@ export default function SaleLiquidatePage() {
       {/* Acciones */}
       <div className="sticky bottom-0 bg-white/95 backdrop-blur-sm border-t border-slate-100 py-4 -mx-3 px-3 md:-mx-6 md:px-6 mt-6 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="flex flex-col sm:flex-row sm:justify-end gap-2">
-          <Button variant="outline" onClick={() => navigate(`/sales/${id}`)} className="w-full sm:w-auto">
+          <Button variant="outline" onClick={() => navigate(backRoute)} className="w-full sm:w-auto">
             Cancelar
           </Button>
           <Button

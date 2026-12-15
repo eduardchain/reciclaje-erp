@@ -260,12 +260,13 @@ class Mundo:
     MAT: object
     _por_ruta: dict = field(default_factory=dict)
 
-    def por_ruta(self, perm: str, cuentas=("K1",)) -> dict:
-        """Usuario con EXACTAMENTE el permiso de la ruta (R3) y sus cuentas."""
+    def por_ruta(self, perm: str | tuple, cuentas=("K1",)) -> dict:
+        """Usuario con EXACTAMENTE los permisos de la ruta (R3) y sus cuentas."""
         key = (perm, tuple(cuentas))
         if key not in self._por_ruta:
             tag = f"ruta_{len(self._por_ruta)}"
-            role = _role(self.db, self.org.id, tag, [perm])
+            codes = [perm] if isinstance(perm, str) else list(perm)
+            role = _role(self.db, self.org.id, tag, codes)
             _, headers = _member(self.db, self.org.id, tag, role.id,
                                  accounts=[getattr(self, c).id for c in cuentas])
             self.db.commit()
@@ -419,7 +420,7 @@ def _mm_body(kind: str) -> Callable:
 
 @dataclass
 class Ruta:
-    perm: str
+    perm: str | tuple              # tupla cuando la ruta exige varios (crear y liquidar a la vez)
     # prep(m) arma lo que la ruta necesita y devuelve req(acc) -> (metodo, url, kwargs)
     prep: Callable
     por_id: bool = False          # ruta por id de movimiento: K3 da 404 por C1 antes del listener
@@ -607,9 +608,9 @@ RUTAS: dict[str, Ruta] = {
                                  "files": {"file": ("otro.pdf", PDF, "application/pdf")}}),
                              por_id=True),
     # purchases (2), sales (2), scheduled-expenses (1)
-    "purchase_create": Ruta("purchases.create", _prep_purchase_create),
+    "purchase_create": Ruta(("purchases.create", "purchases.liquidate"), _prep_purchase_create),
     "purchase_liquidate": Ruta("purchases.liquidate", _prep_purchase_liquidate),
-    "sale_create": Ruta("sales.create", _prep_sale_create),
+    "sale_create": Ruta(("sales.create", "sales.liquidate"), _prep_sale_create),
     "sale_liquidate": Ruta("sales.liquidate", _prep_sale_liquidate),
     "scheduled_create": Ruta("treasury.manage_expenses", _prep_scheduled),
 }

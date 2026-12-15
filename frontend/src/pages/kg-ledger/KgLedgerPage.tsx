@@ -188,13 +188,13 @@ export default function KgLedgerPage() {
 
       {/* KPIs por tipo */}
       {summaryLoading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           {Array.from({ length: 4 }).map((_, i) => (
             <Skeleton key={i} className="h-[100px] rounded-lg" />
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <KpiCard label="Willard" metric={asMetric(summary?.total_willard_kg ?? 0)} icon={<Scale className="h-4 w-4" />} accentColor="sky" formatValue={(n) => formatWeight(n)} />
           <KpiCard label="Intersede" metric={asMetric(summary?.total_intersede_kg ?? 0)} icon={<Warehouse className="h-4 w-4" />} accentColor="violet" formatValue={(n) => formatWeight(n)} />
           {/* #107 D1: horno y crisol NO son cuentas aparte (las tarjetas de #103 D8

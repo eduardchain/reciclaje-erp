@@ -56,7 +56,8 @@ export function useThirdParties(
     sort_dir?: "asc" | "desc";
     collector_id?: string;
   },
-  options?: { staleTime?: number }
+  // `enabled` (Q-84): opcional; sin él la consulta corre como siempre
+  options?: { staleTime?: number; enabled?: boolean }
 ) {
   // skip/limit/sort_by/sort_dir son opcionales: el listado de Terceros pasa los
   // suyos (paginacion server-side) y pisa el default; los dropdowns solo pasan

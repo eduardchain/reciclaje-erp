@@ -12,7 +12,7 @@ Que crea:
   - 4 UNs, 4 cuentas de dinero ($0), 8 categorias de gasto, 6 categorias de material.
   - Los 37 materiales del listado de Daniel (2026-07-23) + perfil kg + formula
     de conversion (battery_to_lead / drosses_to_lead) donde aplica.
-  - 2 terceros (Willard S.A = proveedor Y cliente, Green Loop) y, SOLO en local,
+  - 2 terceros (WILLARD MAQUILAS Y FLETES = proveedor Y cliente, Green Loop) y, SOLO en local,
     6 PRUEBA-* para probar el reparto multi-proveedor.
   - 3 cuentas kg (WILLARD-BAT-CV, WILL-DROSS, INTERSEDE); WILL-BAT-JM se desactiva (#105).
   - 2 tarifas (comision_green_loop $100 per_kg_material,
@@ -254,17 +254,24 @@ MATERIALS: list[tuple[str, str, str, str, str, bool, Optional[str], Optional[flo
     ("MR23", "CENIZAS DE OXIDACIÓN", "Drosses", "kg", "drosses", False, "drosses_to_lead", 0.65, "none"),
 ]
 
+#: Titular de las cuentas kg de Willard. Desde el corte al 30-nov se llama como
+#: en el libro de Johana (Q-86: el antiguo «Willard S.A»; A7 del plan del corte).
+#: El cargador usa ESTA constante: un solo nombre en los dos scripts. Ojo: contra
+#: una org que todavia tenga «Willard S.A», la provision crea este tercero aparte
+#: (las cuentas kg ya existentes no se tocan).
+WILLARD_TITULAR = "WILLARD MAQUILAS Y FLETES"
+
 # (name, categorias) — Willard lleva DOS: entrega baterias (proveedor de
 # material) y COMPRA plomo (cliente). Sin "Cliente" el tipo `venta` de una
 # Salida (W1) no puede derivar su venta: el guard de #32/#33 lo rechaza.
 THIRD_PARTIES = [
-    ("Willard S.A", ["Proveedor Material", "Cliente"]),
+    (WILLARD_TITULAR, ["Proveedor Material", "Cliente"]),
     ("Green Loop", ["Proveedor Servicios"]),
 ]
 
 # SOLO en local (nunca contra un servidor remoto). El reparto de una Entrada es
 # multi-proveedor por naturaleza — con un unico proveedor de material no se
-# puede probar. Ojo: Willard S.A NO sirve para esto, es titular de las cuentas
+# puede probar. Ojo: el titular de Willard NO sirve para esto, es titular de las cuentas
 # kg y el guard de #80 lo rechaza como proveedor de compra.
 # Los tres primeros se sembraban tambien en produccion (desde #84): Daniel
 # decidio el 10-nov que la carga de muestra no los traiga, porque aparecian
@@ -281,8 +288,8 @@ THIRD_PARTIES_LOCAL = [
 
 # (code, display_name, account_type, warehouse_name|None, titular_name|None)
 KG_ACCOUNTS = [
-    ("WILLARD-BAT-CV", "Willard Baterias CV", "willard_baterias", "Circunvalar", "Willard S.A"),
-    ("WILL-DROSS", "Willard Drosses", "willard_drosses", None, "Willard S.A"),
+    ("WILLARD-BAT-CV", "Willard Baterias CV", "willard_baterias", "Circunvalar", WILLARD_TITULAR),
+    ("WILL-DROSS", "Willard Drosses", "willard_drosses", None, WILLARD_TITULAR),
     ("INTERSEDE", "Transito Intersede (kg)", "intersede", None, None),
 ]
 # Cuentas kg que se sembraron y NO responden a ninguna operacion (#105 item 4,
@@ -1022,7 +1029,16 @@ class SacSeeder:
             items = data["items"] if isinstance(data, dict) else data
             current_formulas = {str(f["material_id"]): f for f in items}
 
-        n_new = n_profiles = n_formulas = 0
+        # A8 (plan del corte al 30-nov): el perfil kg se escribe SOLO si el
+        # material no lo tiene. El PUT incondicional revertia a mano lo que
+        # alguien cambio (SCR-LSB) y podia borrar lo que puso el clonado.
+        con_perfil: set[str] = set()
+        if not self.api.dry_run:
+            data = self.api.get("/material-kg-profiles")
+            items = data["items"] if isinstance(data, dict) else data
+            con_perfil = {str(p["material_id"]) for p in items}
+
+        n_new = n_profiles = n_formulas = n_respetados = 0
         for code, name, cat, unit, world, compra, ftype, fparam, lead in MATERIALS:
             bu = un2 if code.startswith("MR") else un1
             if code in existing:
@@ -1039,13 +1055,15 @@ class SacSeeder:
                 n_new += 1
             self.materials[code] = mat_id
 
-            # PUT idempotente por contrato (upsert 1:1)
-            self.api.put(
-                f"/material-kg-profiles/{mat_id}",
-                {"compra_regular": compra, "willard_world": world, "lead_product": lead},
-                label=f"perfil-{code}",
-            )
-            n_profiles += 1
+            if str(mat_id) in con_perfil:
+                n_respetados += 1
+            else:
+                self.api.put(
+                    f"/material-kg-profiles/{mat_id}",
+                    {"compra_regular": compra, "willard_world": world, "lead_product": lead},
+                    label=f"perfil-{code}",
+                )
+                n_profiles += 1
 
             if ftype == "battery_to_lead":
                 params = {"kg_lead_per_unit": fparam}
@@ -1088,8 +1106,8 @@ class SacSeeder:
                 + ", ".join(sorted(i["code"] for i in obsoletos))
             )
         logging.info(
-            f"  {len(MATERIALS)} materiales ({n_new} nuevos), {n_profiles} perfiles, "
-            f"{n_formulas} formulas nuevas"
+            f"  {len(MATERIALS)} materiales ({n_new} nuevos), {n_profiles} perfiles escritos, "
+            f"{n_respetados} perfiles existentes respetados, {n_formulas} formulas nuevas"
         )
 
     def create_form_order(self) -> None:
@@ -1369,7 +1387,7 @@ class SacSeeder:
 
         Existe para la carga inicial (plan-sac-carga-inicial-ronda1.md, G1): el
         saldo de apertura de un tercero o una cuenta solo se puede poner AL
-        CREARLO, y este seeder siembra Willard S.A y Caja Circunvalar en 0. Con
+        CREARLO, y este seeder siembra al titular de Willard y Caja Circunvalar en 0. Con
         la org vacia, el cargador los crea primero con su saldo y la provision
         posterior los reutiliza por nombre (create_third_parties,
         create_accounts y create_kg_accounts buscan por nombre).
@@ -1403,7 +1421,7 @@ class SacSeeder:
         self.create_materials()        # perfiles/formulas requieren flag ON (settings ya)
         self.create_form_order()       # requiere los perfiles de create_materials
         self.create_third_parties()
-        self.create_kg_accounts()      # requiere Willard S.A creado
+        self.create_kg_accounts()      # requiere el titular de Willard creado
         self.create_tariffs()
         self.create_retention_configs()
 

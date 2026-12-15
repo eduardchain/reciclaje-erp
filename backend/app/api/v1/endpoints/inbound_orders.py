@@ -283,6 +283,8 @@ def _enrich(
         purchase_status=order.purchase.status if order.purchase else None,
         purchases=purchase_summaries,
         discrepancy_adjustments=ctx.get("discrepancies", {}).get(order.id, []),
+        shortage_charges=ctx.get("shortage", {}).get(order.id, []),
+        live_shortage_cash=ctx.get("live_cash", {}).get(order.id, []),
         reviewed_by_name=names.get(order.reviewed_by),
         reviewed_at=order.reviewed_at,
         willard_world=ctx.get("worlds", {}).get(order.id),
@@ -308,7 +310,9 @@ def _enrich(
     )
 
 
-def _enrich_one(db: Session, order: InboundOrder, org_id: UUID, warnings=None) -> InboundOrderResponse:
+def _enrich_one(
+    db: Session, order: InboundOrder, org_id: UUID, warnings=None, org_context: Optional[dict] = None
+) -> InboundOrderResponse:
     kg_map = inbound_order_service.kg_deltas_by_movement(db, org_id, [order.id])
     movs = inbound_order_service.receipt_movements(db, org_id, order.id)
     ctx = _page_context(db, org_id, [order])
@@ -317,6 +321,17 @@ def _enrich_one(db: Session, order: InboundOrder, org_id: UUID, warnings=None) -
     ctx["discrepancies"] = {
         order.id: inbound_order_service.discrepancy_adjustments(db, org_id, order.id)
     }
+    # Q-84 D8: los cobros del faltante del ultimo lote, solo en una Entrada y
+    # solo si quien pide NO tiene alcance de recolector: nombran a terceros
+    # (empleados) fuera de su alcance (lista blanca de campos, #129). Sin
+    # org_context (crear, editar) no se piden.
+    if org_context is not None and scope_of(org_context) is None:
+        ctx["shortage"] = {
+            order.id: inbound_order_service.shortage_charges_batch(db, org_id, order.id)
+        }
+        ctx["live_cash"] = {
+            order.id: inbound_order_service.live_shortage_cash(db, org_id, order.id)
+        }
     return _enrich(db, order, kg_map, movs, warnings, ctx)
 
 
@@ -420,6 +435,14 @@ def _scoped_liquidation_payload(
     for block in payload.supplier_payments or []:
         require_account_in_scope(db, org_context, block.account_id)
 
+    # Q-84 D6: con alcance no hay descuadre (9g), asi que no hay faltante que
+    # cobrar; el rechazo explicito dice que hacer mejor que el de 9g.
+    if payload.shortage_charges:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Con tu usuario no se cobran faltantes: si la Entrada tiene faltante, la liquida SAC",
+        )
+
     if payload.supplier_retentions or payload.purchase_taxes:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -507,7 +530,7 @@ def get_inbound_order(
 ):
     order = inbound_order_service.get(db, order_id, org_context["organization_id"])
     _require_order_in_scope(order, org_context)
-    resp = _enrich_one(db, order, org_context["organization_id"])
+    resp = _enrich_one(db, order, org_context["organization_id"], org_context=org_context)
     # Ciclo D (pruebas Daniel): costo de recoleccion en la cara financiera —
     # solo detalle (patron #63, sin N+1 en listados). #93: la comision vive
     # POR ENTRADA (source_id=orden, purchase_id NULL) y la legacy #83 tambien
@@ -609,6 +632,17 @@ def liquidate_inbound_order(
     scoped = scope_of(org_context) is not None
     if scoped:
         payload = _scoped_liquidation_payload(db, order_id, payload, org_context)
+    # Q-84 v1.6 D14: cuentas restringidas (#133) — una cuenta del contado que
+    # el usuario no ve da 404 TEMPRANO, como las rutas por id. El listener
+    # before_flush sigue siendo la red (saldria 403 a mitad de transaccion).
+    from app.services.account_access import account_visible
+
+    for ch in payload.shortage_charges or []:
+        if ch.cash_account_id is not None and not account_visible(db, org_context, ch.cash_account_id):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Cuenta de dinero no encontrada",
+            )
     order, warnings = inbound_order_service.liquidate(
         db,
         order_id=order_id,
@@ -619,7 +653,7 @@ def liquidate_inbound_order(
         require_full_allocation=scoped,
     )
     order = inbound_order_service.get(db, order.id, org_context["organization_id"])
-    return _enrich_one(db, order, org_context["organization_id"], warnings)
+    return _enrich_one(db, order, org_context["organization_id"], warnings, org_context=org_context)
 
 
 @router.post("/{order_id}/close", response_model=InboundOrderResponse)
@@ -675,7 +709,7 @@ def unliquidate_inbound_order(
         user_id=org_context["user_id"],
     )
     order = inbound_order_service.get(db, order.id, org_context["organization_id"])
-    return _enrich_one(db, order, org_context["organization_id"], warnings)
+    return _enrich_one(db, order, org_context["organization_id"], warnings, org_context=org_context)
 
 
 @router.post("/{order_id}/annul", response_model=InboundOrderResponse)
@@ -695,4 +729,4 @@ def annul_inbound_order(
         user_id=org_context["user_id"],
     )
     order = inbound_order_service.get(db, order.id, org_context["organization_id"])
-    return _enrich_one(db, order, org_context["organization_id"], warnings)
+    return _enrich_one(db, order, org_context["organization_id"], warnings, org_context=org_context)
