@@ -183,6 +183,24 @@ export function useInTransit(supplierId?: string | null, extraEnabled = true) {
 }
 
 /**
+ * Saldo proyectado del proveedor, para el Estado de cuenta (pantalla COMPARTIDA). Se pide SOLO con la
+ * bandera de remisiones, el permiso propio Y `double_entries.view_values` (C3 de QA 2), sin alcance de
+ * recolector y con un tercero elegido. Sin eso, cero llamadas (#98 D10).
+ */
+export function useProjectedBalance(thirdPartyId?: string | null) {
+  const { flagEnabled } = useOrgSettings();
+  const { hasPermission, collectorScope } = usePermissions();
+  const enabled = flagEnabled("remissions_enabled") && hasPermission("dispatch_remissions.view_projected_balance")
+    && hasPermission("double_entries.view_values") && !collectorScope && !!thirdPartyId;
+  const query = useQuery({
+    queryKey: [KEY, "projected-balance", thirdPartyId ?? null],
+    queryFn: () => dispatchRemissionService.projectedBalance(thirdPartyId as string),
+    enabled,
+  });
+  return { ...query, enabled };
+}
+
+/**
  * Último precio del par proveedor × cliente (fase 3a, entrega B), para «Nueva doble partida» y «Crear pasa mano».
  * El endpoint pide `double_entries.create` y `double_entries.view` (no `view_values`) y vive en el router de
  * remisiones: solo se consulta con la bandera, esos dos permisos y SIN alcance de recolector, y con proveedor
