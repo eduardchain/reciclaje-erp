@@ -82,3 +82,15 @@ Las filas no se reescriben: cambia el check que las mide.
 | PF7 | `effectiveAmounts` reparte sobre todas las filas | «PF7b: con una fila vacía de más, el reparto sigue 12.000 × 3 y la vacía en 0» |
 | PF10 | Preselección = la primera genérica | «PF10: … nació en «Empleados» (API)», con la precondición «la primera genérica de la API no es Empleados». El e2e crea la genérica «Aseo E2E» (get-or-create) en la base del cobro |
 | PF11 | `hasExactMatch`: sin `match` = similar | «PF11: sin `match`, el panel es exact y no deja crear» (intercepta `/third-parties/similar` y quita `match`). El e2e de #131 queda como no-regresión |
+
+## Adenda 3 (pasada 2: el documento se desplaza a 1440 con filas en la tarjeta; lo encontró el Coordinador en la pantalla)
+
+Causa: los labels «Persona» y «Monto» de cada `shortage-row` llevan `md:sr-only` (`position:absolute`). Ningún ancestro es `relative`, así que se ubican contra el BODY y estiran el documento. Arreglo: `relative` en el div `shortage-row`.
+
+Check nuevo del e2e, a 1440 y a 390: «con filas en la tarjeta, el documento no se desplaza (scrollHeight <= innerHeight + 1)». El log imprime las dos medidas.
+
+Control negativo sobre el árbol SIN arreglo (f20dc5ca), en `localhost/e2e_r7_sin_arreglo_desplazamiento.log`: cae a 1440 con 1461/900, pasa a 390 con 844/844, y FALLAS=1.
+
+| # | Defecto plantado | Debe caer (check del e2e) |
+|---|---|---|
+| PF19 | Quitar `relative` del div `shortage-row` | «1440: con filas en la tarjeta, el documento no se desplaza». El de 390 NO cae, y queda como control. |
