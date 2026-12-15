@@ -17,7 +17,7 @@ export default function AccessDeniedPage() {
         onClick={() => navigate(ROUTES.DASHBOARD)}
         className="bg-emerald-600 hover:bg-emerald-700"
       >
-        Ir al Dashboard
+        Ir al inicio
       </Button>
     </div>
   );

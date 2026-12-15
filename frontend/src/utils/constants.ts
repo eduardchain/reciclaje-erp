@@ -163,6 +163,13 @@ export function buildRoute(template: string, params: Record<string, string>): st
   );
 }
 
+// Permisos que abren el Dashboard: el MISMO `require_any_permission` de
+// `GET /reports/dashboard` (backend/app/api/v1/endpoints/reports.py). Basta uno
+// (OR). `reports.view_expenses` y los demás `reports.view_*` NO lo abren: el
+// endpoint no los acepta. La guarda `test_dashboard_permiso_front_back.py` falla
+// si esta lista y la del endpoint se separan.
+export const DASHBOARD_PERMISSIONS: string[] = ["reports.view", "reports.view_dashboard"];
+
 // Labels es-CO por tipo de cargo de operación (comisiones/fletes/bonos)
 export const CHARGE_TYPE_LABELS: Record<string, string> = {
   commission: "Comisión",
