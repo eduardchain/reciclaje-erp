@@ -535,6 +535,65 @@ class InTransitResponse(BaseModel):
     totals: InTransitTotals
 
 
+# ------------------------------------------------------------------- saldo proyectado del proveedor
+
+class ProjectedDoubleEntry(BaseModel):
+    """Un pasa mano REGISTRADO del proveedor: lo que su liquidacion le restaria al saldo, a ese precio.
+
+    `linked` = esta amarrado a una remision NO anulada. Uno amarrado solo a una anulada cuenta como sin
+    amarrar: si su viaje se capturo de nuevo en otra remision, se cuenta dos veces (C2 de QA 2).
+    """
+    double_entry_id: UUID
+    number: int
+    date: CalendarDate
+    amount: Decimal
+    linked: bool
+
+    @field_serializer("amount")
+    def _number(self, value: Decimal) -> float:
+        return float(value)
+
+
+class ProjectedPreLiquidated(BaseModel):
+    amount: Decimal
+    count: int
+    unlinked_count: int
+    items: list[ProjectedDoubleEntry]
+
+    @field_serializer("amount")
+    def _number(self, value: Decimal) -> float:
+        return float(value)
+
+
+class ProjectedInTransit(BaseModel):
+    """Lo de `in_transit` para el proveedor, con su valor (la ruta exige `double_entries.view_values`)."""
+    amount: Decimal
+    kg: Decimal
+    kg_unvalued: Decimal
+    remissions: int
+    remissions_no_client: int
+    lines_no_weight: int
+
+    @field_serializer("amount", "kg", "kg_unvalued")
+    def _number(self, value: Decimal) -> float:
+        return float(value)
+
+
+class ProjectedBalanceResponse(BaseModel):
+    """Saldo proyectado = oficial − pre-liquidado − en camino, con el signo del estado de cuenta
+    (positivo = el tercero nos debe). Todo a hoy."""
+    third_party_id: UUID
+    as_of: CalendarDate
+    official_balance: Decimal
+    pre_liquidated: ProjectedPreLiquidated
+    in_transit: ProjectedInTransit
+    projected_balance: Decimal
+
+    @field_serializer("official_balance", "projected_balance")
+    def _number(self, value: Decimal) -> float:
+        return float(value)
+
+
 # ----------------------------------------------------------------------------- entrega D: Seguimiento
 
 class TrackingKgDifference(BaseModel):

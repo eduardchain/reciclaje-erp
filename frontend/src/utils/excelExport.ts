@@ -104,6 +104,27 @@ export function exportAccountStatementExcel(data: AccountStatementExportData) {
     }
   }
 
+  // Saldo proyectado del proveedor (opcional; sin él, el archivo sale igual que antes). Los montos van
+  // en la columna Saldo, que ya tiene formato de moneda, y quedan como número sumable.
+  if (data.projected) {
+    const p = data.projected;
+    const amountCol = isOps ? 9 : 7;
+    const row = (label: string, amount: number): (string | number)[] => {
+      const r: (string | number)[] = Array(amountCol + 1).fill("");
+      r[0] = label;
+      r[amountCol] = amount;
+      return r;
+    };
+    rows.push([]);
+    rows.push(["Saldo proyectado (aproximado)"]);
+    rows.push(row(`Saldo a hoy (${formatDate(p.asOf)})`, p.official));
+    rows.push(row(p.preLabel, -p.preAmount));
+    rows.push(row(p.inTransitLabel, -p.inTransitAmount));
+    rows.push(row("Saldo proyectado (suma de las tres filas)", p.projected));
+    rows.push([p.reading]);
+    for (const n of p.notes) rows.push([n]);
+  }
+
   const ws = XLSX.utils.aoa_to_sheet(rows);
 
   // Column widths

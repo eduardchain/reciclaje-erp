@@ -134,6 +134,7 @@ PERMISSIONS_CATALOG = [
     ("dispatch_remissions.manage", "Gestionar Remisiones de Despacho", "dispatch_remissions", "Permite crear y editar remisiones y amarrar ventas", 151),
     ("dispatch_remissions.annul", "Anular Remisiones de Despacho", "dispatch_remissions", "Permite anular remisiones de despacho", 152),
     ("dispatch_remissions.configure", "Configurar Remisiones de Despacho", "dispatch_remissions", "Permite gestionar empresas que facturan, destinos y la regla de flete muerto", 153),
+    ("dispatch_remissions.view_projected_balance", "Ver Saldo Proyectado del Proveedor", "dispatch_remissions", "Permite ver en el estado de cuenta el saldo proyectado del proveedor: pasa manos registrados y lo que esta en camino. Ademas exige double_entries.view_values", 154),
 
     # Administracion
     ("admin.manage_users", "Gestionar Usuarios", "admin", "Permite invitar y gestionar usuarios", 200),

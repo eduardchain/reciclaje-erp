@@ -7,6 +7,7 @@ import { formatCurrency, formatDate, formatWeight, formatPercentage } from "@/ut
 import { CHARGE_TYPE_LABELS } from "@/utils/constants";
 import { TAX_TYPE_LABELS, numTax } from "@/types/document-tax";
 import { savePdf } from "@/utils/pdfShare";
+import type { ProjectedExport } from "@/utils/projectedBalance";
 
 export interface AccountStatementExportData {
   thirdPartyName: string;
@@ -40,6 +41,63 @@ export interface AccountStatementExportData {
     parent_source_id?: string | null;
     source_number?: number | string | null;
   }>;
+  /** Saldo proyectado del proveedor (opcional). Sin él, el PDF sale igual que antes. */
+  projected?: ProjectedExport;
+}
+
+/**
+ * Bloque «Saldo proyectado (aproximado)» al final del estado de cuenta, con la nota de aproximado
+ * (decisión (b) de Gustavo). Devuelve la nueva altura.
+ */
+function drawProjectedBlock(
+  doc: jsPDF, p: ProjectedExport, startY: number, pageWidth: number, pageHeight: number, isMobile: boolean,
+): number {
+  const left = 14;
+  const right = pageWidth - 14;
+  const width = right - left;
+  const fs = isMobile ? 11 : 10;
+  const lineH = isMobile ? 6 : 5.5;
+  // Negativos entre paréntesis, como los saldos del resto del estado de cuenta (fmtBal).
+  const signed = (v: number) => (v < 0 ? `(${formatCurrency(-v)})` : formatCurrency(v));
+  const rows: Array<[string, string, boolean]> = [
+    [`Saldo a hoy (${formatDate(p.asOf)})`, signed(p.official), false],
+    [`- ${p.preLabel}`, formatCurrency(p.preAmount), false],
+    [`- ${p.inTransitLabel}`, formatCurrency(p.inTransitAmount), false],
+    ["= Saldo proyectado", signed(p.projected), true],
+  ];
+  doc.setFontSize(isMobile ? 8 : 7.5);
+  const notes = p.notes.flatMap((n) => doc.splitTextToSize(n, width) as string[]);
+  const needed = 10 + rows.length * lineH * 2 + lineH + notes.length * 4 + 6;
+  let y = startY + 6;
+  if (y + needed > pageHeight - 14) { doc.addPage(); y = 20; }
+
+  doc.setDrawColor(200);
+  doc.line(left, y - 4, right, y - 4);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(isMobile ? 12 : 11);
+  doc.text("Saldo proyectado (aproximado)", left, y + 1);
+  y += 8;
+  doc.setFontSize(fs);
+  for (const [label, value, strong] of rows) {
+    doc.setFont("helvetica", strong ? "bold" : "normal");
+    const amountW = doc.getTextWidth(value) + 4;
+    const labelLines = doc.splitTextToSize(label, width - amountW) as string[];
+    doc.text(labelLines, left, y);
+    doc.text(value, right, y, { align: "right" });
+    y += lineH * labelLines.length;
+  }
+  doc.setFont("helvetica", "bold");
+  doc.text(p.reading, left, y + 1);
+  y += lineH + 1;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(isMobile ? 8 : 7.5);
+  doc.setTextColor(110);
+  for (const line of notes) {
+    doc.text(line, left, y);
+    y += 4;
+  }
+  doc.setTextColor(0);
+  return y;
 }
 
 /**
@@ -848,6 +906,8 @@ export function exportAccountStatementPDF(
       y += 3;
     });
 
+    if (data.projected) y = drawProjectedBlock(doc, data.projected, y, pageWidth, pageHeight, true);
+
     // Footer
     if (y + 10 > pageHeight - 10) { doc.addPage(); y = 20; }
     y += 4;
@@ -978,6 +1038,8 @@ export function exportAccountStatementPDF(
       y += 7;
     }
   }
+
+  if (data.projected) y = drawProjectedBlock(doc, data.projected, y, pageWidth, pageHeight, false);
 
   // Footer
   y += 8;

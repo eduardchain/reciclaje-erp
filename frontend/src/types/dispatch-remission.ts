@@ -391,6 +391,37 @@ export interface InTransitResponse {
   totals: InTransitTotals;
 }
 
+// ------------------------------------------------------------- saldo proyectado del proveedor
+
+/** Un pasa mano REGISTRADO del proveedor. `linked` = amarrado a una remisión NO anulada. */
+export interface ProjectedDoubleEntry {
+  double_entry_id: string;
+  number: number;
+  date: string;
+  amount: number;
+  linked: boolean;
+}
+
+/**
+ * Saldo proyectado = oficial − pre-liquidado − en camino, con el signo del estado de cuenta
+ * (positivo = el tercero nos debe). Todo a hoy.
+ */
+export interface ProjectedBalance {
+  third_party_id: string;
+  as_of: string;
+  official_balance: number;
+  pre_liquidated: { amount: number; count: number; unlinked_count: number; items: ProjectedDoubleEntry[] };
+  in_transit: {
+    amount: number;
+    kg: number;
+    kg_unvalued: number;
+    remissions: number;
+    remissions_no_client: number;
+    lines_no_weight: number;
+  };
+  projected_balance: number;
+}
+
 
 // ------------------------------------------------- fase 3a entrega B: precios del par proveedor × cliente
 

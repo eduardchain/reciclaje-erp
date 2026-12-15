@@ -64,6 +64,9 @@ export const invalidateAfterTreasury = (qc: QueryClient) => {
   qc.invalidateQueries({ queryKey: ["reports"] });
   qc.invalidateQueries({ queryKey: ["treasury-dashboard"] });
   qc.invalidateQueries({ queryKey: ["scheduled-expenses"] });
+  // El saldo proyectado del estado de cuenta parte del saldo oficial (un anticipo lo mueve).
+  // Inerte sin la bandera de remisiones: no hay consultas bajo esa clave.
+  qc.invalidateQueries({ queryKey: ["dispatch-remissions", "projected-balance"] });
 };
 
 export const invalidateAfterInventoryChange = (qc: QueryClient) => {
