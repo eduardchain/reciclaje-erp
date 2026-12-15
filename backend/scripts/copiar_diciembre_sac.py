@@ -671,6 +671,8 @@ class Lector:
     def leer(self) -> tuple[dict, dict]:
         api, desde = self.api, self.desde
         api.org_id = self.origen_id
+        # Antes del primer GET: lo creado desde aqui puede no estar en el volcado (G7 corta por esto).
+        leido_desde = datetime.now(ZONA).isoformat()
         listas = {
             "entrada": listar(api, "/inbound-orders"),
             "traslado": listar(api, "/transfers"),
@@ -760,6 +762,7 @@ class Lector:
             "version": VERSION,
             "origen": {"id": self.origen_id},
             "desde": desde,
+            "leido_desde": leido_desde,
             "leido_en": datetime.now(ZONA).isoformat(),
             "seleccion": seleccion,
             "documentos": detalle,
@@ -1627,6 +1630,79 @@ class Gate:
                 else:
                     self.falla(linea)
 
+    # --- G7 (D4 de prod, 14-dic; posicion de QA 2 prod_d4_g7_posicion.md) ----------
+    #: Ruta de G7 -> regla de origen. Las rutas que no estan aqui no tienen regla: su fila es FALLA.
+    REGLA_G7 = {"/inbound-orders": "entrada", "/transfers": "traslado",
+                "/inventory/transformations": "transformacion", "/control-dispatches": "salida_control",
+                "/purchases": "compra", "/money-movements": "movimiento", "/inventory/adjustments": "ajuste"}
+
+    def _origen_g7(self, clasif: "Clasificador", salidas: set[str], ruta: str, x: dict):
+        tipo, xid = self.REGLA_G7.get(ruta), str(x.get("id"))
+        if tipo == "entrada":
+            return clasif.origen_entrada_directa(xid)
+        if tipo == "traslado":
+            return clasif.origen_traslado(xid)
+        if tipo == "transformacion":
+            return clasif.origen_transformacion(xid)
+        if tipo == "salida_control":
+            # El Clasificador no tiene regla para las salidas de control: la elegida es la del volcado.
+            return ("copiado", "salida_control", xid) if xid in salidas else None
+        if tipo == "compra":
+            return clasif.origen_compra(xid)
+        if tipo == "movimiento":
+            return clasif.origen_mm(xid)
+        if tipo == "ajuste":
+            return clasif.origen_ajuste(xid)
+        return None
+
+    def _etiqueta_g7(self, tipo: str, doc_id: str) -> str:
+        d = next((d for d in self.v["documentos"].get(tipo, []) if str(d["id"]) == doc_id), {})
+        return f"{tipo} #{d.get(CAMPO_NUMERO[tipo])} rem {d.get('remission_number')}"
+
+    def g7(self, listas: dict[str, list[dict]], archivado: datetime):
+        """Lo creado en la archivada despues del archivado. Se EXIME (y se declara, nunca va a
+        fallas) solo lo que nace de un documento COPIADO del volcado, o el documento mismo, y solo si
+        se creo antes de que EMPEZARA la lectura del volcado (`leido_desde`: lo creado durante la
+        lectura puede no estar en el). Un volcado anterior a ese campo corta por `leido_en` y lo dice. El origen sale del mismo Clasificador
+        que arma los excluidos, con las listas vivas de la archivada y `elegidos` = el volcado.
+        Lo que nace de un documento EXCLUIDO, lo suelto y lo de una ruta sin regla es FALLA."""
+        self.log("== G7 creado en la archivada despues del archivado")
+        if self.v.get("leido_desde"):
+            corte, campo = self.v["leido_desde"], "leido_desde"
+        else:
+            corte, campo = self.v["leido_en"], "leido_en"
+            self.log("  volcado sin leido_desde: corte por leido_en")
+        leido = instante(corte)
+        docs = self.v["documentos"]
+        clasif = Clasificador(
+            self.v["desde"],
+            {"entrada": listas.get("/inbound-orders", []), "traslado": listas.get("/transfers", []),
+             "transformacion": listas.get("/inventory/transformations", []),
+             "salida_control": listas.get("/control-dispatches", [])},
+            docs, listas.get("/purchases", []), listas.get("/money-movements", []),
+            listas.get("/inventory/adjustments", []))
+        salidas = {str(d["id"]) for d in docs.get("salida_control", [])}
+        creados = eximidos = 0
+        for ruta in RUTAS_G7:
+            for x in listas.get(ruta, []):
+                if not x.get("created_at") or instante(x["created_at"]) <= archivado:
+                    continue
+                creados += 1
+                base = f"G7 {ruta} {x.get('id')} creado {x['created_at']}"
+                if instante(x["created_at"]) > leido:
+                    self.falla(f"{base}: creado despues del inicio de la lectura del volcado ({campo} {corte})")
+                    continue
+                r = self._origen_g7(clasif, salidas, ruta, x)
+                if r and r[0] == "copiado":
+                    eximidos += 1
+                    self.declaradas.append(f"{base}: nace de {self._etiqueta_g7(r[1], r[2])}, copiado (eximido)")
+                elif r and r[0] == "excluido":
+                    self.falla(f"{base}: su origen esta EXCLUIDO ({r[1]})")
+                else:
+                    self.falla(base)
+        self.log(f"  creados despues del archivado: {creados}; eximidos y declarados: {eximidos}" if creados
+                 else "  0")
+
     def g2b(self, api, terceros: list[str]):
         self.log("== G2b estado de cuenta de la nueva (invariante #55)")
         malos = 0
@@ -1664,16 +1740,15 @@ def leer_archivada_viva(api, volcado) -> dict[str, dict]:
     return out
 
 
-def creados_despues(api, instante_archivado: datetime) -> list[str]:
-    """G7 (§9.8 del paso 1): lo creado en la archivada despues del archivado."""
-    out = []
-    for ruta in ("/inbound-orders", "/transfers", "/inventory/transformations", "/control-dispatches",
-                 "/purchases", "/inventory/adjustments", "/money-movements", "/sales", "/willard-deliveries",
-                 "/crucible-charges", "/service-invoices", "/double-entries"):
-        for x in listar(api, ruta):
-            if x.get("created_at") and instante(x["created_at"]) > instante_archivado:
-                out.append(f"{ruta} {x.get('id')} creado {x['created_at']}")
-    return out
+#: G7 (§9.8 del paso 1): las rutas de la archivada donde se busca lo creado despues del archivado.
+RUTAS_G7 = ("/inbound-orders", "/transfers", "/inventory/transformations", "/control-dispatches",
+            "/purchases", "/inventory/adjustments", "/money-movements", "/sales", "/willard-deliveries",
+            "/crucible-charges", "/service-invoices", "/double-entries")
+
+
+def leer_g7(api) -> dict[str, list[dict]]:
+    """Las listas vivas de la archivada para G7 (solo GET). Las mismas 12 rutas de siempre."""
+    return {ruta: listar(api, ruta) for ruta in RUTAS_G7}
 
 
 def cabecera_gate(origen: str, nueva: str, sha_volcado: str, n_excluidos: int, volcado: dict,
@@ -1709,7 +1784,7 @@ def correr_gate(api, volcado, sha_volcado, excluidos, m1, ruta_m2: Path, ruta_lo
     viva = leer_archivada_viva(api, volcado)
     tal_v = listar(api, "/remissions", {"order": "asc"})
     archivado = m1.get("archivado_en")
-    despues = creados_despues(api, instante(archivado)) if archivado else ["el manifiesto del paso 1 no trae archivado_en"]
+    listas_g7 = leer_g7(api) if archivado else None
     # La foto de la archivada tiene que coincidir con la del volcado.
     for campo in ("delta_terceros", "delta_cuentas", "cantidades", "kg"):
         if fv[campo] != volcado["foto"][campo]:
@@ -1735,12 +1810,11 @@ def correr_gate(api, volcado, sha_volcado, excluidos, m1, ruta_m2: Path, ruta_lo
     nums_n = {v["numero_nuevo"] for v in m2["documentos"].values() if v["tipo"] == "traslado"}
     g.g6(fv["pnl"], fn["pnl"], sedes, merma_traslados(fv["ajustes"], nums_v, volcado["desde"]),
          merma_traslados(fn["ajustes"], nums_n, volcado["desde"]))
-    g.log("== G7 creado en la archivada despues del archivado")
-    if despues:
-        for x in despues:
-            g.falla(f"G7 {x}")
+    if listas_g7 is None:
+        g.log("== G7 creado en la archivada despues del archivado")
+        g.falla("G7 el manifiesto del paso 1 no trae archivado_en")
     else:
-        g.log("  0")
+        g.g7(listas_g7, instante(archivado))
     g.log("== Avisos de stock negativo en la copia (N3)")
     for v in m2["documentos"].values():
         for a in v.get("avisos") or []:
