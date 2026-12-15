@@ -49,3 +49,10 @@ Se commitea **antes de construir**. La columna «cae» no se reescribe después 
 Lo que no se planta aquí y por qué:
 - **El ensayo sobre la copia** (§6) es el gate de integración, con sus propios controles positivos del gate (§5).
 - **La simulación de fondos contra un servidor real** se prueba en el ensayo. Aquí la prueba el fake, que exige fondos sobre el saldo vivo.
+
+## Adenda 1 (QA 1, `c9_y_matriz.md`, sha `010aed43…`), antes de plantar
+
+| Fila | Defecto plantado | Cae |
+|---|---|---|
+| P33 | **A1:** G2a acepta 1 peso de diferencia, en el saldo vivo o al 11-dic | `test_g2a_un_peso_falla` (mira exactamente 1 peso en las dos comparaciones) |
+| P34 | **A2:** la detención por «fila del manifiesto sin su movimiento» (§4.3) apagada | `test_manifiesto_sin_movimiento_detiene` |
