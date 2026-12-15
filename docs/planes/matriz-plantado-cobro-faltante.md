@@ -64,3 +64,21 @@ El caso del borde que ya tenía el e2e (pesado 100, repartido 100,5, base $10,01
 | # | Defecto plantado | Debe caer (check del e2e) |
 |---|---|---|
 | PF18 | `lineShortageCents` en flotante: `Math.round(Math.abs(disc) * refPrice * 100)` en vez del BigInt | «C1: el sugerido de 0,009 kg × $15 es $0,14 (el flotante da $0,13)». El borde .xx5 de $5,01 NO cae (control: confirma que ese caso no discriminaba). |
+
+## Adenda 2 (tras la r2 del plantado de la pantalla: 4 filas sin caer, por huecos del e2e)
+
+En la r2 (`plantado/plantado_front.log`, control limpio) PF4, PF7, PF10 y PF11 NO cayeron. Es la dirección peligrosa, y los cuatro son huecos del instrumento:
+
+- **PF4:** el check apretaba «Repartir» antes de quitar el faltante. Con el valor en 0 los montos quedan en 0 y `chargesPayload` los filtra igual.
+- **PF7:** se medía con todas las filas con persona.
+- **PF10:** en la base, «Empleados» ya es la primera genérica (la otra es «Genérico»).
+- **PF11:** el backend siempre manda `match`.
+
+Las filas no se reescriben: cambia el check que las mide.
+
+| # | Defecto plantado (igual que arriba) | Debe caer (check reforzado del e2e) |
+|---|---|---|
+| PF4 | El payload manda `chargesPayload` aunque `showShortage` sea falso | «PF4: el POST sin faltante no lleva shortage_charges», ahora con el monto de la fila 1 escrito a mano (1.000, reparto apagado) antes de quitar el faltante |
+| PF7 | `effectiveAmounts` reparte sobre todas las filas | «PF7b: con una fila vacía de más, el reparto sigue 12.000 × 3 y la vacía en 0» |
+| PF10 | Preselección = la primera genérica | «PF10: … nació en «Empleados» (API)», con la precondición «la primera genérica de la API no es Empleados». El e2e crea la genérica «Aseo E2E» (get-or-create) en la base del cobro |
+| PF11 | `hasExactMatch`: sin `match` = similar | «PF11: sin `match`, el panel es exact y no deja crear» (intercepta `/third-parties/similar` y quita `match`). El e2e de #131 queda como no-regresión |
