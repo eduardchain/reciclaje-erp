@@ -1,6 +1,6 @@
 # Plan: cierre de remisiones con lo que pidió Gustavo (puntos 1, 2, 4 y 5)
 
-Coder 2 · 14-dic · v1.1 (§7 decidido por Daniel y §8 nuevo) · solo plan, sin código. Base: develop `7127130`.
+Coder 2 · 14-dic · v1.1 (§7 decidido por Daniel, §8 nuevo y las condiciones C1–C9 de QA 2 a la v1.0, `plan_remisiones_cierre_v1_veredicto.md` e8642c7d…0ebb30) · solo plan, sin código. Base: develop `7127130`.
 Se construye recién con el GO de QA 2 y la autorización de Daniel. No entra al deploy de esta noche.
 
 ## 0. De dónde sale
@@ -31,6 +31,8 @@ Cada una es una entrega de nivel **lógica** con su propia pasada de QA, su matr
 
 **Total: ~4,5 días de construcción**, más las cuatro pasadas de QA. La nota decía ~4–4,5: sube medio día porque D suma el último pactado y su rótulo.
 
+**Rutas (C8).** Todas las rutas nuevas (`/plates`, `/print-products`, `/print-suggestions`, `/tracking` y `/billing-companies/{id}/logo`) se declaran en la sección de rutas fijas del router, **antes de `/{remission_id}`**. Cada una tiene un test que da 200, y no 422 por un UUID inválido. Un usuario con alcance de recolector (#129) recibe 403 por deny-by-default; Costa no tiene ninguno.
+
 **Golden: no aplica en ninguna**, y se mide en cada entrega contra `CAPTURES`. Las tablas que se tocan (`dispatch_remission_*`, `billing_companies` y la nueva) son del módulo de remisiones, ninguna captura las lee, y ninguna tabla compartida cambia.
 
 ## 2. Entrega A: la placa propone su conductor (punto 4)
@@ -46,7 +48,7 @@ Cada una es una entrega de nivel **lógica** con su propia pasada de QA, su matr
   - `driver_name`, `driver_document` y `driver_phone`, las copias de texto de esa remisión;
   - `vehicle_type`;
   - `remission_label` (`CHA 123`) y `date`.
-- Con `q`, filtra las placas cuya forma normalizada empieza con `q` normalizado. Tope de 20 filas, ordenadas por la fecha de la última remisión.
+- Con `q`, filtra las placas cuya forma normalizada empieza con `_plate(q)`. **La normalización es una sola (C5):** las candidatas se agrupan y se filtran en Python con `_plate`, no con una segunda normalización en SQL. Tope de 20 filas, ordenadas por la fecha de la última remisión.
 - Sin migración: lee `dispatch_remissions`.
 
 **Pantalla** (`RemissionFormPage`).
@@ -63,7 +65,7 @@ Cada una es una entrega de nivel **lógica** con su propia pasada de QA, su matr
 - t2: «SWN 565» y «SWN-565» son la misma placa;
 - t3: las anuladas no cuentan;
 - t4: un conductor inactivo sale con `driver_id` null y sus copias de texto;
-- t5: el filtro `q` y el tope;
+- t5: el filtro `q` y el tope; `q` = «swn 5» encuentra «SWN-565» (C5);
 - t6: otra organización no aparece;
 - t7: 403 sin `dispatch_remissions.view`, con control positivo (un rol que sí la tiene da 200).
 
@@ -75,6 +77,7 @@ Cada una es una entrega de nivel **lógica** con su propia pasada de QA, su matr
 **Plantado** (ejemplos para la matriz):
 - ordenar por `created_at` y no por `date`;
 - sin normalizar la placa;
+- filtrar `q` con una normalización SQL distinta de `_plate` (C5);
 - sin excluir anuladas;
 - devolver el `driver_id` de un inactivo;
 - pisar campos llenos en la pantalla;
@@ -106,7 +109,7 @@ Cada una es una entrega de nivel **lógica** con su propia pasada de QA, su matr
 - Al elegir el material de un renglón, si «En el impreso» está vacío o todavía tiene lo que se propuso solo, se llena con la sugerencia de ese material. Si el usuario ya lo escribió, no se pisa.
 - El impreso no cambia: usa `print_description` o, si está vacío, el nombre del material.
 
-**Carga inicial.** La lista que mandó Gustavo (`01_lista_productos_excel.png`) trae 31 productos. Está transcrita en el anexo A. Dos se parecen: «CHATARRA-PAQUITAS» y «CHATARRA PAQUITA». Se cargan los dos tal cual, porque el catálogo los distingue por el guion, y Costa desactiva el que sobre.
+**Carga inicial.** La lista que mandó Gustavo (`01_lista_productos_excel.png`) trae 31 productos. Está transcrita en el anexo A. Dos se parecen: «CHATARRA-PAQUITAS» y «CHATARRA PAQUITA». Se cargan los dos tal cual, porque el catálogo los distingue: difieren por el guion y por la S final. Costa desactiva el que sobre.
 **Decidido por Daniel:** después del deploy, el Coordinador los carga por la API, tal como están en el anexo A, con un OK de Daniel en ese momento. Ver el §8.
 
 **Tests (backend):**
@@ -121,6 +124,7 @@ Cada una es una entrega de nivel **lógica** con su propia pasada de QA, su matr
 
 **e2e:**
 - elegir material → se propone el último;
+- elegir el material X (se propone su último texto) y después el material Y sin tocar el texto: la propuesta de X se reemplaza por la de Y (C7);
 - con texto escrito → no se pisa;
 - elegir del catálogo;
 - escribir libre;
@@ -145,9 +149,9 @@ Cada una es una entrega de nivel **lógica** con su propia pasada de QA, su matr
 - `BillingCompanyCreate/Update` aceptan `address`.
 - `BillingCompanyResponse` trae `address`, `has_logo` y `logo_updated_at`. Nunca la ruta en disco.
 - `PUT /dispatch-remissions/billing-companies/{id}/logo` (`.configure`, multipart):
-  - acepta PNG o JPG, validados por extensión **y** por los primeros bytes, hasta `MAX_UPLOAD_SIZE`;
+  - acepta PNG o JPG, validados por extensión **y** por los primeros bytes, hasta un tope propio de **1 MB** (`LOGO_MAX_BYTES`). No usa `MAX_UPLOAD_SIZE` (5 MB), porque cada PDF embebe el logo;
   - guarda en `{UPLOAD_DIR}/remission-logos/{org}/{uuid}.{ext}`, con nombre del servidor y nunca el del usuario (#102 D5);
-  - reemplaza y borra el anterior;
+  - **reemplaza en este orden (C6):** escribe el archivo nuevo, apunta la fila a él, hace commit, y recién entonces borra el anterior. Si falla la escritura o el commit, se borra el archivo nuevo y la fila sigue apuntando al anterior, que sigue en disco;
   - `uploads/` ya va al respaldo (#102).
 - `DELETE …/logo` (`.configure`).
 - `GET …/logo` (`.view`) devuelve el archivo.
@@ -171,9 +175,10 @@ Sigue sin respuesta si Reciclajes Nacionales despacha con su propio encabezado. 
 **Tests (backend):**
 - t1: dirección en crear y editar;
 - t2: subir un PNG y un JPG, `has_logo` y bajarlo;
-- t3: reemplazar borra el archivo anterior;
+- t3: reemplazar borra el archivo anterior, después del commit;
+- t3b: si el commit falla, el logo anterior sigue en disco y en la fila, y el archivo nuevo no queda huérfano (C6);
 - t4: un PDF o un texto renombrado a `.png` da 422;
-- t5: pasado del tamaño da 422;
+- t5: pasado de 1 MB da 422;
 - t6: quitar;
 - t7: otra organización da 404;
 - t8: permisos, con control positivo;
@@ -184,6 +189,7 @@ Sigue sin respuesta si Reciclajes Nacionales despacha con su propio encabezado. 
 **Plantado:**
 - validar solo la extensión;
 - no borrar el anterior;
+- borrar el anterior antes del commit (C6);
 - devolver la ruta;
 - que el PDF falle si el logo falla;
 - sin control de organización en el GET.
@@ -200,16 +206,31 @@ Sigue sin respuesta si Reciclajes Nacionales despacha con su propio encabezado. 
   - **bodega**: la venta amarrada (número y estado);
   - **proveedor**: su pasa mano vivo, por la función única `live_double_entry_of(remission, supplier_id)`;
   - si no hay: «Sin venta» o «Sin pasa mano»;
-- los precios, por material, del renglón del documento:
-  - **venta**: `unit_price` y `total_price` de la línea de venta;
-  - **pasa mano**: precio de compra (lo que se le liquida al proveedor) y precio de venta (a cómo se factura), y el total de venta;
-  - si el material está dos veces en el documento, el precio es el ponderado (Σ total / Σ cantidad);
+- **una venta amarrada cancelada (C2)** se trata como «Sin venta»: sin precio y sin documento, igual que un pasa mano cancelado. `sale_mismatch` ya la ignora;
+- el **precio por material** del documento:
+  - **venta**: precio = Σ `total_price` / Σ (cantidad recibida, o la cantidad si no hay recibido). Respeta #18 (C3): en una venta con recibido, `total_price` es recibido × precio, así que dividir por la cantidad original no daría un precio;
+  - **pasa mano**: precio de compra (lo que se le liquida al proveedor) y precio de venta (a cómo se factura), ponderados por cantidad. Ahí total = precio × cantidad, así que no hay recibido que considerar;
+  - si el material está una sola vez en el documento, el ponderado es su precio;
   - si el material no está, la fila lo dice («el material no está en el documento»), con las mismas funciones de diferencia que ya existen (`sale_mismatch` y `double_entry_mismatch`);
+- **el valor de cada fila (C1)** es **kilos de la fila × precio ponderado del documento**, con la columna rotulada «Valor (kg × precio)». Nunca se repite el total del documento en cada fila: una remisión puede tener dos renglones del mismo material y origen (dos tandas de bodega, o dos del mismo proveedor), y repetirlo lo contaría dos veces;
 - **el último pactado**, solo en filas de proveedor **sin pasa mano vivo** y con cliente:
   - se toma de `pair_prices`, la misma regla de la fase 3a y del valor en camino;
   - trae compra y venta, el número de la doble partida y su fecha;
   - **no trae total**, para que nadie lo sume como facturado;
 - `price_source`: `document_liquidated`, `document_registered`, `last_agreed` o `none`.
+
+**Totales de arriba (C1 y C9).** Dos totales separados y rotulados, cada uno con su permiso. Nunca una suma que mezcle lo que el usuario no ve:
+- **«Facturado bodega»** (`sales.view_prices`): Σ de `total_price` de las ventas, contando **cada (venta, material) una sola vez**, aunque varios renglones de la remisión apunten a él;
+- **«Facturado pasa mano»** (`double_entries.view_values`): Σ de precio de venta × cantidad de los pasa mano, también **cada (pasa mano, material) una vez**;
+- el último pactado no entra en ninguno de los dos.
+
+Por eso la suma de la columna «Valor (kg × precio)» puede no coincidir con lo facturado: los kilos de la remisión no son los del documento. La pantalla lo dice bajo los totales.
+
+**Filtro de estado y paginación (C4).** El documento de cada fila sale solo de las funciones únicas (`live_double_entry_of` y la venta amarrada no cancelada). Así que:
+1. SQL filtra por fechas, destino, proveedor y origen;
+2. Python deriva el documento de cada fila, filtra por estado del documento, y recién entonces pagina y cuenta.
+
+El `total` es el conteo después del filtro de estado. El volumen de Costa lo permite: el módulo es nuevo y se mide en la construcción.
 
 **Permisos, la regla del módulo: sin el permiso, las claves no viajan.**
 - Precio y total de **venta de bodega**: con `sales.view_prices`.
@@ -222,7 +243,7 @@ Sigue sin respuesta si Reciclajes Nacionales despacha con su propio encabezado. 
 - El último pactado se pinta **en gris e itálica**, con el rótulo «Último pactado · DP #N del dd/mm». La celda de total queda «—».
 - Un precio de documento registrado lleva su insignia de estado.
 - Así nadie lee el pactado como un precio cerrado.
-- Totales arriba: kilos, y facturado (solo documentos, nunca el pactado) con el permiso.
+- Totales arriba: kilos, «Facturado bodega» y «Facturado pasa mano», cada uno con su permiso y nunca el pactado.
 - Excel con `fetchAllPages` (#72). Lleva las mismas columnas que se ven, más una columna «Origen del precio», y las de precio solo con su permiso.
 
 **Quién la ve.** Medido en la copia de producción del 10-dic (`reciclaje_coder_2_demo`, solo lectura; log `~/sac-evidencia/2026-12-14/coder2-plan-cierre-remisiones/01_roles_costa.log`). Los usuarios reales de Costa:
@@ -249,9 +270,13 @@ Sigue sin respuesta si Reciclajes Nacionales despacha con su propio encabezado. 
 - t4: precios de compra y venta desde el pasa mano vivo; un pasa mano cancelado no cuenta;
 - t5: el último pactado solo sin pasa mano vivo y con cliente; sin cliente, nada; nunca el de otro cliente;
 - t6: el pactado no trae total, y los totales de arriba no lo suman;
-- t7: material repetido → ponderado; material ausente → la diferencia;
-- t8: claves por permiso, en las cuatro combinaciones (ninguno, solo `sales.view_prices`, solo `double_entries.view_values`, los dos) y con control positivo;
-- t9: filtros y paginación, con `total` igual al conteo sin paginar;
+- t6b (C1): una remisión con dos renglones de bodega del mismo material amarrada a una venta. «Facturado bodega» = el total de la venta una vez, y el valor de cada fila = sus kilos × el precio;
+- t6c (C1): lo mismo con dos renglones del mismo proveedor y su pasa mano;
+- t7: material repetido en el documento → ponderado; material ausente → la diferencia;
+- t7b (C3): una venta con recibido ≠ cantidad: precio = Σ total / Σ recibido, igual a su `unit_price`;
+- t7c (C2): una venta amarrada cancelada da «Sin venta», sin precio y fuera de «Facturado bodega»;
+- t8: claves por permiso, en las cuatro combinaciones (ninguno, solo `sales.view_prices`, solo `double_entries.view_values`, los dos) y con control positivo. Incluye las claves de los dos totales (C9): con solo `sales.view_prices` viaja «Facturado bodega» y no «Facturado pasa mano»;
+- t9: filtros y paginación, con `total` igual al conteo sin paginar. Incluye un filtro de estado del documento que saca filas de la página 1 (C4);
 - t10: anuladas fuera;
 - t11: otra organización fuera.
 
@@ -264,6 +289,11 @@ Sigue sin respuesta si Reciclajes Nacionales despacha con su propio encabezado. 
 **Plantado:**
 - mostrar el pactado aunque haya pasa mano vivo;
 - usar un pasa mano cancelado;
+- usar una venta cancelada (C2);
+- sumar la línea del documento por cada renglón de la remisión (C1);
+- ponderar la venta por la cantidad y no por el recibido (C3);
+- calcular el estado en SQL con una regla distinta de `live_double_entry_of` (C4);
+- un solo «facturado» que mezcle bodega y pasa mano (C9);
 - sumar el pactado al facturado;
 - mandar las claves de precio sin permiso;
 - tomar el pactado de otro cliente;
@@ -292,6 +322,8 @@ Las corre solo el Coordinador, cada una con un OK de Daniel en ese momento. Se h
 
 ### 8.1 Permisos de Nixon (Costa)
 
+«liquidador» es un **rol de sistema** de Costa. Asignarle permisos los da a **todos** los miembros de Costa que lo tienen, no solo a Nixon. Por eso la lectura lista a todos los miembros con ese rol.
+
 `PATCH /roles/{id}` con `permission_codes` **reemplaza la lista entera**, y un código que no existe se ignora en silencio (`role.py`, `update_role`: filtra `Permission.code.in_(…)` sin avisar). Por eso se lee antes y se compara después.
 
 1. **Lectura, solo GET:**
@@ -309,7 +341,7 @@ Las corre solo el Coordinador, cada una con un OK de Daniel en ese momento. Se h
 1. **Lectura:** `GET /dispatch-remissions/print-products?include_inactive=true` debe dar 0 filas. Si ya hay productos, se para y se le muestra a Daniel: alguien empezó a cargarlos desde la pantalla.
 2. **Escritura, con el OK de Daniel:** un `POST /dispatch-remissions/print-products` por cada nombre del anexo A, en el orden de la hoja.
    - Un 409 (nombre repetido) se anota y se sigue; no se reintenta con otro nombre.
-   - «CHATARRA-PAQUITAS» y «CHATARRA PAQUITA» no chocan, porque `normalize_entity_name` conserva el guion.
+   - «CHATARRA-PAQUITAS» y «CHATARRA PAQUITA» no chocan: `normalize_entity_name` conserva el guion (medido: «chatarra-paquitas» y «chatarra paquita»), y además difieren por la S final.
 3. **Comprobación:** `GET` otra vez. Tienen que ser 31 activos, con los nombres exactos del anexo, comparados como conjunto. Cualquier diferencia va a Daniel.
 
 ## Anexo A: los 31 productos de la lista de Gustavo
