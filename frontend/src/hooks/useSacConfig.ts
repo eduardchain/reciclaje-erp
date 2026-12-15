@@ -189,10 +189,14 @@ export function useUpsertKgProfile() {
 
 // --- Flota ---
 
-export function useDrivers(includeInactive = false) {
+// `enabled` lo pasa quien se gatea por permiso (la sección Conductores de
+// Configuración de remisiones, con config.view_fleet): sin el permiso no sale la
+// request. Por defecto true, así los llamadores de antes no cambian.
+export function useDrivers(includeInactive = false, enabled = true) {
   return useQuery({
     queryKey: ["fleet", "drivers", includeInactive],
     queryFn: () => sacConfigService.getDrivers(includeInactive),
+    enabled,
   });
 }
 

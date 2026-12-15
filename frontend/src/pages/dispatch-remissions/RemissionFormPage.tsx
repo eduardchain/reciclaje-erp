@@ -6,9 +6,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
-  Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
-} from "@/components/ui/dialog";
-import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { PageHeader } from "@/components/shared/PageHeader";
@@ -16,7 +13,8 @@ import { EntitySelect } from "@/components/shared/EntitySelect";
 import { TextSuggestInput } from "@/components/shared/TextSuggestInput";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { usePermissions } from "@/hooks/usePermissions";
-import { useCreateDriver, useDrivers, useUpdateDriver } from "@/hooks/useSacConfig";
+import { useDrivers } from "@/hooks/useSacConfig";
+import { DriverDialog, draftFromDriver, type DriverDraft } from "@/components/dispatch-remissions/DriverDialog";
 import {
   useBillingCompanies,
   useCreateRemission,
@@ -142,15 +140,13 @@ export default function RemissionFormPage() {
 
   const createMutation = useCreateRemission();
   const updateMutation = useUpdateRemission();
-  const createDriver = useCreateDriver();
-  const updateDriver = useUpdateDriver();
 
   const [header, setHeader] = useState<Header>(EMPTY_HEADER);
   const [lines, setLines] = useState<DraftLine[]>([newLine()]);
   const [loaded, setLoaded] = useState(false);
   const [truckReceived, setTruckReceived] = useState(0);
   const [splitMessage, setSplitMessage] = useState<string | null>(null);
-  const [driverDialog, setDriverDialog] = useState<null | { id: string | null; name: string; document_id: string; phone: string }>(null);
+  const [driverDialog, setDriverDialog] = useState<DriverDraft | null>(null);
 
   const set = (patch: Partial<Header>) => setHeader((prev) => ({ ...prev, ...patch }));
   const setLine = (key: number, patch: Partial<DraftLine>) =>
@@ -312,21 +308,6 @@ export default function RemissionFormPage() {
   )
     ? plateMatch
     : undefined;
-
-  const saveDriver = () => {
-    if (!driverDialog || !driverDialog.name.trim()) return;
-    const data = {
-      name: driverDialog.name.trim(),
-      document_id: driverDialog.document_id.trim() || null,
-      phone: driverDialog.phone.trim() || null,
-    };
-    const done = (d: { id: string; name: string; document_id: string | null; phone: string | null }) => {
-      set({ driver_id: d.id, driver_name: d.name, driver_document: d.document_id ?? "", driver_phone: d.phone ?? "" });
-      setDriverDialog(null);
-    };
-    if (driverDialog.id) updateDriver.mutate({ id: driverDialog.id, data }, { onSuccess: done });
-    else createDriver.mutate(data, { onSuccess: done });
-  };
 
   const split = () => {
     const result = splitReceived(lines.map(weights), truckReceived);
@@ -500,7 +481,7 @@ export default function RemissionFormPage() {
                         type="button" variant="outline" size="icon" aria-label="Editar conductor"
                         onClick={() => {
                           const d = drivers.find((x) => x.id === header.driver_id);
-                          if (d) setDriverDialog({ id: d.id, name: d.name, document_id: d.document_id ?? "", phone: d.phone ?? "" });
+                          if (d) setDriverDialog(draftFromDriver(d));
                         }}
                       >
                         <Pencil className="h-4 w-4" />
@@ -739,41 +720,14 @@ export default function RemissionFormPage() {
         </Button>
       </div>
 
-      <Dialog open={!!driverDialog} onOpenChange={(open) => !open && setDriverDialog(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{driverDialog?.id ? "Editar conductor" : "Nuevo conductor"}</DialogTitle>
-          </DialogHeader>
-          {driverDialog && (
-            <div className="space-y-3">
-              <div className="space-y-1">
-                <Label>Nombre *</Label>
-                <Input value={driverDialog.name} onChange={(e) => setDriverDialog({ ...driverDialog, name: e.target.value })} />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label>Cédula</Label>
-                  <Input value={driverDialog.document_id} onChange={(e) => setDriverDialog({ ...driverDialog, document_id: e.target.value })} />
-                </div>
-                <div className="space-y-1">
-                  <Label>Celular</Label>
-                  <Input value={driverDialog.phone} onChange={(e) => setDriverDialog({ ...driverDialog, phone: e.target.value })} />
-                </div>
-              </div>
-            </div>
-          )}
-          <DialogFooter className="flex-col sm:flex-row gap-2">
-            <Button variant="outline" onClick={() => setDriverDialog(null)} className="w-full sm:w-auto">Cancelar</Button>
-            <Button
-              onClick={saveDriver}
-              disabled={!driverDialog?.name.trim() || createDriver.isPending || updateDriver.isPending}
-              className="w-full sm:w-auto"
-            >
-              Guardar
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <DriverDialog
+        draft={driverDialog}
+        onDraftChange={setDriverDialog}
+        onSaved={(d) => {
+          set({ driver_id: d.id, driver_name: d.name, driver_document: d.document_id ?? "", driver_phone: d.phone ?? "" });
+          setDriverDialog(null);
+        }}
+      />
     </div>
   );
 }
