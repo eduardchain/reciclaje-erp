@@ -1,7 +1,19 @@
 # Plan — Cargador de la hoja de tesorería de Johana a SAC (1 al 11-dic)
 
-**Versión:** 1.1 (15-dic). **Autor:** Eco Coder 1. **Nivel:** lógica: escribe en producción, así que lleva el flujo completo.
+**Versión:** 1.2 (15-dic). **Autor:** Eco Coder 1. **Nivel:** lógica: escribe en producción, así que lleva el flujo completo.
 **Pedido:** Daniel eligió «Script de carga» el 15-dic (relato del Coordinador). Flujo: plan → GO de QA 1 → autorización de Daniel → construcción → ensayo en copia → localhost para Daniel → carga en prod con su OK.
+
+**Cambios de la v1.2:** GO de QA 1 a la v1.1 con las condiciones C1–C7 (`qa-1-cargador-tesoreria/veredicto_plan_v1_1.md`, sha `ca39eace…`). Las decisiones D1–D4 y D6–D9 quedan tomadas (§8).
+- **C1:** el lote tiene un nombre fijo y cada fila se identifica por una huella de su contenido (§4.3).
+- **C2:** una marca anulada detiene la corrida (§4.3).
+- **C3:** «Gastos Financieros» ya es financiera, y las raíces genéricas conviven con las de Johana (§3.1).
+- **C4:** G2 lleva dos columnas y la diferencia declarada al peso (§5).
+- **C5:** el detector se amplía, y la tabla b2 ya está medida (§4.6).
+- **C6:** el runbook pone las precondiciones antes de `--leer` (§6).
+- **C7:** la marca de recolector va en el POST, `ECO_TOKEN_LOCAL` solo contra una URL local, la fuente del sentido del cruce queda citada, y los clientes nuevos salen como «cambió de lado».
+- **Medición nueva (§4.5):** con la fila 315 excluida por D8 (a), 13 salidas del 11-dic se quedan sin fondos.
+- **D9 decidida** con la tabla b2 medida y el GET del Coordinador: se cargan 5 y se excluyen 3 (§8).
+- **Informe para Johana** con lo que no se cargó y por qué (§7.1, pedido de Daniel).
 
 **Cambios de la v1.1:** Johana respondió Q-97 (vía Daniel, 15-dic; inventario, commit `36684b9`) y corrigió la hoja (v2).
 - §3.4: el script ya no hace el PATCH de los 3 clientes; lo exige como precondición.
@@ -58,7 +70,9 @@ El tipo lo decide la **fila de la hoja más las categorías del tercero**. Un so
 | ″ | generic | `collection_from_generic` | `/collection-from-generic` | 1 |
 | ″ | investor | `capital_injection` | `/capital-injection` | 1 |
 | Transferencia entre cuentas | — | `transfer` (par) | `/transfer` | 17 |
-| Cruce entre terceros | Tercero = el que paga (su saldo baja) | `tp_transfer` (par) | `/tp-transfer` | 14 |
+| Cruce entre terceros | Tercero = el que paga (su saldo baja); Tercero destino = el que recibe (su saldo sube) | `tp_transfer` (par) | `/tp-transfer` | 14 |
+
+**Fuente del sentido del cruce (C7):** la pestaña Instrucciones de la hoja dice «Tercero (el que paga, baja su saldo), Tercero destino (el que recibe, sube su saldo)». Coincide con `create_tp_transfer` (origen −=, destino +=), verificado por QA 1.
 
 **Reglas del predicado:**
 - La prioridad de las categorías es la de la tabla: un tercero proveedor que además es cliente va como pago a proveedor.
@@ -79,10 +93,18 @@ Get-or-create por llave natural, normalizada con `normalize_entity_name`. **Nunc
 ### 3.1 Categorías de gasto (42 usadas, 0 existen; 121 filas)
 
 - Cada ruta «A > B» se crea como raíz A e hija B.
-- Las ramas de 3 niveles (MANTENIMIENTO Y REPARACIONES > MAQUINARIA Y EQUIPO > X y > VEHICULOS > X) se aplanan según **D1**.
-- INTERESES y GASTOS BANCARIOS van a la sección financiera del P&L. Como en #71 `pnl_section` vive solo en la raíz, el destino lo decide **D2**.
-- Directa o indirecta: **D3**.
-- Las 11 categorías genéricas de SAC no se tocan ni se borran.
+- **D1 (a), decidida.** Las ramas de 3 niveles se aplanan dentro de la raíz «MANTENIMIENTO Y REPARACIONES», con hijas «VEHICULOS · FTR STS202», «MAQUINARIA Y EQUIPO · MOLINO DE MARTILLOS», etc.
+  - El texto de la hija es «nivel 2 · nivel 3».
+  - Un solo helper hace el aplanado; lo usan el cargador y la plantilla (§7).
+- **D2 (a), decidida.** «OTROS GASTOS > INTERESES» y «OTROS GASTOS > GASTOS BANCARIOS» pasan a ser hijas de la raíz **«Gastos Financieros»**, que ya existe.
+  - Medido por GET (`07_categorias_prod.log`): esa raíz ya es `pnl_section=financiero`, indirecta y activa, así que **no hay PATCH**.
+  - `--plan` y `--aplicar` la releen, y si la encuentran distinta (no financiera, inactiva o con otro padre), se detienen: el script nunca pisa un maestro (C3).
+- **D3 (a), decidida.** COMBUSTIBLES Y LUBRICANTES y FLETES TERRESTRES (raíz e hijas) van como **directas**; el resto, indirectas. Es el criterio de las genéricas análogas de SAC.
+- **Las genéricas de SAC conviven con las de Johana (C3).**
+  - SAC ya tiene 12 raíces: 11 genéricas más «Maquila Intersede» de sistema. Entre ellas, Combustibles (directa), Mantenimiento, Transporte y Fletes (directa), Nomina y Arriendos, que se cruzan en significado con COMBUSTIBLES Y LUBRICANTES, MANTENIMIENTO Y REPARACIONES, FLETES TERRESTRES, GASTOS DE PERSONAL y ARRENDAMIENTOS.
+  - Las de Johana se crean **aparte**, y quedan las dos. El script no reclasifica ni desactiva ninguna genérica.
+  - **Una sola coincide de nombre:** «SERVICIOS PUBLICOS» normaliza igual que la raíz genérica «Servicios Publicos», así que se **adopta** esa raíz (get-or-create por llave normalizada) y se le crea la hija «SERVICIO TELECOMUNICACIONES».
+  - Si se adopta, la raíz no se modifica. Es indirecta, como pide D3 (a); si no lo fuera, `--plan` lo avisa y no la cambia.
 - `--leer` trae `/expense-categories` completo, no el `/flat`, para conocer `pnl_section`, `is_direct_expense` e `is_active` de lo que ya existe.
 
 ### 3.2 Cuentas (2 faltan; 12 filas en la hoja v2)
@@ -90,7 +112,7 @@ Get-or-create por llave natural, normalizada con `normalize_entity_name`. **Nunc
 - «Cta Cte BBVA Asociacion Biogreen» y «Cta Aho BBVA Asociación Ecogreen Recycling» se crean con `initial_balance` 0, según el acuerdo Johana + Daniel del 1-dic.
   - Tipo: `bank`. Banco: BBVA.
   - El schema no admite saldo inicial negativo (`ge=0`).
-- La tercera cuenta de su lista, «Cta CTe AV VILLAS Inversiones Vira», no tiene uso: **D6**.
+- La tercera cuenta de su lista, «Cta CTe AV VILLAS Inversiones Vira», **no se crea** (D6 (a), decidida): no tiene uso.
 
 ### 3.3 Terceros (9 por resolver; Q-97 (4) respondida)
 
@@ -108,7 +130,7 @@ Get-or-create por llave natural, normalizada con `normalize_entity_name`. **Nunc
 - Se crea con lo que diga `decisiones.json`; la propuesta solo lo llena por defecto.
 - La regla, en este orden:
   1. el tercero aparece en un cobro → «Cliente»;
-  2. recibe un pago y su nombre lleva «(GREENLOOP)» → «Proveedor Material», más la marca de recolector Green Loop (`collector_id` del tercero recolector, #129; sin ella Ingrid no lo ve);
+  2. recibe un pago y su nombre lleva «(GREENLOOP)» → «Proveedor Material», más la marca de recolector Green Loop (`collector_id` del tercero recolector, #129; sin ella Ingrid no lo ve). **La marca va en el mismo `POST /third-parties`** (`ThirdPartyCreate.collector_id`), nunca en un PATCH posterior (C7);
   3. recibe un pago sin «(GREENLOOP)» → «Proveedor Servicios»;
   4. aparece solo en gastos → «Proveedor Servicios».
 - Hoy (`08_uso_terceros_nuevos.txt`):
@@ -123,7 +145,9 @@ Get-or-create por llave natural, normalizada con `normalize_entity_name`. **Nunc
 | JORGE SILVA (GREENLOOP) | 1 pago | ″ |
 | RECICLEMOS SIN BASURA (GREENLOOP) | 1 pago | ″ |
 
-- **Efecto que hay que ver:** un proveedor recién creado al que la hoja le paga queda con **saldo a favor** (anticipo), porque sus compras no están en el sistema. El gate lo lista como «cambió de lado»; no es falla.
+- **Efecto que hay que ver:** un tercero recién creado arranca en 0, así que se le pasa de lado con la primera fila (C7). El gate lista a los dos como «cambió de lado», y no es falla:
+  - un proveedor nuevo al que la hoja le paga queda con **saldo a favor** (anticipo), porque sus compras no están en el sistema;
+  - un cliente nuevo con cobros (POWER FUNDICIONES, OSCAR OVALLE) queda con **saldo negativo** (anticipo de cliente), porque sus ventas no están.
 - **Antes de crear un tercero**, el script consulta `GET /third-parties/similar` (#131). Si hay un parecido `exact`, se detiene. Uno `similar` sale en `--plan` para que se mire, pero no detiene.
 
 **Cada tercero de la hoja se resuelve en este orden:**
@@ -157,25 +181,58 @@ Sigue el patrón de `load_sac_opening.py` y `copiar_diciembre_sac.py`: reutiliza
 | `--comparar` | El gate (§5). | `gate.log` con su sha en el manifiesto | **4** si hay fallas |
 | `--plantilla` | Pieza B (§7): solo GET y un xlsx. | `plantilla_sac_12dic.xlsx` | 0 |
 
-- **Credenciales** solo por el entorno (`SEED_SU_EMAIL` y `SEED_SU_PASSWORD`, #137). Para un backend local se acepta `ECO_TOKEN_LOCAL`. Si llega `--superuser-password`, sale con exit 2 sin repetir el valor.
-- **El xlsx de entrada se fija por sha:** `--plan` y `--aplicar` exigen `--xlsx-sha` y lo comparan. Una hoja editada después del plan se detiene.
+- **Credenciales** solo por el entorno (`SEED_SU_EMAIL` y `SEED_SU_PASSWORD`, #137). Si llega `--superuser-password`, sale con exit 2 sin repetir el valor.
+- **`ECO_TOKEN_LOCAL` se acepta solo si `--api-url` es local** (host `localhost` o `127.x`; el alias `127.1` cuenta como local para el token, aunque el resto del script lo trate como remoto, #115). Contra cualquier otra URL, sale con exit 2 sin usarlo, y hay un test de eso (C7).
+- **El sha del xlsx amarra `--plan` con `--aplicar` dentro de UNA corrida:** `--aplicar` exige `--xlsx-sha` y que sea el que vio su `--plan`. **No es el lote ni identifica nada entre corridas** (C1, §4.3).
 
 ### 4.2 Archivo de decisiones (`decisiones.json`, fuera del repo, con su sha en el manifiesto)
 
 Contiene:
+- **`lote`: un nombre fijo**, hoy `tes-sac-1-11dic`. Es el mismo en todas las corridas, con cualquier versión del xlsx (C1);
 - las equivalencias de terceros (nombre de la hoja → id);
 - los terceros a crear con sus categorías;
 - el aplanado elegido (D1), el destino financiero (D2), las directas (D3) y si se crea AV VILLAS (D6);
-- las filas excluidas con su razón;
-- las filas con posible doble pago que se cargan igual, cada una con su razón (§4.6).
+- **las filas diferidas o excluidas, por huella (§4.3), nunca por número**, cada una con su razón:
+  - hoy, el cobro del 10-dic a Willard (D8 (a));
+  - las 13 salidas del 11-dic que se quedan sin fondos sin él (§4.5);
+- las filas con posible doble pago que se cargan igual, cada una con su razón (§4.6);
+- las marcas anuladas que se pueden recargar, cada una con su razón (C2, §4.3).
 
 Una fila excluida no se carga y sale listada en el gate. Lo que no está en el archivo no se decide en el código.
 
-### 4.3 Marca e idempotencia
+### 4.3 Lote, huella e idempotencia (C1, C2)
 
-- Cada movimiento lleva en `notes`: `[Carga tesorería SAC · lote <lote> · fila <n>]`. `<lote>` es el sha corto del xlsx; `<n>` es la fila de la hoja. En un par (transfer, tp_transfer) las dos patas llevan la misma marca.
-- `--retomar` lee los movimientos del rango por `GET /money-movements` (que devuelve `notes`) y da por cargada una fila si existe un movimiento **no anulado** con su marca. Esto cubre una caída entre el POST y la escritura del manifiesto. Una marca repetida, o una fila del manifiesto sin movimiento, detiene la corrida.
-- El listado no busca en `notes` (solo en descripción y referencia), así que el filtro se hace en el cliente sobre el rango completo, paginado hasta el total.
+**La identidad de una fila es la huella de su contenido**, no su número ni el sha de la hoja.
+- Johana sigue editando el archivo. Una fila insertada corre todas las de abajo, y la segunda corrida de D8 (a) viene con otro xlsx. Con lote = sha o identidad = número de fila, `--retomar` no reconocería lo ya cargado: eso sería doble carga.
+- **Huella:** sha256, truncado a 16 caracteres hex, de la tupla normalizada de la fila **tal como viene en la hoja**, antes de equivalencias y decisiones. La tupla es:
+  - la fecha (ISO);
+  - el tipo (normalizado, «Pago a Provedor» = «Pago a proveedor»);
+  - Cuenta, Cuenta destino, Tercero, Tercero destino y Categoría (`normalize_entity_name`);
+  - Factura (strip);
+  - el monto (`Decimal` canónico, sin ceros de cola);
+  - la descripción (strip y espacios colapsados).
+- Como se calcula antes de las decisiones, la huella no cambia si cambia una equivalencia.
+- **Dos filas con la misma huella** llevan sufijo de ocurrencia (`#2`, `#3`) en el orden de la hoja, y `--plan` las lista. Hoy son 0: los 12 grupos de §1 cambian en factura o descripción.
+
+**La marca** va en `notes` de cada movimiento, y en un par, en las dos patas (verificado por QA 1: `money_movement.py:409/423` y `1178/1195`):
+
+`[Carga tesorería SAC · lote tes-sac-1-11dic · huella <h16> · fila <n> · xlsx <sha8>]`
+
+- `lote` y `huella` son la llave. `fila` y `xlsx` son solo ayuda para encontrarla en la hoja.
+- `--retomar` reconoce las marcas del lote **sin importar con qué xlsx se escribieron**.
+
+**Antes de escribir** (en `--plan`, y otra vez en `--aplicar` y `--retomar`), se leen todas las marcas del lote en el rango, paginado hasta el total. El listado no busca en `notes`, así que el filtro se hace en el cliente. Cada marca se cruza con las huellas de la hoja actual:
+
+| Caso | Qué hace |
+|---|---|
+| Huella de la hoja con marca viva | Ya cargada: se salta. |
+| Huella de la hoja sin marca | Se carga, si no está diferida o excluida. |
+| **Marca viva cuya huella ya no está en la hoja** | **Detiene.** Es una fila ya cargada que Johana cambió o borró. Se lista con su contenido cargado y, como ayuda, las filas de la hoja con la misma fecha, tipo y terceros. Nunca se carga otra vez ni se da por igual. La salida es una decisión (anular el movimiento en Tesorería y cargar la nueva, o dejar la vieja y quitar la nueva de la hoja), y el script no la toma. |
+| **Marca ANULADA** (C2) | **Detiene.** Se lista con su motivo de anulación. Se recarga solo si `decisiones.json` la nombra por huella con su razón. Si Johana la anuló a propósito, el script no la revive. |
+| Dos marcas vivas con la misma huella | Detiene: carga doble. |
+| Fila del manifiesto sin su movimiento | Detiene: el manifiesto miente. |
+
+- Esto cubre también una caída entre el POST y la escritura del manifiesto: la marca está en el servidor aunque el manifiesto no la tenga.
 - Los datos maestros se adoptan por llave natural: crear dos veces no duplica.
 
 ### 4.4 Validación previa en `--plan` (y otra vez en `--aplicar`)
@@ -196,22 +253,44 @@ Una fila excluida no se carga y sale listada en el gate. Lo que no está en el a
 
 - **Los 5,3 M de Caja Circunvalar (Q-97 (6), abierto)** no resuelven el 02-dic: el libro de Johana tiene 5,3 M más que la apertura más la hoja, y aun si fueran una entrada del mismo 02-dic, la caja seguiría en negativo ese día (el mínimo de la simulación es más hondo que 5,3 M).
 
-Las opciones están en D4. Si se elige D4 (a), el orden queda: **por cuenta, todas las entradas del lote antes que sus salidas**, y dentro de cada grupo por fecha y fila. Las fechas no cambian. El estado de cuenta ordena primero por fecha de negocio (#96), así que lo que ve el usuario no cambia; solo cambia `created_at` entre filas de días distintos. Antes de cada salida, el script vuelve a simular con el saldo vivo y no manda un POST que vaya a dar 400: la fila se detiene con el motivo.
+**D4 (a), decidida.** El orden es:
+1. **todas las entradas puras del lote** (cobros e inyecciones de capital), por fecha y fila;
+2. **el resto por fecha y fila**, difiriendo dentro de la corrida lo que todavía no tenga fondos y reintentándolo después de cada movimiento cargado.
 
-### 4.6 Posible doble pago (detector; detiene, no decide)
+Simulado sobre la hoja v2 (`10_orden_d4.txt`): **0 salidas sin fondos y 0 reintentos.** Las fechas no cambian. El estado de cuenta ordena primero por fecha de negocio (#96), así que lo que ve el usuario no cambia; solo cambia `created_at` entre filas de días distintos. Antes de cada salida, el script vuelve a simular con el saldo vivo y no manda un POST que vaya a dar 400: la fila se detiene con el motivo.
+
+**Medición nueva: D8 (a) deja 13 salidas sin fondos** (`10b_orden_d4_sin_315.txt`).
+- El cobro del 10-dic a Willard (fila 315) entra a Cta Cte Bancolombia, y ese dinero es el que paga, directamente o por traslados, 13 salidas del 11-dic: filas 345–348, 350, 352–354 y 365–369.
+- Sin él, esas 13 no tienen fondos en ningún orden.
+- **Consecuencia:** la primera corrida carga todo salvo la fila 315 y esas 13. Las 14 van **diferidas por huella** en `decisiones.json`, con su razón, y entran en la segunda corrida del mismo lote, cuando estén las Salidas de Plomo de diciembre.
+- `--plan` las calcula y las lista. Si `decisiones.json` no las difiere, sale con exit 2.
+- Si se prefiere cargar esas 13 ya, la alternativa es D8 (b). Esto **se le informa a Daniel** porque cambia el alcance de su decisión.
+
+### 4.6 Posible doble pago (detector; detiene, no decide) (C5)
+
+El contado de una Entrada paga el **neto** (#75: total + IVA − retenciones), y la hoja puede traer el bruto o un redondeo. Por eso el monto exacto no alcanza.
 
 Una fila de pago (a proveedor, a genérico o devolución de capital) se marca **«posible doble pago»** si se cumple cualquiera de estas condiciones:
+- **(a)** En diciembre hay en el sistema un movimiento no anulado al mismo tercero (un contado de Entrada, con `purchase_id`) cuyo monto, o el total o el neto de su compra, está a **±1 %** del monto de la fila.
+  - El 1 % es una constante del script con test, no un parámetro.
+  - El total y el neto salen de `GET /purchases/{id}` y de su Entrada.
+- **(b)** El tercero es material_supplier y con la hoja su saldo **pasa de deuda a saldo a favor**. El script dice además cuál de estas causas aplica:
+  - **(b1)** tuvo contados de Entradas en diciembre;
+  - **(b2)** tuvo compras de noviembre liquidadas en diciembre que el corte no pasó (#173 D-P), según `excluidos.json` y los manifiestos del corte (id viejo → id nuevo);
+  - **(b3)** ninguna de las dos.
+- **(c)** Otra fila de la hoja tiene la misma huella (§4.3).
+- **(d)** Una marca del lote con esa huella ya existe (§4.3).
 
-- **(a)** En diciembre ya hay en el sistema un movimiento no anulado del mismo tercero, con el mismo tipo de efecto y el mismo monto. Por ejemplo, un contado de Entrada, que tiene `purchase_id` o `source_type`.
-- **(b)** El tercero es material_supplier, recibe un pago en la hoja, y con la hoja su saldo **pasa de deuda a saldo a favor**. El script dice además cuál de estas causas aplica:
-  - **(b1)** En diciembre tuvo contados de Entradas: posible doble pago.
-  - **(b2)** Tuvo compras de noviembre liquidadas en diciembre, cuya deuda no pasó a la SAC nueva (#173 D-P). Se mide con el `excluidos.json` del paso 2 del corte y los manifiestos (id viejo → id nuevo). Si es esta, el pago de la hoja es real y lo que falta es la deuda.
-  - **(b3)** Ninguna de las dos.
-  - **Hoy** (`07b_terceros_v2.txt`): son **8** proveedores GREENLOOP. La v1.0 decía 9: lo conté mal a ojo. Re-medido con `grep CAMBIA … | grep -c GREENLOOP` sobre la v1 y la v2, da 8 en las dos. Solo 1 (GIOVANNI LARIOS) tuvo un contado en diciembre (b1), por un monto cercano al de la hoja. Que los otros 7 sean (b2) es una **hipótesis**: no la medí todavía, porque el `excluidos.json` guarda ids de la org archivada. La medición va en la construcción, y su resultado va en `--plan`.
-- **(c)** Otra fila de la misma hoja tiene la misma fecha, tipo, terceros, cuenta, monto, factura **y** descripción. Hoy son 0: los 12 grupos de §1 cambian en factura o descripción.
-- **(d)** Una corrida anterior ya dejó esa marca (§4.3).
+**Además, sin detener:** se listan **todos** los contados de diciembre a un tercero que recibe un pago en la hoja, con los dos montos lado a lado. (b) solo ve a los que cambian de lado, y un proveedor con deuda grande puede recibir dos veces el pago sin cambiar de lado.
 
-Una fila marcada se detiene en `--aplicar` salvo que `decisiones.json` la liste con su razón. La simulación de §4.5 y este detector corren con el MISMO efecto por fila; las dos cosas salen de una sola tabla de signos, que es la de `THIRD_PARTY_BALANCE_DIRECTION` copiada a una constante del script, con un test que la compara contra la de `app/services/reports.py`.
+**La tabla b2 ya está medida** con archivos locales (`coder1/09_b2_tabla.md`, sha `85f3823d…`). De los 8 GREENLOOP que cambian de lado:
+- **b2 explica 1** (DANIEL SALGADO, por su compra de noviembre excluida);
+- **b1 es 1** (GIOVANNI LARIOS);
+- **6 pagan una deuda que sí está en el sistema.** Cinco quedan con residuos de 11 a 124.236 pesos y ARECICLAR con 262.300 sin explicación.
+- La hipótesis de la v1.1 (7 en b2) era falsa.
+- Aparte, NESTOR PEREZ tiene una compra de noviembre excluida que la hoja no paga.
+
+Una fila marcada se detiene en `--aplicar`, salvo que `decisiones.json` la nombre por huella con su razón (D9). La simulación de §4.5 y este detector usan el MISMO efecto por fila, sacado de una sola tabla de signos: la de `THIRD_PARTY_BALANCE_DIRECTION`, copiada a una constante del script, con un test que la compara contra la de `app/services/reports.py`.
 
 ### 4.7 Lo que se relee antes de escribir (S0)
 
@@ -223,22 +302,59 @@ Una fila marcada se detiene en `--aplicar` salvo que `decisiones.json` la liste 
 ## 5. Gate (`--comparar`, exit 4 si hay fallas)
 
 - **G1 — Conteo.** Por tipo del sistema y por fila: cada fila no excluida tiene exactamente su movimiento (o su par) con la marca, no anulado y con fecha, monto, cuenta(s), tercero(s), categoría y referencia iguales a la hoja.
-- **G2 — Cuentas.** Para cada cuenta: saldo vivo S1 − S0 = efecto neto de la hoja + efecto de los movimientos ajenos (G4).
-  - Además, con `GET /reports/balance-detailed?as_of_date=2026-12-11` (sección de caja, una fila por cuenta): saldo al 11-dic = saldo al 30-nov del sistema + la hoja.
-  - **Cifras de control en un archivo** (`control_11dic.json`, fuera del repo; lo escribe el Coordinador con la fuente de cada cifra, y su sha va al log del gate). El gate compara y **no afloja**: sin tolerancia y sin excepciones por cuenta.
-  - Hoy el archivo tendría Bancolombia, BBVA y Credicorp de la hoja v2 (Credicorp baja 20.400 respecto de la v1, por la fila 28) y Caja Circunvalar con la cifra del libro de Johana. Esta última **no va a cerrar** hasta que aparezcan los 5,3 M (Q-97 (6)), y el gate da exit 4 hasta entonces. Si Johana corrige la hoja, cambia el sha del xlsx y se vuelve a correr `--plan`.
-  - Caja Green Loop entra con su fórmula. Su cifra de control la tiene que dar Johana (§9), porque sus contados de Entradas están fechados después del 11-dic.
+- **G2 — Cuentas, con dos columnas (C4).**
+  - **G2a, dura, «apertura + hoja».** Para cada cuenta:
+    - **saldo vivo:** S1 − S0 = efecto neto de las filas cargadas + efecto de los ajenos (G4);
+    - **saldo al 11-dic:** el de `GET /reports/balance-detailed?as_of_date=2026-12-11` (sección de caja, una fila por cuenta; el corte incluye el 11, `reports.py:1964`) tiene que ser igual a saldo al 30-nov del sistema + movimientos que ya existían con fecha del 1 al 11-dic + filas cargadas.
+      - El término del medio **se calcula, no se supone**: hoy es 0, porque los 60 movimientos de diciembre son posteriores al 11, pero Johana puede registrar algo con fecha atrasada antes de la carga.
+    - Exit 4 si no cierra al peso.
+  - **G2b, «libro de Johana».** Compara el saldo al 11-dic contra la cifra del libro, para las cuentas que tengan cifra en el archivo de control.
+    - Pasa **solo** si la diferencia es **exactamente** la declarada, o 0 si no hay declarada. Cualquier otra diferencia, aunque sea de un peso, da exit 4.
+    - Así no queda en rojo permanente por los 5,3 M, y el día que falle por otra cosa se distingue.
+    - Mientras haya filas diferidas (§4.5), la diferencia esperada **suma exactamente su efecto** por cuenta, listado fila por fila. Un lote a medias no se lee como verde vacío.
+  - **Formato de `control_11dic.json`** (fuera del repo; lo escribe el Coordinador cuando yo esté por construir; su sha va al log del gate):
+
+```json
+{
+  "corte": "2026-12-11",
+  "lote": "tes-sac-1-11dic",
+  "cuentas": {
+    "<id de la cuenta>": {
+      "nombre": "Caja Circunvalar",
+      "libro_johana": "181010494",
+      "fuente_libro": "Q-97 (6), Johana vía Daniel 15-dic",
+      "diferencia_declarada": "5300000",
+      "fuente_diferencia": "Q-97 (6): su libro tiene 5,3 M más que apertura + hoja; están buscando"
+    }
+  }
+}
+```
+
+  - Montos como string decimal. La diferencia declarada se lee como **libro − (apertura + hoja)**, con signo.
+  - Una cuenta sin entrada en el archivo solo pasa por G2a.
+  - El archivo no lleva la columna «apertura + hoja»: esa la calcula el gate.
+  - Cuando Johana explique los 5,3 M, el Coordinador borra o cambia la declaración y la nueva corrida deja su sha en el log.
+  - Caja Green Loop no tiene cifra del libro todavía (§9): pasa solo por G2a.
 - **G3 — Terceros.** Para cada tercero tocado: S1 − S0 = efecto esperado de la hoja + efecto de los ajenos.
   - Lista aparte de los que cambiaron de lado, incluidos los proveedores nuevos de §3.3 que quedan con anticipo.
 - **G4 — Ajenos.** Todo movimiento creado después de `leido_desde` sin la marca del lote: se lista y se **declara** (tipo, origen y efecto), como G7 del corte. No es falla si tiene origen identificable (Entrada, comisión, Salida); sí lo es si no tiene origen y toca una cuenta o un tercero del lote.
-- **G5 — Maestros.** Los creados coinciden con `decisiones.json`, y nada existente se modificó: sha de cada maestro antes y después. El script no modifica ningún maestro existente: ni categorías de terceros (§3.4) ni nombres (el renombre de PULGARIN lo hace Johana).
-- **Controles positivos del gate:** se plantan sobre la copia del ensayo. Un movimiento con el monto cambiado tiene que tumbar G1 y G2; uno ajeno sin origen, G4.
+- **G5 — Maestros.** Los creados coinciden con `decisiones.json`, y nada existente se modificó: sha de cada maestro antes y después.
+  - El script no modifica ningún maestro existente: ni categorías de terceros (§3.4), ni nombres (el renombre de PULGARIN lo hace Johana), ni «Gastos Financieros» (D2), ni la raíz adoptada «Servicios Publicos».
+- **Lista de diferidas y excluidas.** Cada una sale por huella, con su razón y su efecto. No es falla, pero siempre se imprime.
+- **Controles positivos del gate:** se plantan sobre la copia del ensayo.
+  - Un movimiento con el monto cambiado tiene que tumbar G1 y G2a.
+  - Uno ajeno sin origen tiene que tumbar G4.
+  - Una diferencia declarada con un peso de más tiene que tumbar G2b.
 
 ## 6. Ensayo, localhost y producción
 
 1. **Ensayo:** réplica fresca en una copia aparte (`replicate_prod.sh --base reciclaje_coder_1_tes --backup-automatico`), backend local contra el alias `http://127.1:<puerto>` para ejercer las ramas remotas (#115). Se corre `--leer`, `--plan`, `--aplicar` y `--comparar` con exit 0, y después `--retomar` sin crear nada (idempotencia medida).
 2. **Localhost para Daniel**, sobre esa copia ya cargada: Tesorería del 1 al 11-dic, el estado de cuenta de un proveedor, un socio y un crédito, el Balance al 11-dic y el P&L de diciembre por categoría.
-3. **Producción**, con el OK de Daniel en la ventanita, en este orden: `--leer` → `--plan` (exit 0) → OK → `--aplicar` → `--comparar`.
+3. **Producción**, con el OK de Daniel en la ventanita.
+   - **Antes de `--leer` (C6):** Johana le pone la categoría de proveedor a los 3 clientes (§3.4) y renombra a «CRISTINA PULGARIN (GREENLOOP)» como «CRISTIAN PULGARIN (GREENLOOP)» en Terceros. El S0 de §4.7 se detiene si un tercero cambia de categorías o de nombre después de `--leer`, así que esto va primero.
+   - El Coordinador escribe `control_11dic.json` y las diferidas de D8 en `decisiones.json`.
+   - Después, en este orden: `--leer` → `--plan` (exit 0) → OK de Daniel → `--aplicar` → `--comparar`.
+   - **Segunda corrida (D8 (a)):** cuando estén las Salidas de Plomo de diciembre, se quitan de diferidas la fila 315 y las 13 que dependen de ella, y se corre `--leer` → `--plan` → `--retomar` → `--comparar`. El lote es el mismo y las huellas reconocen lo ya cargado.
    - **Ventana de parada:** desde `--leer` hasta `--comparar`, nadie registra Tesorería en SAC. Las Entradas pueden seguir, porque G4 las declara.
    - El aviso a Johana lo da Daniel.
 
@@ -253,24 +369,46 @@ Una fila marcada se detiene en `--aplicar` salvo que `decisiones.json` la liste 
 - El cargador lee igual las dos versiones; la hoja vieja se identifica por su lista de tipos.
 - El xlsx tiene datos reales y no se commitea; el código que lo genera sí.
 
-## 8. Decisiones de Daniel
+### 7.1 Informe para Johana: lo que no se cargó y por qué
 
-| # | Pregunta | Opciones (la recomendada primero) |
-|---|---|---|
-| D1 | Cómo aplanar MANTENIMIENTO Y REPARACIONES (3 niveles; el sistema admite 2, #36) | (a) Raíz «MANTENIMIENTO Y REPARACIONES» con hijas «VEHICULOS · FTR STS202», «MAQUINARIA Y EQUIPO · MOLINO DE MARTILLOS»…: conserva el total de mantenimiento y el detalle por equipo. (b) Dos raíces: «MANTENIMIENTO VEHICULOS» y «MANTENIMIENTO MAQUINARIA Y EQUIPO», con el equipo como hija: no hay total de mantenimiento. (c) Raíz MANTENIMIENTO Y REPARACIONES con hijas VEHICULOS y MAQUINARIA Y EQUIPO, y el equipo a la descripción: se pierde el detalle en los reportes. |
-| D2 | Dónde van INTERESES y GASTOS BANCARIOS (en la hoja, hijas de OTROS GASTOS, que es operativa) | (a) Hijas de la raíz «Gastos Financieros» que ya existe, marcada financiera si no lo está: P&L en la sección financiera (#71). (b) Una raíz nueva financiera. (c) Dejarlas en OTROS GASTOS: quedan como gasto operativo. |
-| D3 | Directa o indirecta (`is_direct_expense`) para las categorías nuevas | (a) Calcar las genéricas análogas de SAC: COMBUSTIBLES Y LUBRICANTES y FLETES TERRESTRES directas, el resto indirectas. (b) Todas indirectas; Johana las ajusta en Config. |
-| D4 | Caja Circunvalar sin fondos el 02-dic (8 salidas en la hoja v2; los 5,3 M de Q-97 (6) no alcanzan a cubrirlo) | (a) Cargar por cuenta primero las entradas del lote y después las salidas, con las fechas intactas; el balance al 2-dic mostrará la caja en negativo, que es lo que dice su hoja. (b) No cargar esas 8 filas hasta que Johana revise el 02-dic. |
-| D5 | — | Sin objeto en la v1.1: Johana corrigió la fila 28 y Biogreen cierra en 0. |
-| D6 | Cuenta AV VILLAS sin uso | (a) No crearla; Johana la crea cuando la use. (b) Crearla en 0. |
-| D7 | Los 12 grupos de filas iguales salvo factura o descripción | (a) Cargarlas todas (son pagos distintos). (b) Preguntar a Johana. |
-| D8 | Willard. La equivalencia WILLARD VENTAS = WILLARD se queda (corte). Por GET (`06_willard_prod.log`), la SAC nueva tiene 0 Salidas de Plomo y 0 ventas de diciembre, y lo que WILLARD tiene por cobrar son las facturas de noviembre. El cobro del 3-dic (FAC 2220, 2227 y 2228) cabe. El del 10-dic (FAC 2235–2240) cobra facturas de diciembre que el sistema no tiene, y deja a WILLARD con un anticipo | (a) Cargar el cobro del 10-dic **después** de que se registren las Salidas de Plomo de diciembre: la fila queda excluida en `decisiones.json` y entra en una segunda corrida del mismo lote (§4.3). (b) Cargarlo ya: WILLARD queda con anticipo hasta que entren las Salidas. |
-| D9 | Filas marcadas por §4.6 (b): hoy 8 proveedores GREENLOOP, 1 con contado en diciembre (b1) y 7 por medir | (a) No cargar las (b1) hasta que Johana las compare con los contados de las Entradas. Las (b2) se cargan listadas en `decisiones.json`, con la nota de que falta la deuda de noviembre. (b) Cargarlas todas, listadas en `decisiones.json`. |
+Pedido de Daniel, 15-dic: «después le pasamos a Johana lo que no cargamos y por qué».
+
+- **Cuándo y dónde.** Al terminar cada corrida (`--aplicar` o `--retomar`, también si se detuvo), el script escribe `no_cargadas_<lote>_<fecha>.xlsx` en la carpeta de evidencia. Lleva datos reales y no se commitea.
+- **Qué entra: exactamente las filas de la hoja que no tienen marca viva al cerrar la corrida, ni una más ni una menos.**
+  - Las diferidas o excluidas en `decisiones.json`.
+  - Las que se detuvieron en el plan o en la corrida: sin fondos, tercero o cuenta sin resolver, precondición de §3.4, posible doble pago sin decisión, marca anulada o huérfana.
+  - Las que el servidor rechazó, con su error traducido.
+  - Las que ya estaban cargadas o entraron en esta corrida no aparecen.
+  - Un tercero o una cuenta sin resolver detiene toda la corrida antes de cargar nada; en ese caso el informe trae **todas** las filas, y las que no tienen problema propio dicen «no se cargó porque la carga se detuvo antes de empezar».
+- **Columnas, en su idioma y sin términos del sistema:** fila de su hoja, fecha, tipo, cuenta, tercero, monto, descripción y motivo.
+- **El motivo sale de un catálogo fijo** en el script, uno por causa, redactado en palabras simples. Por ejemplo:
+  - «esperando que registres las Salidas de Plomo de diciembre»;
+  - «este pago depende del cobro a Willard del 10-dic, que todavía no entra»;
+  - «el pago coincide casi con el contado que ya registró la Entrada: confírmanos si es el mismo»;
+  - «la caja quedaría sin fondos»;
+  - «el tercero no tiene categoría de proveedor»;
+  - «esta fila cambió en tu hoja después de cargarla: dinos cuál vale».
+  - Una causa sin texto en el catálogo hace fallar al script: no inventa un motivo.
+- **Control.** El gate cruza el informe contra las marcas y exige que el conjunto de huellas del informe sea exactamente el de la hoja menos las cargadas. Si no, da exit 4.
+
+## 8. Decisiones
+
+| # | Pregunta | Decisión | Quién y cuándo |
+|---|---|---|---|
+| D1 | Aplanar MANTENIMIENTO Y REPARACIONES (3 niveles; el sistema admite 2, #36) | (a) Raíz «MANTENIMIENTO Y REPARACIONES» con hijas «VEHICULOS · FTR STS202», «MAQUINARIA Y EQUIPO · MOLINO DE MARTILLOS», etc. | Daniel, ventanita, 15-dic |
+| D2 | INTERESES y GASTOS BANCARIOS | (a) Hijas de la raíz «Gastos Financieros», que ya es financiera: sin PATCH (C3) | Daniel, ventanita, 15-dic |
+| D3 | Directa o indirecta | (a) COMBUSTIBLES Y LUBRICANTES y FLETES TERRESTRES directas; el resto indirectas | Daniel, ventanita, 15-dic |
+| D4 | Caja Circunvalar sin fondos el 02-dic | (a) Primero las entradas puras del lote, después el resto por fecha y fila, con las fechas intactas | Coordinador con la recomendada, 15-dic; QA 1 de acuerdo |
+| D5 | — | Sin objeto desde la v1.1 (Biogreen cierra en 0) | — |
+| D6 | Cuenta AV VILLAS | (a) No se crea | Coordinador con la recomendada, 15-dic |
+| D7 | 12 grupos de filas iguales salvo factura o descripción | (a) Se cargan todas | Coordinador con la recomendada, 15-dic |
+| D8 | Cobro del 10-dic a Willard (FAC 2235–2240) | (a) Diferido por huella en `decisiones.json`; entra en una segunda corrida del mismo lote cuando estén las Salidas de Plomo de diciembre. **Nuevo (§4.5): arrastra 13 salidas del 11-dic sin fondos, que se difieren con él.** | Daniel, ventanita, 15-dic; la consecuencia de las 13 salidas se le informa |
+| D9 | Filas marcadas por §4.6 (b): los 8 GREENLOOP que cambian de lado | **Se cargan los 5 que pagan deuda real:** CAROLINA OCHOA, NESTOR PEREZ, LUIS ANGEL OROZCO, MAGOLA y OSWALDO VANEGAS. Las deudas de MAGOLA (#71) y OSWALDO (#37 y #114) son Entradas de diciembre liquidadas a crédito en la SAC nueva el 15-dic (GET del Coordinador, `08_estados_greenloop.log`). **Quedan excluidas por huella, hasta que responda Johana:** GIOVANNI LARIOS (¿es el mismo pago que el contado de la #74?) y ARECICLAR (¿por qué 600.000 si la deuda es 337.700?). **DANIEL SALGADO queda excluido** hasta que Daniel decida con Johana qué pasa con la deuda de noviembre que no pasó al corte (#173 D-P), un tema abierto aparte. Cada excluida lleva su motivo en `decisiones.json` y sale en `--plan` y en el informe de §7.1 | Daniel, ventanita, 15-dic, opción recomendada |
 
 ## 9. Lo que falta de Johana
 
 Q-97 está respondida salvo:
-- **(6)** Los 5,3 M de Caja Circunvalar: G2 no cierra hasta que aparezcan.
+- **(6)** Los 5,3 M de Caja Circunvalar: G2b los acepta solo como diferencia declarada, al peso.
 - Lo que el Coordinador sumó el 15-dic:
   - las Salidas de Plomo de diciembre, que deciden el cobro del 10-dic de Willard (D8);
   - los contados de Green Loop, el posible doble pago de §4.6 (D9).
@@ -285,20 +423,39 @@ El saldo de Caja Green Loop al 11-dic se le pide cuando el detector de §4.6 est
   - la tabla de signos contra la de `reports.py`;
   - la simulación de fondos y los dos órdenes;
   - el detector de doble pago (a)–(d);
+  - la huella: es estable ante equivalencias, cambia si cambia cualquier campo de la tupla, y lleva sufijo de ocurrencia;
   - la marca y `--retomar`, incluida una caída entre el POST y el manifiesto;
+  - **C1:** se carga la hoja, se inserta una fila arriba, se cambia el monto de otra y se corre `--retomar` con otro xlsx. No crea nada de más, carga solo la nueva y se detiene en la cambiada, listándola;
+  - **C2:** una marca anulada detiene; con la huella en `decisiones.json` se recarga;
+  - el cálculo de diferidas (D8 + las 13 sin fondos) y la exigencia de que estén en `decisiones.json`;
+  - G2a y G2b: la diferencia declarada exacta pasa, y con un peso de más falla; el as-of con un movimiento preexistente del 1 al 11-dic;
+  - el detector (a) a ±1 % contra el monto, el total y el neto; la lista sin detener de contados; (b1)/(b2)/(b3);
+  - `ECO_TOKEN_LOCAL` contra una URL no local → exit 2;
+  - «Gastos Financieros» distinta (no financiera) → se detiene sin PATCH; la adopción de «Servicios Publicos» sin modificarla;
+  - el tercero nuevo GREENLOOP con `collector_id` en el POST;
   - la precondición de §3.4 (sin categoría de proveedor → exit 2 nombrando al tercero; con ella → `payment_to_supplier`) y que el script no mande ningún PATCH de terceros;
   - la categoría propuesta para un tercero nuevo según su uso (§3.3, las 4 ramas) y la marca de recolector en los GREENLOOP;
-  - el cierre por sha del xlsx: una hoja distinta entre `--plan` y `--aplicar` se detiene;
+  - el cierre por sha del xlsx dentro de una corrida: una hoja distinta entre `--plan` y `--aplicar` se detiene;
   - el aplanado según D1;
   - la fecha fuera de rango;
-  - el sha del xlsx y de las decisiones;
+  - el sha de las decisiones en el manifiesto;
   - `--superuser-password` rechazado;
-  - el contrato de cada cuerpo contra el schema real.
+  - el contrato de cada cuerpo contra el schema real;
+  - el informe de §7.1: con una hoja de 10 filas, 6 cargadas, 2 excluidas, 1 sin fondos y 1 rechazada por el fake, trae exactamente las 4 no cargadas con su motivo; una causa sin texto en el catálogo hace fallar.
 - Un fake del API que se porte como el backend: rechaza claves de más, exige fondos sobre el saldo vivo y registra todo PATCH o PUT (el test exige que no haya ninguno sobre maestros existentes).
 - **Matriz de plantado commiteada antes de construir**, con filas como:
   - el signo de un tipo invertido;
-  - la marca sin el número de fila;
+  - **el lote sale del sha del xlsx (C1);**
+  - **la identidad es el número de fila (C1);**
+  - la huella calculada después de las equivalencias;
   - `--retomar` que no mira los anulados;
+  - **`--retomar` que recarga un anulado (C2);**
+  - la marca viva huérfana (fila cambiada) que no detiene;
+  - G2b con tolerancia, o sin sumar las diferidas;
+  - el as-of que supone 0 movimientos preexistentes;
+  - el detector (a) con monto exacto;
+  - `ECO_TOKEN_LOCAL` aceptado contra una URL remota;
+  - la marca de recolector en un PATCH en vez del POST;
   - la precondición de §3.4 apagada;
   - un GREENLOOP nuevo sin la marca de recolector;
   - el gate con tolerancia en G2;
@@ -306,11 +463,12 @@ El saldo de Caja Green Loop al 11-dic se le pide cuando el detector de §4.6 est
   - el gate que compara sin los ajenos;
   - el orden D4 que no agrupa por cuenta;
   - la equivalencia resuelta por nombre en vez de por id;
-  - la fecha sin rango.
+  - la fecha sin rango;
+  - **el informe para Johana que omite una no cargada o incluye una cargada (§7.1).**
 - El ensayo de §6 es el gate de integración. El golden no aplica: no hay cambios en `app/`, y el ensayo corre sobre una copia.
 
 ## 11. Fuera de alcance
 
-- Las filas pendientes de Johana no se inventan: se cargan en una segunda corrida del mismo lote, que `--retomar` hace segura.
+- Las filas pendientes no se inventan: se cargan en una segunda corrida del mismo lote, que la huella hace segura.
 - Lo de la hoja de Johana desde el 12-dic va con la plantilla nueva y otra corrida con lote nuevo.
 - Las obligaciones del módulo F y la retención en cruces (#144) quedan fuera.
