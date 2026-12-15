@@ -247,7 +247,7 @@ Una fila excluida no se carga y sale listada en el gate. Lo que no está en el a
 `pay_supplier`, `create_expense`, `create_transfer`, `create_capital_return` y `pay_generic` exigen fondos sobre el saldo **vivo** de la cuenta en el momento del POST (`_validate_account(require_funds=…)`, `money_movement.py:2074`). Simulé la carga sobre la hoja v2 (`05b_fondos_v2.txt`):
 
 - **En orden de fila, o por fecha con las entradas del día primero:** Caja Circunvalar se queda sin fondos en **8 salidas del 02-dic** (filas 47–55). La hoja no trae una entrada que la cubra ese día: queda en negativo hasta el 03-dic.
-- **Cta Cte BBVA Asociación Biogreen:** con la fila 28 corregida cierra en 0 y no se queda sin fondos en ningún momento. La v1 de la hoja la dejaba en −20.400 (Q-97 (5)).
+- **Cta Cte BBVA Asociación Biogreen:** con la fila 28 corregida cierra en 0 y no se queda sin fondos en ningún momento. La v1 de la hoja la dejaba en negativo por el GMF de la fila 28 (Q-97 (5)).
 - **Caja Green Loop:** no se queda sin fondos aunque su saldo vivo ya lleve los contados de Entradas del 14 y 15-dic.
 
 - **Los 5,3 M de Caja Circunvalar (Q-97 (6), abierto)** no resuelven el 02-dic: el libro de Johana tiene 5,3 M más que la apertura más la hoja, y aun si fueran una entrada del mismo 02-dic, la caja seguiría en negativo ese día (el mínimo de la simulación es más hondo que 5,3 M).
@@ -286,7 +286,7 @@ Una fila de pago (a proveedor, a genérico o devolución de capital) se marca **
 **La tabla b2 ya está medida** con archivos locales (`coder1/09_b2_tabla.md`, sha `85f3823d…`). De los 8 GREENLOOP que cambian de lado:
 - **b2 explica 1** (DANIEL SALGADO, por su compra de noviembre excluida);
 - **b1 es 1** (GIOVANNI LARIOS);
-- **6 pagan una deuda que sí está en el sistema.** Cinco quedan con residuos de 11 a 124.236 pesos y ARECICLAR con 262.300 sin explicación.
+- **6 pagan una deuda que sí está en el sistema.** Cinco quedan con residuos chicos y ARECICLAR con un saldo a favor sin explicación (montos en `09_b2_tabla.md`).
 - La hipótesis de la v1.1 (7 en b2) era falsa.
 - Aparte, NESTOR PEREZ tiene una compra de noviembre excluida que la hoja no paga.
 
@@ -321,9 +321,9 @@ Una fila marcada se detiene en `--aplicar`, salvo que `decisiones.json` la nombr
   "cuentas": {
     "<id de la cuenta>": {
       "nombre": "Caja Circunvalar",
-      "libro_johana": "181010494",
+      "libro_johana": "<cifra del libro>",
       "fuente_libro": "Q-97 (6), Johana vía Daniel 15-dic",
-      "diferencia_declarada": "5300000",
+      "diferencia_declarada": "<diferencia>",
       "fuente_diferencia": "Q-97 (6): su libro tiene 5,3 M más que apertura + hoja; están buscando"
     }
   }
@@ -336,7 +336,7 @@ Una fila marcada se detiene en `--aplicar`, salvo que `decisiones.json` la nombr
   - Cuando Johana explique los 5,3 M, el Coordinador borra o cambia la declaración y la nueva corrida deja su sha en el log.
   - Caja Green Loop no tiene cifra del libro todavía (§9): pasa solo por G2a.
 - **G3 — Terceros.** Para cada tercero tocado: S1 − S0 = efecto esperado de la hoja + efecto de los ajenos.
-  - Lista aparte de los que cambiaron de lado, incluidos los proveedores nuevos de §3.3 que quedan con anticipo.
+  - Lista aparte de los que cambiaron de lado, cada uno con su motivo: los terceros nuevos de §3.3, WILLARD (D8 (b)), y MAGOLA y OSWALDO VANEGAS. Estos dos tienen la deuda en Entradas liquidadas a crédito con fecha 15-dic, así que al 11-dic el as-of los muestra con anticipo. Es correcto, y la nota lo dice para que en el localhost no se lea como error (nota de QA 1 a la v1.2).
 - **G4 — Ajenos.** Todo movimiento creado después de `leido_desde` sin la marca del lote: se lista y se **declara** (tipo, origen y efecto), como G7 del corte. No es falla si tiene origen identificable (Entrada, comisión, Salida); sí lo es si no tiene origen y toca una cuenta o un tercero del lote.
 - **G5 — Maestros.** Los creados coinciden con `decisiones.json`, y nada existente se modificó: sha de cada maestro antes y después.
   - El script no modifica ningún maestro existente: ni categorías de terceros (§3.4), ni nombres (el renombre de PULGARIN lo hace Johana), ni «Gastos Financieros» (D2), ni la raíz adoptada «Servicios Publicos».
@@ -403,8 +403,8 @@ Pedido de Daniel, 15-dic: «después le pasamos a Johana lo que no cargamos y po
 | D5 | — | Sin objeto desde la v1.1 (Biogreen cierra en 0) | — |
 | D6 | Cuenta AV VILLAS | (a) No se crea | Coordinador con la recomendada, 15-dic |
 | D7 | 12 grupos de filas iguales salvo factura o descripción | (a) Se cargan todas | Coordinador con la recomendada, 15-dic |
-| D8 | Cobro del 10-dic a Willard (FAC 2235–2240) | **(b)** El cobro (fila 315) entra en la primera corrida, y las 13 salidas del 11-dic que dependen de él también. WILLARD queda con un anticipo de alrededor de 549 M, que se cruza cuando Johana registre las Salidas de Plomo de diciembre. El gate lista a WILLARD como «cambió de lado», con el motivo «cobro de facturas de diciembre (FAC 2235–2240) antes de registrar sus Salidas de Plomo». Primero había elegido (a); la cambió después de ver la medición de las 13 salidas (`10b_orden_d4_sin_315.txt`) | Daniel, ventanita, 15-dic (dos veces: (a) y después (b)) |
-| D9 | Filas marcadas por §4.6 (b): los 8 GREENLOOP que cambian de lado | **Se cargan los 5 que pagan deuda real:** CAROLINA OCHOA, NESTOR PEREZ, LUIS ANGEL OROZCO, MAGOLA y OSWALDO VANEGAS. Las deudas de MAGOLA (#71) y OSWALDO (#37 y #114) son Entradas de diciembre liquidadas a crédito en la SAC nueva el 15-dic (GET del Coordinador, `08_estados_greenloop.log`). **Quedan excluidas por huella, hasta que responda Johana:** GIOVANNI LARIOS (¿es el mismo pago que el contado de la #74?) y ARECICLAR (¿por qué 600.000 si la deuda es 337.700?). **DANIEL SALGADO queda excluido** hasta que Daniel decida con Johana qué pasa con la deuda de noviembre que no pasó al corte (#173 D-P), un tema abierto aparte. Cada excluida lleva su motivo en `decisiones.json` y sale en `--plan` y en el informe de §7.1 | Daniel, ventanita, 15-dic, opción recomendada |
+| D8 | Cobro del 10-dic a Willard (FAC 2235–2240) | **(b)** El cobro (fila 315) entra en la primera corrida, y las 13 salidas del 11-dic que dependen de él también. WILLARD queda con un anticipo del monto de las FAC 2235–2240, que se cruza cuando Johana registre las Salidas de Plomo de diciembre. El gate lista a WILLARD como «cambió de lado», con el motivo «cobro de facturas de diciembre (FAC 2235–2240) antes de registrar sus Salidas de Plomo». Primero había elegido (a); la cambió después de ver la medición de las 13 salidas (`10b_orden_d4_sin_315.txt`) | Daniel, ventanita, 15-dic (dos veces: (a) y después (b)) |
+| D9 | Filas marcadas por §4.6 (b): los 8 GREENLOOP que cambian de lado | **Se cargan los 5 que pagan deuda real:** CAROLINA OCHOA, NESTOR PEREZ, LUIS ANGEL OROZCO, MAGOLA y OSWALDO VANEGAS. Las deudas de MAGOLA (#71) y OSWALDO (#37 y #114) son Entradas de diciembre liquidadas a crédito en la SAC nueva el 15-dic (GET del Coordinador, `08_estados_greenloop.log`). **Quedan excluidas por huella, hasta que responda Johana:** GIOVANNI LARIOS (¿es el mismo pago que el contado de la #74?) y ARECICLAR (¿por qué le paga más que su deuda del libro? Montos en `09_b2_tabla.md`). **DANIEL SALGADO queda excluido** hasta que Daniel decida con Johana qué pasa con la deuda de noviembre que no pasó al corte (#173 D-P), un tema abierto aparte. Cada excluida lleva su motivo en `decisiones.json` y sale en `--plan` y en el informe de §7.1 | Daniel, ventanita, 15-dic, opción recomendada |
 
 ## 9. Lo que falta de Johana
 
