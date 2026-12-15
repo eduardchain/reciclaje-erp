@@ -435,6 +435,29 @@ class NextNumberResponse(BaseModel):
     next_number: Optional[str] = None
 
 
+# ----------------------------------------------------------------------------- placas (entrega A)
+
+class PlateSuggestion(BaseModel):
+    """Lo de la ULTIMA remision no anulada con esa placa (normalizada con `_plate`)."""
+
+    plate: str
+    key: str = Field(..., description="La placa normalizada con `_plate`")
+    driver_id: Optional[UUID] = None
+    driver_name: Optional[str] = None
+    driver_document: Optional[str] = None
+    driver_phone: Optional[str] = None
+    vehicle_type: Optional[str] = None
+    remission_label: str
+    date: datetime
+
+
+class PlatesResponse(BaseModel):
+    """`query_key` es `_plate(q)`: la pantalla compara contra `key` sin una segunda normalizacion."""
+
+    query_key: str = ""
+    items: list[PlateSuggestion]
+
+
 # ----------------------------------------------------------------------------- fase 3a: «en camino»
 
 class InTransitSupplier(BaseModel):

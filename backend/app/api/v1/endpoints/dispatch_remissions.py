@@ -43,6 +43,7 @@ from app.schemas.dispatch_remission import (
     PairPricesResponse,
     PendingSaleItem,
     PendingSalesResponse,
+    PlatesResponse,
     RemissionAnnulRequest,
     RemissionCreate,
     RemissionDoubleEntryResponse,
@@ -57,6 +58,7 @@ from app.schemas.dispatch_remission import (
 )
 from app.schemas.double_entry import DoubleEntryCreate
 from app.services.dispatch_remission import (
+    _plate as plate_key,
     charged_third_party,
     double_entry_mismatch,
     sale_mismatch,
@@ -230,6 +232,16 @@ def get_options(db: Session = Depends(get_db), context=Depends(require_permissio
 @router.get("/next-number", response_model=NextNumberResponse)
 def get_next_number(db: Session = Depends(get_db), context=Depends(require_permission(VIEW))):
     return NextNumberResponse(next_number=service.next_number(db, context["organization_id"]))
+
+
+@router.get("/plates", response_model=PlatesResponse)
+def list_plates(
+    q: Optional[str] = Query(None, max_length=20),
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW)),
+):
+    """Placas ya usadas con el conductor y el tipo de su ultima remision (entrega A)."""
+    return PlatesResponse(query_key=plate_key(q), items=service.plates(db, context["organization_id"], q))
 
 
 @router.get("/in-transit", response_model=InTransitResponse, response_model_exclude_unset=True)
