@@ -37,10 +37,25 @@ export function withoutBlockedCash(state: ShortageState, live: LiveCashMap): Sho
   };
 }
 
-/** Estado de la tarjeta. `auto` = reparto en partes iguales encendido (D2 v1.3). */
+/** Cobro v2 (plan-sac-cobro-faltante-v2 D4): lo cobrado de UN material.
+ *  Sin tocar, la cantidad sigue al faltante y el precio al promedio. */
+export interface ShortageMaterial {
+  qty: number;
+  qtyTouched: boolean;
+  price: number;
+  priceTouched: boolean;
+}
+
+/** Estado de la tarjeta. `auto` = reparto en partes iguales encendido (D2 v1.3).
+ *  `materials` (v2): por material_id; un material sin entrada sigue a sus
+ *  defaults. Un borrador de #174 no lo trae (D6.3). */
 export interface ShortageState {
   rows: ShortageRow[];
   auto: boolean;
+  materials?: Record<string, ShortageMaterial>;
+  /** v2 D6.2: el cobro precargado es de #174 (personas en plata, sin cantidad
+   *  ni precio por material). Solo para el aviso de la tarjeta. */
+  legacy?: boolean;
 }
 
 const QTY_SCALE = 10_000n; // la cantidad viaja con hasta 4 decimales
@@ -67,6 +82,179 @@ export function shortageValue(lines: ShortageLine[]): number {
   let cents = 0n;
   for (const l of lines) cents += lineShortageCents(l.disc, l.refPrice);
   return Number(cents) / 100;
+}
+
+/* ------------------------------------------------------------------ */
+/* Cobro v2: promedio de las compras y lo cobrado por material         */
+/* ------------------------------------------------------------------ */
+
+const ALLOC_SCALE = 1_000n; // la cantidad del reparto viaja a 0,001 (ALLOC_Q)
+const PRICE_SCALE = 100_000_000n; // el unitario de la compra, a 8 decimales (#120)
+
+/** Una celda con cantidad: lo que el servidor ve de la asignación. */
+export interface AvgCell {
+  qty: number;
+  /** el unitario efectivo de la celda (lista, propio, total, kg o base) */
+  unit: number;
+  /** la celda paga el precio base: sin precio propio ni de lista (O6) */
+  takesBase?: boolean;
+}
+
+/** Promedio ponderado por cantidad, en CENTAVOS (BigInt), HALF_UP — la misma
+ *  cuenta que `allocation_average_price` del servidor (plan v2 D1):
+ *  Σ(q × unit) / Σq. Con enteros: q × 1e3, unit × 1e8. null sin cantidad. */
+export function averageCents(cells: AvgCell[]): bigint | null {
+  let num = 0n;
+  let den = 0n;
+  for (const c of cells) {
+    if (!(c.qty > 0)) continue;
+    const q = toScaled(c.qty, ALLOC_SCALE);
+    if (q === 0n) continue;
+    num += q * toScaled(c.unit, PRICE_SCALE);
+    den += q;
+  }
+  if (den === 0n) return null;
+  // num / den está en 1e-8 pesos; a centavos se divide por 1e6, HALF_UP
+  const d = den * 1_000_000n;
+  return (2n * num + d) / (2n * d);
+}
+
+const centsToNumber = (c: bigint | null): number | null => (c === null ? null : Number(c) / 100);
+
+/** El promedio de TODAS las celdas con cantidad (el del servidor), en pesos. */
+export const averagePrice = (cells: AvgCell[]): number | null => centsToNumber(averageCents(cells));
+
+/** X del «usar» y de la precarga del base (C1a): el promedio de las celdas
+ *  con cantidad que NO toman el base. Por el lema del plan (D3), después de
+ *  poner el base en X el promedio de todas da X a centavos. */
+export const averageWithoutBase = (cells: AvgCell[]): number | null =>
+  centsToNumber(averageCents(cells.filter((c) => !c.takesBase)));
+
+/** D3 con O6-B: qué hacer con el precio base de una fila CON faltante.
+ *  - `precarga`: el valor a escribir en el base (la fila no está tocada y
+ *    ninguna celda con cantidad toma el base), o null.
+ *  - `usar`: X para el enlace «Promedio de las compras: $X — usar» cuando
+ *    alguna celda toma el base (C1b) y el base no vale ya X, o null. */
+export function rowBaseForShortage(
+  cells: AvgCell[],
+  rowPrice: number,
+  rowTouched: boolean,
+): { precarga: number | null; usar: number | null } {
+  const x = averageWithoutBase(cells);
+  if (x === null) return { precarga: null, usar: null };
+  const someTakesBase = cells.some((c) => c.qty > 0 && c.takesBase);
+  const same = Math.round(rowPrice * 100) === Math.round(x * 100);
+  if (!someTakesBase && !rowTouched) return { precarga: same ? null : x, usar: null };
+  return { precarga: null, usar: same ? null : x };
+}
+
+/** Centavos de q × precio, HALF_UP POR MATERIAL — `charge_value` del servidor. */
+export function lineChargeCents(qty: number, price: number): bigint {
+  if (!(qty > 0) || !(price > 0)) return 0n;
+  const prod = toScaled(qty, ALLOC_SCALE) * toScaled(price, CENTS); // 1e-5 pesos
+  return (prod + ALLOC_SCALE / 2n) / ALLOC_SCALE;
+}
+
+/** Un material faltante en la tarjeta, ya resuelto (defaults o lo digitado). */
+export interface ChargeView {
+  materialId: string;
+  code: string;
+  unit: string;
+  /** |faltante|, a 0,001 */
+  shortage: number;
+  /** promedio de las compras (servidor D1), o null */
+  avg: number | null;
+  qty: number;
+  price: number;
+  qtyTouched: boolean;
+  priceTouched: boolean;
+  value: number;
+}
+
+const q3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** Resuelve los materiales faltantes: sin tocar, la cantidad es el faltante
+ *  completo (decisión 3) y el precio el promedio (decisión 1). */
+export function chargeViews(
+  lines: { materialId: string; code: string; unit: string; disc: number; cells: AvgCell[] }[],
+  materials: Record<string, ShortageMaterial> | undefined,
+): ChargeView[] {
+  return lines
+    .filter((l) => l.disc < 0)
+    .map((l) => {
+      const shortage = q3(-l.disc);
+      const avg = averagePrice(l.cells);
+      const m = materials?.[l.materialId];
+      const qty = m?.qtyTouched ? m.qty : shortage;
+      const price = m?.priceTouched ? m.price : avg ?? 0;
+      return {
+        materialId: l.materialId,
+        code: l.code,
+        unit: l.unit,
+        shortage,
+        avg,
+        qty,
+        price,
+        qtyTouched: !!m?.qtyTouched,
+        priceTouched: !!m?.priceTouched,
+        value: Number(lineChargeCents(qty, price)) / 100,
+      };
+    });
+}
+
+/** Valor de lo cobrado: Σ por material (cada uno HALF_UP a centavos). */
+export const chargeTotal = (views: ChargeView[]): number =>
+  Number(views.reduce((acc, v) => acc + lineChargeCents(v.qty, v.price), 0n)) / 100;
+
+/** Precio sobre el promedio: estrictamente mayor, a centavos (C4). */
+export const priceOverAverage = (v: ChargeView): boolean =>
+  v.avg !== null && v.qty > 0 && Math.round(v.price * 100) > Math.round(v.avg * 100);
+
+/** Problemas de los materiales que bloquean «Liquidar» — los textos del 422. */
+export function chargeProblems(views: ChargeView[]): string[] {
+  const out: string[] = [];
+  for (const v of views) {
+    if (v.qty > v.shortage) {
+      out.push(
+        `Cobro del faltante: se cobran ${v.qty} ${v.unit} de ${v.code} y faltan ${v.shortage}: ` +
+          "no se puede cobrar más que el faltante",
+      );
+    }
+    if (v.qty > 0 && !(v.price > 0)) out.push(`Cobro del faltante: falta el precio de ${v.code}`);
+  }
+  if (views.length > 0 && !views.some((v) => v.qty > 0)) {
+    out.push("Cobro del faltante: indique la cantidad a cobrar de algún material");
+  }
+  return out;
+}
+
+/** Los campos de cobro de una línea del payload, o {} si no se cobra. */
+export function chargeLineFields(
+  views: ChargeView[],
+  materialId: string,
+): { charge_quantity?: number; charge_unit_price?: number } {
+  const v = views.find((x) => x.materialId === materialId);
+  if (!v || !(v.qty > 0)) return {};
+  return { charge_quantity: q3(v.qty), charge_unit_price: Math.round(v.price * 100) / 100 };
+}
+
+/** Precarga de los materiales al re-liquidar (D6.1, patrón #138): cantidad y
+ *  precio guardados; cada uno queda «tocado» solo si difiere del default que
+ *  la pantalla calcula al abrir (faltante y promedio). */
+export function precargaMaterials(
+  saved: { materialId: string; qty: number | null; price: number | null; shortage: number; avg: number | null }[],
+): Record<string, ShortageMaterial> {
+  const out: Record<string, ShortageMaterial> = {};
+  for (const s of saved) {
+    if (s.qty === null || s.price === null) continue;
+    out[s.materialId] = {
+      qty: s.qty,
+      qtyTouched: Math.round(s.qty * 1000) !== Math.round(s.shortage * 1000),
+      price: s.price,
+      priceTouched: s.avg === null || Math.round(s.price * 100) !== Math.round(s.avg * 100),
+    };
+  }
+  return out;
 }
 
 /** ¿Hay algo que cobrar? (D3: solo con algún material faltante) */
@@ -102,6 +290,7 @@ export function editAmount(
 ): ShortageState {
   const eff = effectiveAmounts(state, value);
   return {
+    ...state, // v2: conserva los materiales y la marca de #174
     auto: false,
     rows: state.rows.map((r, i) => ({ ...r, amount: r.key === key ? amount : eff[i] })),
   };
@@ -144,9 +333,14 @@ export function shortageProblems(
     if (r.tpId && !(eff[i] > 0)) out.push(`Cobro del faltante: el monto de ${nameOf(r.tpId)} está en $0`);
     if (r.tpId && r.cashAccount === "") out.push(`Cobro del faltante: falta la cuenta del contado de ${nameOf(r.tpId)}`);
   });
+  // v2 O5 (decidido por Daniel): con alguna persona elegida, la suma es
+  // EXACTAMENTE lo cobrado por material (`value` = `chargeTotal`)
   const sum = Math.round(eff.reduce((a, b) => a + b, 0) * 100);
-  if (sum > Math.round(value * 100)) {
-    out.push(`Cobro del faltante: suma ${fmt(sum / 100)} y el faltante vale ${fmt(value)} — no se puede cobrar más`);
+  if (state.rows.some((r) => r.tpId) && sum !== Math.round(value * 100)) {
+    out.push(
+      `Cobro del faltante: a las personas se les cobra ${fmt(sum / 100)} y lo cobrado por material ` +
+        `vale ${fmt(value)} — tienen que ser iguales`,
+    );
   }
   return out;
 }
@@ -200,5 +394,24 @@ export function reviveShortage(raw: unknown): ShortageState | null {
       cashAccount: typeof x.cashAccount === "string" ? x.cashAccount : null,
     };
   });
-  return { rows, auto: o.auto === true };
+  // v2 D6.3: un borrador de #174 no trae `materials` → siguen a sus defaults
+  let materials: Record<string, ShortageMaterial> | undefined;
+  if (o.materials !== undefined) {
+    if (typeof o.materials !== "object" || o.materials === null || Array.isArray(o.materials)) bad();
+    materials = {};
+    for (const [k, v] of Object.entries(o.materials as Record<string, unknown>)) {
+      if (typeof v !== "object" || v === null) bad();
+      const m = v as Record<string, unknown>;
+      if (typeof m.qty !== "number" || typeof m.price !== "number" ||
+          typeof m.qtyTouched !== "boolean" || typeof m.priceTouched !== "boolean") bad();
+      materials[k] = {
+        qty: m.qty as number,
+        qtyTouched: m.qtyTouched as boolean,
+        price: m.price as number,
+        priceTouched: m.priceTouched as boolean,
+      };
+    }
+  }
+  if (!(o.legacy === undefined || typeof o.legacy === "boolean")) bad();
+  return { rows, auto: o.auto === true, materials, legacy: o.legacy === true };
 }

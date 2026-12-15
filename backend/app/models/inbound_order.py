@@ -323,8 +323,37 @@ class InboundOrderLine(Base, OrganizationMixin, TimestampMixin):
         comment="Declaracion explicita 'este material no es de nadie' — habilita liquidar sin reparto (D8)",
     )
 
+    # Cobro del faltante v2 (plan-sac-cobro-faltante-v2 D5): cantidad y precio
+    # que se le cobraron a las personas por el faltante de ESTE material en la
+    # ULTIMA liquidacion. Se escriben en CADA liquidacion (valor o NULL), asi que
+    # son siempre las de la ultima — la precarga no necesita ancla. Desliquidar
+    # y anular no las tocan (el reparto se conserva, #93 D20); si el cobro sigue
+    # vivo lo dice `shortage_charge_status` de la respuesta (C3).
+    shortage_charge_quantity: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(15, 4),
+        nullable=True,
+        comment="Cantidad del faltante cobrada a las personas en la ultima liquidacion",
+    )
+    shortage_charge_unit_price: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(15, 2),
+        nullable=True,
+        comment="Precio al que se cobro el faltante en la ultima liquidacion",
+    )
+
     __table_args__ = (
         Index("ix_inbound_order_lines_order", "inbound_order_id"),
+        CheckConstraint(
+            "(shortage_charge_quantity IS NULL) = (shortage_charge_unit_price IS NULL)",
+            name="ck_inbound_order_lines_shortage_charge_both",
+        ),
+        CheckConstraint(
+            "shortage_charge_quantity IS NULL OR shortage_charge_quantity > 0",
+            name="ck_inbound_order_lines_shortage_charge_qty_positive",
+        ),
+        CheckConstraint(
+            "shortage_charge_unit_price IS NULL OR shortage_charge_unit_price > 0",
+            name="ck_inbound_order_lines_shortage_charge_price_positive",
+        ),
         # #93 D3: una fila por material — sin esto el mismo material tendria dos
         # precios de referencia el mismo dia y dos descuadres que no conmutan.
         UniqueConstraint(

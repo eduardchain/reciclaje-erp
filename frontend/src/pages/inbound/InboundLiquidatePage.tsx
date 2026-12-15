@@ -26,17 +26,25 @@ import {
 import { useFinancialObligations } from "@/hooks/useFinancialObligations";
 import { accrualThirdPartyOptions, isGenericThirdParty, isProvisionThirdParty } from "@/utils/accrualThirdParties";
 import {
+  averagePrice,
+  chargeLineFields,
+  chargeProblems,
+  chargeTotal,
+  chargeViews,
   chargesPayload,
   editAmount,
   effectiveAmounts,
   hasShortage,
+  precargaMaterials,
   precargaShortage,
+  priceOverAverage,
   reviveShortage,
+  rowBaseForShortage,
   shortageProblems,
   shortageValue,
   withoutBlockedCash,
 } from "@/utils/shortageCharge";
-import type { ShortageState } from "@/utils/shortageCharge";
+import type { AvgCell, ChargeView, ShortageMaterial, ShortageState } from "@/utils/shortageCharge";
 import { retentionRowLabel } from "@/pages/treasury/RetentionsPage";
 import {
   IVA_DEFAULT_RATE_PCT,
@@ -371,6 +379,28 @@ const selectOnFocus = (e: FocusEvent<HTMLElement>) => {
 /** El precio que una celda usaría sin precio propio: lista del proveedor, o base. */
 const suggestedUnit = (col: PurchaseCol | undefined, l: LineState): number =>
   listPriceOf(col, l) ?? l.rowPrice;
+
+/** Cobro v2 (D1/D3): las celdas con cantidad de una fila, como las ve el
+ *  servidor (el unitario efectivo) y si pagan el precio base (O6: sin precio
+ *  propio ni de lista). Solo las columnas que existen. */
+const avgCellsOf = (l: LineState, cols: PurchaseCol[]): AvgCell[] => {
+  const bySlot = new Map(cols.map((c) => [c.slot, c]));
+  return Object.entries(l.cells).flatMap(([s, c]) => {
+    const col = bySlot.get(Number(s));
+    if (!col || !(c.quantity > 0)) return [];
+    return [{ qty: c.quantity, unit: cellUnit(c, col, l), takesBase: !ownMode(c) && listPriceOf(col, l) == null }];
+  });
+};
+
+/** pesado − repartido a 0,001, sobre las columnas que existen (= `lineDisc`). */
+const discOf = (l: LineState, cols: PurchaseCol[]): number => {
+  const slots = new Set(cols.map((c) => c.slot));
+  const allocated = Object.entries(l.cells).reduce(
+    (acc, [s, c]) => (slots.has(Number(s)) && c.quantity > 0 ? acc + c.quantity : acc),
+    0,
+  );
+  return Math.round((l.weighed - allocated) * 1000) / 1000;
+};
 
 const MODE_COLOR: Record<CellMode, string> = {
   row: "text-slate-400",
@@ -714,7 +744,6 @@ export default function InboundLiquidatePage() {
     // Con alcance no hay catalogo de retenciones que esperar (S5).
     if (!order || initialized || (!retentionRows && !scoped)) return;
     const initial = initLines(order);
-    setLines(initial);
     setCollectorEnabled(!!order.collector_id);
     setCollectorTpId(order.collector_id ?? "");
 
@@ -747,11 +776,45 @@ export default function InboundLiquidatePage() {
     const initialCols = [...bySlot.values()];
     const startCols = initialCols.length > 0 ? initialCols : [newCol(1)];
     setCols(startCols);
+    // Cobro v2 D3 (patrón #138): una fila con faltante cuya referencia guardada
+    // ES el promedio de lo precargado sigue al promedio (no queda «tocada»)
+    for (let i = 0; i < initial.length; i++) {
+      const l = initial[i];
+      if (!l.rowTouched || discOf(l, startCols) >= 0) continue;
+      const avg = averagePrice(avgCellsOf(l, startCols));
+      if (avg !== null && Math.round(avg * 100) === Math.round(l.rowPrice * 100)) {
+        initial[i] = { ...l, rowTouched: false };
+      }
+    }
+    // Recién acá: las filas ya llevan su `rowTouched` definitivo
+    setLines(initial);
     // Q-84 D5/D2 v1.4: los cobros del último lote, con el reparto APAGADO
-    const startShortage = precargaShortage(
-      (order.shortage_charges ?? []).map((c) => ({ third_party_id: c.third_party_id, amount: num(c.amount) })),
-      nextKey,
+    const savedCharges = order.shortage_charges ?? [];
+    const lineById = new Map(order.lines.map((ol) => [ol.material_id, ol]));
+    // v2 D6.1: cantidad y precio guardados por material, «tocados» solo si
+    // difieren del default que la pantalla calcula al abrir
+    const startMaterials = precargaMaterials(
+      initial.map((l) => {
+        const ol = lineById.get(l.material_id);
+        const disc = discOf(l, startCols);
+        return {
+          materialId: l.material_id,
+          qty: ol?.shortage_charge_quantity != null ? num(ol.shortage_charge_quantity) : null,
+          price: ol?.shortage_charge_unit_price != null ? num(ol.shortage_charge_unit_price) : null,
+          shortage: disc < 0 ? -disc : 0,
+          avg: averagePrice(avgCellsOf(l, startCols)),
+        };
+      }),
     );
+    const startShortage: ShortageState = {
+      ...precargaShortage(
+        savedCharges.map((c) => ({ third_party_id: c.third_party_id, amount: num(c.amount) })),
+        nextKey,
+      ),
+      materials: startMaterials,
+      // v2 D6.2: personas guardadas sin cantidad ni precio por material = #174
+      legacy: savedCharges.length > 0 && Object.keys(startMaterials).length === 0,
+    };
     setShortage(startShortage);
     baselineRef.current = JSON.stringify({
       lines: initial,
@@ -871,6 +934,25 @@ export default function InboundLiquidatePage() {
     ? Math.round(commissionBase.base * tariffPrice * 100) / 100
     : 0;
   const effCollectorAmount = collectorTouched ? collectorAmount : suggestedCommission;
+
+  // Cobro v2 D3 con O6-B: el precio base de una fila CON faltante, sin tocar
+  // y sin ninguna celda con cantidad que pague el base, sigue al promedio de
+  // las compras. Con una celda que lo paga, el base queda fijo (C1b) y la
+  // fila ofrece «usar». Estable: el valor escrito no lo lee ninguna celda.
+  useEffect(() => {
+    if (!initialized || scoped) return;
+    setLines((prev) => {
+      let changed = false;
+      const next = prev.map((l) => {
+        if (discOf(l, cols) >= 0) return l;
+        const { precarga } = rowBaseForShortage(avgCellsOf(l, cols), l.rowPrice, l.rowTouched);
+        if (precarga === null) return l;
+        changed = true;
+        return { ...l, rowPrice: precarga };
+      });
+      return changed ? next : prev;
+    });
+  }, [initialized, scoped, lines, cols]);
 
   if (isLoading || !initialized) {
     return <div className="p-8 text-center text-slate-500">Cargando...</div>;
@@ -1227,8 +1309,35 @@ export default function InboundLiquidatePage() {
   // faltante desaparece, los cobros no viajan (PF4).
   const shortageLines = lines.map((l) => ({ disc: lineDisc(l), refPrice: l.rowPrice }));
   const showShortage = !scoped && hasShortage(shortageLines);
+  // La PÉRDIDA (el decrease a la referencia): lo que no se cobra queda acá
   const shortageVal = shortageValue(shortageLines);
-  const shortageEff = effectiveAmounts(shortage, shortageVal);
+  // v2 D2/D4: lo cobrado por material — cantidad × precio, con sus defaults
+  const chargeViewsNow = chargeViews(
+    orderedLines.map((l) => ({
+      materialId: l.material_id,
+      code: l.material_code,
+      unit: l.material_unit,
+      disc: lineDisc(l),
+      cells: avgCellsOf(l, cols),
+    })),
+    shortage.materials,
+  );
+  const chargeTot = chargeTotal(chargeViewsNow);
+  const shortageEff = effectiveAmounts(shortage, chargeTot);
+  const setChargeMaterial = (v: ChargeView, patch: Partial<ShortageMaterial>) =>
+    setShortage((prev) => ({
+      ...prev,
+      materials: {
+        ...prev.materials,
+        [v.materialId]: {
+          qty: v.qty,
+          qtyTouched: v.qtyTouched,
+          price: v.price,
+          priceTouched: v.priceTouched,
+          ...patch,
+        },
+      },
+    }));
   // C1 de QA 1: contado vivo por persona, de TODAS las liquidaciones
   const liveCash = new Map(
     (order.live_shortage_cash ?? []).map((c) => [c.third_party_id, num(c.amount)] as [string, number]),
@@ -1323,7 +1432,11 @@ export default function InboundLiquidatePage() {
           : []),
       ];
   problems.push(...reliqBlocks);
-  if (showShortage) problems.push(...shortageProblems(shortageToSend, shortageVal, personName, fmtMoney));
+  if (showShortage) {
+    problems.push(...shortageProblems(shortageToSend, chargeTot, personName, fmtMoney));
+    // Lo de los materiales bloquea solo si se cobra a alguien
+    if (shortage.rows.some((r) => r.tpId)) problems.push(...chargeProblems(chargeViewsNow));
+  }
 
   // Con alcance la comision no la arma la pantalla (fila 9): no bloquea.
   const collectorValid = scoped || !collectorEnabled || (!!collectorTpId && effCollectorAmount > 0);
@@ -1331,10 +1444,13 @@ export default function InboundLiquidatePage() {
 
   const handleSubmit = () => {
     if (!canSubmit) return;
+    const chargesForPayload = showShortage ? chargesPayload(shortageToSend, chargeTot) : [];
     const payloadLines: InboundLiquidateLine[] = lines.map((l) => {
       const act = activeCells(l);
       return {
         material_id: l.material_id,
+        // v2 D2: cantidad y precio cobrados, solo si viajan personas
+        ...(chargesForPayload.length > 0 ? chargeLineFields(chargeViewsNow, l.material_id) : {}),
         reference_unit_price: l.rowPrice > 0 ? l.rowPrice : null,
         unallocated_intentional: act.length === 0 && l.unallocated,
         allocations: act.map(({ slot, cell }) => {
@@ -1389,7 +1505,6 @@ export default function InboundLiquidatePage() {
         });
       }
     }
-    const chargesForPayload = showShortage ? chargesPayload(shortageToSend, shortageVal) : [];
     liquidateOrder.mutate(
       {
         id: order.id,
@@ -1506,6 +1621,10 @@ export default function InboundLiquidatePage() {
 
   const renderRowPrice = (l: LineState) => {
     const needed = lineDisc(l) !== 0 || activeCells(l).length > 0;
+    const usar =
+      !scoped && lineDisc(l) < 0
+        ? rowBaseForShortage(avgCellsOf(l, cols), l.rowPrice, l.rowTouched).usar
+        : null;
     return (
       // Mismo pegado de cifras que en la celda: con Tab, 710 sobre 700 daba 700710
       <div onFocus={selectOnFocus}>
@@ -1518,6 +1637,19 @@ export default function InboundLiquidatePage() {
           placeholder="Precio base"
           className={cn("h-8 text-sm", needed && l.rowPrice <= 0 && "border-red-300")}
         />
+        {/* v2 D3, O6-B y C1: alguna compra paga el precio base, así que el
+            base no sigue solo al promedio; X excluye esas compras */}
+        {usar !== null && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="row-base-usar"
+            className="mt-0.5 text-left text-[11px] text-indigo-600 hover:underline"
+            onClick={() => updateLine(l._key, { rowPrice: usar, rowTouched: true })}
+          >
+            Promedio de las compras: {fmtMoney(usar)} — usar
+          </button>
+        )}
       </div>
     );
   };
@@ -1611,7 +1743,11 @@ export default function InboundLiquidatePage() {
                   propio ↺
                 </button>
               ) : (
-                <span className={cn("whitespace-nowrap", MODE_COLOR[origin === "lista" ? "list" : "row"])}>
+                <span
+                  className={cn("whitespace-nowrap", MODE_COLOR[origin === "lista" ? "list" : "row"])}
+                  data-testid="cell-origin"
+                  title={origin === "base" ? "Paga el precio base de la fila: no tiene lista ni precio propio" : undefined}
+                >
                   {origin}
                 </span>
               )}
@@ -2274,7 +2410,7 @@ export default function InboundLiquidatePage() {
           <CardContent className="space-y-3">
             <div className="text-sm text-slate-600">
               <p>
-                Faltante:{" "}
+                Pérdida del faltante:{" "}
                 <strong data-testid="shortage-value">{fmtMoney(shortageVal)}</strong>
                 <span className="text-slate-500">
                   {" "}— {lines
@@ -2284,11 +2420,92 @@ export default function InboundLiquidatePage() {
                 </span>
               </p>
               <p className="text-xs text-slate-500 mt-0.5">
-                Opcional: a quién se le cobra y cuánto. Queda como cuenta por cobrar a cada persona.
+                Opcional: qué se cobra de cada material y a quién. Queda como cuenta por cobrar a cada
+                persona; lo que no se cobra queda como pérdida.
               </p>
               {order.driver_name && (
                 <p className="text-xs text-slate-500 mt-0.5">Conductor de la Entrada: {order.driver_name}</p>
               )}
+              {shortage.legacy && (
+                <p className="text-xs text-amber-700 mt-1" data-testid="shortage-legacy">
+                  Este cobro se registró antes de que llevara cantidad y precio por material: revise los
+                  montos.
+                </p>
+              )}
+            </div>
+            {/* v2 D2/D4: una fila por material faltante — cantidad × precio = valor */}
+            <div className="space-y-2" data-testid="shortage-materials">
+              {chargeViewsNow.map((v) => {
+                const over = v.qty > v.shortage;
+                const unitLabel = v.unit === "kg" ? "kg a cobrar" : "unid. a cobrar";
+                return (
+                  <div
+                    key={v.materialId}
+                    data-testid="shortage-material"
+                    data-material={v.code}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 sm:items-start rounded-md border border-slate-100 p-2"
+                  >
+                    <div className="sm:col-span-3 text-sm">
+                      <div className="font-medium text-slate-700">{v.code}</div>
+                      <div className="text-xs text-slate-500">Faltan {formatWeight(v.shortage, v.unit)}</div>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <Label className="text-xs text-slate-500">{unitLabel}</Label>
+                      <div onFocus={selectOnFocus} data-testid="shortage-qty">
+                        <MoneyInput
+                          value={v.qty}
+                          onChange={(q) => q !== v.qty && setChargeMaterial(v, { qty: q, qtyTouched: true })}
+                          // 3 decimales: la escala del reparto; acepta fracciones también
+                          // en unidades (decisión de Daniel, 15-dic)
+                          decimals={3}
+                          className={cn("h-8 text-sm", over && "border-red-400")}
+                        />
+                      </div>
+                      {over && (
+                        <p className="text-[11px] text-rose-600" data-testid="shortage-qty-over">
+                          No puede pasar del faltante ({formatWeight(v.shortage, v.unit)})
+                        </p>
+                      )}
+                    </div>
+                    <div className="sm:col-span-3">
+                      <Label className="text-xs text-slate-500">Precio</Label>
+                      <div onFocus={selectOnFocus} data-testid="shortage-price">
+                        <MoneyInput
+                          value={v.price}
+                          onChange={(p) => p !== v.price && setChargeMaterial(v, { price: p, priceTouched: true })}
+                          decimals={2}
+                          className={cn("h-8 text-sm", priceOverAverage(v) && "border-amber-400 bg-amber-50")}
+                        />
+                      </div>
+                      {priceOverAverage(v) && (
+                        <p className="text-[11px] text-amber-700" data-testid="shortage-over-avg">
+                          Pasa del promedio de las compras ({fmtMoney(v.avg ?? 0)})
+                        </p>
+                      )}
+                      {v.priceTouched && v.avg !== null && Math.round(v.avg * 100) !== Math.round(v.price * 100) && (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          className="text-[11px] text-indigo-600 hover:underline"
+                          data-testid="shortage-avg-reset"
+                          onClick={() => setChargeMaterial(v, { price: v.avg ?? 0, priceTouched: false })}
+                        >
+                          Promedio: {fmtMoney(v.avg)} ↺
+                        </button>
+                      )}
+                    </div>
+                    <div className="sm:col-span-3 sm:text-right">
+                      <Label className="text-xs text-slate-500">Valor</Label>
+                      <div className="text-sm font-medium tabular-nums h-8 flex items-center sm:justify-end" data-testid="shortage-line-value">
+                        {fmtMoney(v.value)}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              <p className="text-sm text-slate-700">
+                Total a cobrar: <strong data-testid="shortage-total">{fmtMoney(chargeTot)}</strong>
+              </p>
             </div>
             {shortage.rows.map((r, i) => (
               <div
@@ -2319,7 +2536,7 @@ export default function InboundLiquidatePage() {
                     value={shortageEff[i]}
                     onChange={(v) => {
                       if (v === shortageEff[i]) return; // C5: un blur sin cambio no apaga el reparto
-                      setShortage((prev) => editAmount(prev, shortageVal, r.key, v));
+                      setShortage((prev) => editAmount(prev, chargeTot, r.key, v));
                     }}
                     decimals={2}
                     placeholder="0"
@@ -2430,11 +2647,14 @@ export default function InboundLiquidatePage() {
               <p
                 className={cn(
                   "text-xs tabular-nums",
-                  Math.round(shortageSum * 100) > Math.round(shortageVal * 100) ? "text-rose-600" : "text-slate-500",
+                  // v2 O5: con alguien elegido, la suma es EXACTA
+                  shortage.rows.some((x) => x.tpId) && Math.round(shortageSum * 100) !== Math.round(chargeTot * 100)
+                    ? "text-rose-600"
+                    : "text-slate-500",
                 )}
                 data-testid="shortage-sum"
               >
-                Cobrado {fmtMoney(shortageSum)} de {fmtMoney(shortageVal)}
+                Cobrado {fmtMoney(shortageSum)} de {fmtMoney(chargeTot)}
                 {shortage.auto && shortage.rows.some((x) => x.tpId) && " · en partes iguales"}
               </p>
             </div>
