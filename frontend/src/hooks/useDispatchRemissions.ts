@@ -20,6 +20,7 @@ import type {
   RemissionCreate,
   RemissionUpdate,
 } from "@/types/dispatch-remission";
+import { REMISSION_STATUS_LABELS } from "@/types/dispatch-remission";
 import { getApiErrorMessage } from "@/utils/formatters";
 import {
   invalidateAfterDeadFreight,
@@ -260,6 +261,19 @@ export function useUpdateRemission() {
     ({ id, data }: { id: string; data: RemissionUpdate }) => dispatchRemissionService.update(id, data),
     (r) => `${label(r)} guardada`,
     "Error al guardar la remisión",
+  );
+}
+
+/**
+ * Cambia solo el estado (Gustavo: marcar como facturada sin entrar a Editar). Usa el mismo PATCH
+ * de editar, con `{ status }` y nada más; el servidor exige `dispatch_remissions.manage`.
+ */
+export function useSetRemissionStatus() {
+  return useRemissionMutation(
+    ({ id, status }: { id: string; status: "cargue" | "viaje" | "facturada" }) =>
+      dispatchRemissionService.update(id, { status }),
+    (r) => `${label(r)}: ${REMISSION_STATUS_LABELS[r.status]}`,
+    "Error al cambiar el estado de la remisión",
   );
 }
 
