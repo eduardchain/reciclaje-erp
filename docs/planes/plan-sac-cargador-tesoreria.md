@@ -11,7 +11,7 @@
 - **C5:** el detector se amplía, y la tabla b2 ya está medida (§4.6).
 - **C6:** el runbook pone las precondiciones antes de `--leer` (§6).
 - **C7:** la marca de recolector va en el POST, `ECO_TOKEN_LOCAL` solo contra una URL local, la fuente del sentido del cruce queda citada, y los clientes nuevos salen como «cambió de lado».
-- **Medición nueva (§4.5):** con la fila 315 excluida por D8 (a), 13 salidas del 11-dic se quedan sin fondos.
+- **Medición nueva (§4.5):** con la fila 315 excluida, 13 salidas del 11-dic se quedan sin fondos. Por esa medición, Daniel cambió D8 a (b) (§8, commit encima de la v1.2).
 - **D9 decidida** con la tabla b2 medida y el GET del Coordinador: se cargan 5 y se excluyen 3 (§8).
 - **Informe para Johana** con lo que no se cargó y por qué (§7.1, pedido de Daniel).
 
@@ -193,8 +193,7 @@ Contiene:
 - los terceros a crear con sus categorías;
 - el aplanado elegido (D1), el destino financiero (D2), las directas (D3) y si se crea AV VILLAS (D6);
 - **las filas diferidas o excluidas, por huella (§4.3), nunca por número**, cada una con su razón:
-  - hoy, el cobro del 10-dic a Willard (D8 (a));
-  - las 13 salidas del 11-dic que se quedan sin fondos sin él (§4.5);
+  - hoy, las 3 de D9 (GIOVANNI LARIOS, ARECICLAR, DANIEL SALGADO). Con D8 (b), el cobro del 10-dic a Willard y las 13 salidas del 11-dic ya no se difieren (§4.5);
 - las filas con posible doble pago que se cargan igual, cada una con su razón (§4.6);
 - las marcas anuladas que se pueden recargar, cada una con su razón (C2, §4.3).
 
@@ -203,7 +202,7 @@ Una fila excluida no se carga y sale listada en el gate. Lo que no está en el a
 ### 4.3 Lote, huella e idempotencia (C1, C2)
 
 **La identidad de una fila es la huella de su contenido**, no su número ni el sha de la hoja.
-- Johana sigue editando el archivo. Una fila insertada corre todas las de abajo, y la segunda corrida de D8 (a) viene con otro xlsx. Con lote = sha o identidad = número de fila, `--retomar` no reconocería lo ya cargado: eso sería doble carga.
+- Johana sigue editando el archivo. Una fila insertada corre todas las de abajo, y la segunda corrida (las excluidas de D9, cuando responda Johana) viene con otro xlsx. Con lote = sha o identidad = número de fila, `--retomar` no reconocería lo ya cargado: eso sería doble carga.
 - **Huella:** sha256, truncado a 16 caracteres hex, de la tupla normalizada de la fila **tal como viene en la hoja**, antes de equivalencias y decisiones. La tupla es:
   - la fecha (ISO);
   - el tipo (normalizado, «Pago a Provedor» = «Pago a proveedor»);
@@ -259,12 +258,13 @@ Una fila excluida no se carga y sale listada en el gate. Lo que no está en el a
 
 Simulado sobre la hoja v2 (`10_orden_d4.txt`): **0 salidas sin fondos y 0 reintentos.** Las fechas no cambian. El estado de cuenta ordena primero por fecha de negocio (#96), así que lo que ve el usuario no cambia; solo cambia `created_at` entre filas de días distintos. Antes de cada salida, el script vuelve a simular con el saldo vivo y no manda un POST que vaya a dar 400: la fila se detiene con el motivo.
 
-**Medición nueva: D8 (a) deja 13 salidas sin fondos** (`10b_orden_d4_sin_315.txt`).
+**Medición: excluir el cobro del 10-dic a Willard deja 13 salidas sin fondos** (`10b_orden_d4_sin_315.txt`).
 - El cobro del 10-dic a Willard (fila 315) entra a Cta Cte Bancolombia, y ese dinero es el que paga, directamente o por traslados, 13 salidas del 11-dic: filas 345–348, 350, 352–354 y 365–369.
 - Sin él, esas 13 no tienen fondos en ningún orden.
-- **Consecuencia:** la primera corrida carga todo salvo la fila 315 y esas 13. Las 14 van **diferidas por huella** en `decisiones.json`, con su razón, y entran en la segunda corrida del mismo lote, cuando estén las Salidas de Plomo de diciembre.
+- Con D8 (a) habría que diferir la 315 y esas 13 juntas.
 - `--plan` las calcula y las lista. Si `decisiones.json` no las difiere, sale con exit 2.
-- Si se prefiere cargar esas 13 ya, la alternativa es D8 (b). Esto **se le informa a Daniel** porque cambia el alcance de su decisión.
+- **Se le mostró a Daniel, y eligió D8 (b) (§8):** la 315 entra en la primera corrida y las 13 también. Con la hoja completa, menos las 3 exclusiones de D9 (que son salidas, así que solo liberan fondos), D4 (a) da 0 salidas sin fondos (`10_orden_d4.txt`).
+- Si aun así una exclusión futura deja salidas sin fondos, `--plan` las calcula y exige que se difieran por huella en `decisiones.json`, o sale con exit 2.
 
 ### 4.6 Posible doble pago (detector; detiene, no decide) (C5)
 
@@ -352,9 +352,10 @@ Una fila marcada se detiene en `--aplicar`, salvo que `decisiones.json` la nombr
 2. **Localhost para Daniel**, sobre esa copia ya cargada: Tesorería del 1 al 11-dic, el estado de cuenta de un proveedor, un socio y un crédito, el Balance al 11-dic y el P&L de diciembre por categoría.
 3. **Producción**, con el OK de Daniel en la ventanita.
    - **Antes de `--leer` (C6):** Johana le pone la categoría de proveedor a los 3 clientes (§3.4) y renombra a «CRISTINA PULGARIN (GREENLOOP)» como «CRISTIAN PULGARIN (GREENLOOP)» en Terceros. El S0 de §4.7 se detiene si un tercero cambia de categorías o de nombre después de `--leer`, así que esto va primero.
-   - El Coordinador escribe `control_11dic.json` y las diferidas de D8 en `decisiones.json`.
+   - El Coordinador escribe `control_11dic.json` y las exclusiones de D9 en `decisiones.json`.
    - Después, en este orden: `--leer` → `--plan` (exit 0) → OK de Daniel → `--aplicar` → `--comparar`.
-   - **Segunda corrida (D8 (a)):** cuando estén las Salidas de Plomo de diciembre, se quitan de diferidas la fila 315 y las 13 que dependen de ella, y se corre `--leer` → `--plan` → `--retomar` → `--comparar`. El lote es el mismo y las huellas reconocen lo ya cargado.
+   - **Segunda corrida:** cuando Johana responda D9, o Daniel decida la deuda de noviembre, se quitan de `decisiones.json` las exclusiones resueltas y se corre `--leer` → `--plan` → `--retomar` → `--comparar`. El lote es el mismo y las huellas reconocen lo ya cargado.
+   - Con D8 (b) ya no hay corrida por Willard. Cuando Johana registre las Salidas de Plomo de diciembre, el anticipo de WILLARD se cruza solo con ellas, en el sistema y sin el script.
    - **Ventana de parada:** desde `--leer` hasta `--comparar`, nadie registra Tesorería en SAC. Las Entradas pueden seguir, porque G4 las declara.
    - El aviso a Johana lo da Daniel.
 
@@ -383,7 +384,7 @@ Pedido de Daniel, 15-dic: «después le pasamos a Johana lo que no cargamos y po
 - **Columnas, en su idioma y sin términos del sistema:** fila de su hoja, fecha, tipo, cuenta, tercero, monto, descripción y motivo.
 - **El motivo sale de un catálogo fijo** en el script, uno por causa, redactado en palabras simples. Por ejemplo:
   - «esperando que registres las Salidas de Plomo de diciembre»;
-  - «este pago depende del cobro a Willard del 10-dic, que todavía no entra»;
+  - «este pago depende de un cobro que todavía no entra»;
   - «el pago coincide casi con el contado que ya registró la Entrada: confírmanos si es el mismo»;
   - «la caja quedaría sin fondos»;
   - «el tercero no tiene categoría de proveedor»;
@@ -402,7 +403,7 @@ Pedido de Daniel, 15-dic: «después le pasamos a Johana lo que no cargamos y po
 | D5 | — | Sin objeto desde la v1.1 (Biogreen cierra en 0) | — |
 | D6 | Cuenta AV VILLAS | (a) No se crea | Coordinador con la recomendada, 15-dic |
 | D7 | 12 grupos de filas iguales salvo factura o descripción | (a) Se cargan todas | Coordinador con la recomendada, 15-dic |
-| D8 | Cobro del 10-dic a Willard (FAC 2235–2240) | (a) Diferido por huella en `decisiones.json`; entra en una segunda corrida del mismo lote cuando estén las Salidas de Plomo de diciembre. **Nuevo (§4.5): arrastra 13 salidas del 11-dic sin fondos, que se difieren con él.** | Daniel, ventanita, 15-dic; la consecuencia de las 13 salidas se le informa |
+| D8 | Cobro del 10-dic a Willard (FAC 2235–2240) | **(b)** El cobro (fila 315) entra en la primera corrida, y las 13 salidas del 11-dic que dependen de él también. WILLARD queda con un anticipo de alrededor de 549 M, que se cruza cuando Johana registre las Salidas de Plomo de diciembre. El gate lista a WILLARD como «cambió de lado», con el motivo «cobro de facturas de diciembre (FAC 2235–2240) antes de registrar sus Salidas de Plomo». Primero había elegido (a); la cambió después de ver la medición de las 13 salidas (`10b_orden_d4_sin_315.txt`) | Daniel, ventanita, 15-dic (dos veces: (a) y después (b)) |
 | D9 | Filas marcadas por §4.6 (b): los 8 GREENLOOP que cambian de lado | **Se cargan los 5 que pagan deuda real:** CAROLINA OCHOA, NESTOR PEREZ, LUIS ANGEL OROZCO, MAGOLA y OSWALDO VANEGAS. Las deudas de MAGOLA (#71) y OSWALDO (#37 y #114) son Entradas de diciembre liquidadas a crédito en la SAC nueva el 15-dic (GET del Coordinador, `08_estados_greenloop.log`). **Quedan excluidas por huella, hasta que responda Johana:** GIOVANNI LARIOS (¿es el mismo pago que el contado de la #74?) y ARECICLAR (¿por qué 600.000 si la deuda es 337.700?). **DANIEL SALGADO queda excluido** hasta que Daniel decida con Johana qué pasa con la deuda de noviembre que no pasó al corte (#173 D-P), un tema abierto aparte. Cada excluida lleva su motivo en `decisiones.json` y sale en `--plan` y en el informe de §7.1 | Daniel, ventanita, 15-dic, opción recomendada |
 
 ## 9. Lo que falta de Johana
@@ -410,7 +411,7 @@ Pedido de Daniel, 15-dic: «después le pasamos a Johana lo que no cargamos y po
 Q-97 está respondida salvo:
 - **(6)** Los 5,3 M de Caja Circunvalar: G2b los acepta solo como diferencia declarada, al peso.
 - Lo que el Coordinador sumó el 15-dic:
-  - las Salidas de Plomo de diciembre, que deciden el cobro del 10-dic de Willard (D8);
+  - las Salidas de Plomo de diciembre, que cruzan el anticipo de WILLARD (D8 (b));
   - los contados de Green Loop, el posible doble pago de §4.6 (D9).
 
 El saldo de Caja Green Loop al 11-dic se le pide cuando el detector de §4.6 esté construido: con su lista por fila se cruza mejor.
@@ -427,7 +428,7 @@ El saldo de Caja Green Loop al 11-dic se le pide cuando el detector de §4.6 est
   - la marca y `--retomar`, incluida una caída entre el POST y el manifiesto;
   - **C1:** se carga la hoja, se inserta una fila arriba, se cambia el monto de otra y se corre `--retomar` con otro xlsx. No crea nada de más, carga solo la nueva y se detiene en la cambiada, listándola;
   - **C2:** una marca anulada detiene; con la huella en `decisiones.json` se recarga;
-  - el cálculo de diferidas (D8 + las 13 sin fondos) y la exigencia de que estén en `decisiones.json`;
+  - el cálculo de las salidas que quedan sin fondos por una exclusión, y la exigencia de que estén diferidas en `decisiones.json` (caso de prueba: excluir la 315 de una hoja de juguete arrastra sus salidas);
   - G2a y G2b: la diferencia declarada exacta pasa, y con un peso de más falla; el as-of con un movimiento preexistente del 1 al 11-dic;
   - el detector (a) a ±1 % contra el monto, el total y el neto; la lista sin detener de contados; (b1)/(b2)/(b3);
   - `ECO_TOKEN_LOCAL` contra una URL no local → exit 2;
