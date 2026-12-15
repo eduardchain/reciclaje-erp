@@ -1,0 +1,204 @@
+/**
+ * Q-84 — cobro del faltante de una Entrada (plan-sac-cobro-faltante-entrada v1.4).
+ *
+ * Funciones puras, sin React: el valor del faltante con la MISMA fórmula del
+ * servidor (`shortage_value`, C1) y el reparto en partes iguales (D2).
+ */
+
+/** Un material de la liquidación: lo que importa para el faltante. */
+export interface ShortageLine {
+  /** pesado − repartido (+ sobrante, − faltante), como `lineDisc` */
+  disc: number;
+  /** precio base de la fila = referencia del descuadre (D6) */
+  refPrice: number;
+}
+
+/** Una fila de la tarjeta: persona + monto. */
+export interface ShortageRow {
+  key: number;
+  tpId: string;
+  amount: number;
+  /** v1.6 D10: cuenta del cobro de contado; null = a crédito (cuenta por cobrar).
+   *  "" = marcó contado sin elegir cuenta (bloquea). */
+  cashAccount: string | null;
+}
+
+/** v1.6 C1 de QA 1 (pasada 1): el contado VIVO de la Entrada por persona, de
+ *  TODAS las liquidaciones (`live_shortage_cash` del servidor). NO vive en la
+ *  fila: se lee por la persona elegida, también al cambiarla. */
+export type LiveCashMap = ReadonlyMap<string, number>;
+
+/** Con un contado vivo la persona no puede pagar otro de contado (candado D13):
+ *  su casilla no se ofrece y, si un borrador la traía marcada, no viaja. */
+export function withoutBlockedCash(state: ShortageState, live: LiveCashMap): ShortageState {
+  return {
+    ...state,
+    rows: state.rows.map((r) => (r.tpId && live.has(r.tpId) ? { ...r, cashAccount: null } : r)),
+  };
+}
+
+/** Estado de la tarjeta. `auto` = reparto en partes iguales encendido (D2 v1.3). */
+export interface ShortageState {
+  rows: ShortageRow[];
+  auto: boolean;
+}
+
+const QTY_SCALE = 10_000n; // la cantidad viaja con hasta 4 decimales
+const CENTS = 100n;
+
+const toScaled = (v: number, scale: bigint): bigint =>
+  BigInt(Math.round(Math.abs(v) * Number(scale)));
+
+/** Centavos de |disc| × precio, redondeado HALF_UP por material: lo que el
+ *  servidor guarda en `total_value` del decrease (Numeric(15,2), PG redondea
+ *  alejándose de cero) y lo que suma `shortage_value`. Con enteros (BigInt):
+ *  0,5 × 10,01 = 5,005 da 5,01; con flotantes daría 5,00 o 5,01 según el caso. */
+export function lineShortageCents(disc: number, refPrice: number): bigint {
+  if (!(disc < 0) || !(refPrice > 0)) return 0n;
+  const qty = toScaled(disc, QTY_SCALE); // |disc| × 1e4
+  const ref = toScaled(refPrice, CENTS); // precio en centavos
+  const prod = qty * ref; // unidades de 1e-6 pesos
+  return (prod + QTY_SCALE / 2n) / QTY_SCALE; // a centavos, HALF_UP (positivo)
+}
+
+/** Valor del faltante en pesos (2 decimales): Σ solo sobre los `disc < 0`.
+ *  El sobrante no se cobra (D3). */
+export function shortageValue(lines: ShortageLine[]): number {
+  let cents = 0n;
+  for (const l of lines) cents += lineShortageCents(l.disc, l.refPrice);
+  return Number(cents) / 100;
+}
+
+/** ¿Hay algo que cobrar? (D3: solo con algún material faltante) */
+export const hasShortage = (lines: ShortageLine[]): boolean => lines.some((l) => l.disc < 0);
+
+/** Partes iguales en centavos; el residuo va a la PRIMERA parte (D2). */
+export function splitEqually(total: number, n: number): number[] {
+  if (n <= 0) return [];
+  const cents = Math.round(total * 100);
+  const base = Math.floor(cents / n);
+  const rest = cents - base * n;
+  return Array.from({ length: n }, (_, i) => (base + (i === 0 ? rest : 0)) / 100);
+}
+
+/** Montos efectivos de las filas: con el reparto encendido, el valor del
+ *  faltante en partes iguales entre las filas CON persona (las demás en 0);
+ *  apagado, lo digitado. Se deriva en cada render: sigue a las personas Y al
+ *  valor (C1 de QA 1, v1.4) sin efectos que lo sincronicen. */
+export function effectiveAmounts(state: ShortageState, value: number): number[] {
+  if (!state.auto) return state.rows.map((r) => r.amount);
+  const withPerson = state.rows.filter((r) => r.tpId).length;
+  const parts = splitEqually(value, withPerson);
+  let i = 0;
+  return state.rows.map((r) => (r.tpId ? parts[i++] : 0));
+}
+
+/** Editar un monto a mano congela lo que se ve y apaga el reparto (D2). */
+export function editAmount(
+  state: ShortageState,
+  value: number,
+  key: number,
+  amount: number,
+): ShortageState {
+  const eff = effectiveAmounts(state, value);
+  return {
+    auto: false,
+    rows: state.rows.map((r, i) => ({ ...r, amount: r.key === key ? amount : eff[i] })),
+  };
+}
+
+/** Lo que viaja al servidor: filas con persona y monto > 0. Vacío = sin campo. */
+export function chargesPayload(
+  state: ShortageState,
+  value: number,
+): { third_party_id: string; amount: number; cash_account_id?: string }[] {
+  const eff = effectiveAmounts(state, value);
+  return state.rows.flatMap((r, i) =>
+    r.tpId && eff[i] > 0
+      ? [{
+          third_party_id: r.tpId,
+          amount: eff[i],
+          // Ausente (no null) = cuenta por cobrar, el camino de v1.4
+          ...(r.cashAccount ? { cash_account_id: r.cashAccount } : {}),
+        }]
+      : [],
+  );
+}
+
+/** Problemas que bloquean «Liquidar» (el servidor da 422/400 igual). */
+export function shortageProblems(
+  state: ShortageState,
+  value: number,
+  nameOf: (id: string) => string,
+  fmt: (v: number) => string,
+): string[] {
+  const out: string[] = [];
+  const eff = effectiveAmounts(state, value);
+  const seen = new Set<string>();
+  state.rows.forEach((r, i) => {
+    if (!r.tpId && eff[i] > 0) out.push("Cobro del faltante: falta elegir la persona de una fila con monto");
+    if (r.tpId && seen.has(r.tpId)) {
+      out.push(`Cobro del faltante: ${nameOf(r.tpId)} aparece dos veces — consolide en una fila`);
+    }
+    if (r.tpId) seen.add(r.tpId);
+    if (r.tpId && !(eff[i] > 0)) out.push(`Cobro del faltante: el monto de ${nameOf(r.tpId)} está en $0`);
+    if (r.tpId && r.cashAccount === "") out.push(`Cobro del faltante: falta la cuenta del contado de ${nameOf(r.tpId)}`);
+  });
+  const sum = Math.round(eff.reduce((a, b) => a + b, 0) * 100);
+  if (sum > Math.round(value * 100)) {
+    out.push(`Cobro del faltante: suma ${fmt(sum / 100)} y el faltante vale ${fmt(value)} — no se puede cobrar más`);
+  }
+  return out;
+}
+
+/** Precarga de una re-liquidación: los cobros del último lote, con el reparto
+ *  APAGADO (D2 v1.4: los montos guardados son la verdad). */
+export function precargaShortage(
+  saved: { third_party_id: string; amount: number | string }[] | undefined,
+  nextKey: () => number,
+): ShortageState {
+  if (!saved || saved.length === 0) {
+    return { rows: [{ key: nextKey(), tpId: "", amount: 0, cashAccount: null }], auto: true };
+  }
+  return {
+    auto: false,
+    // v1.6 D15: la casilla vuelve SIN marcar (el contado vivo lo dice el mapa)
+    rows: saved.map((c) => ({
+      key: nextKey(),
+      tpId: c.third_party_id,
+      amount: Number(c.amount),
+      cashAccount: null,
+    })),
+  };
+}
+
+/** Borrador: forma válida o null. Sin `auto` (borrador anterior a v1.4) revive
+ *  APAGADO con sus montos (la dirección conservadora). Sin el campo entero, el
+ *  llamador revive sin cobros. Lanza si la forma no cuadra. */
+export function reviveShortage(raw: unknown): ShortageState | null {
+  if (raw === undefined) return null;
+  const bad = (): never => {
+    throw new Error("borrador malformado");
+  };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) bad();
+  const o = raw as Record<string, unknown>;
+  if (!Array.isArray(o.rows)) bad();
+  if (!(o.auto === undefined || typeof o.auto === "boolean")) bad();
+  const rows = (o.rows as unknown[]).map((r) => {
+    if (typeof r !== "object" || r === null) bad();
+    const x = r as Record<string, unknown>;
+    if (typeof x.key !== "number" || typeof x.tpId !== "string" || typeof x.amount !== "number") bad();
+    // v1.6: un borrador anterior no trae `cashAccount` → sin contado. Un
+    // `liveCash` de la primera versión de la pasada 1 se acepta y se descarta
+    // (C1: el contado vivo sale del servidor, no del borrador).
+    if (!(x.cashAccount === undefined || x.cashAccount === null || typeof x.cashAccount === "string")) bad();
+    if (!(x.liveCash === undefined || x.liveCash === null || typeof x.liveCash === "number")) bad();
+    return {
+      key: x.key as number,
+      tpId: x.tpId as string,
+      amount: x.amount as number,
+      cashAccount: typeof x.cashAccount === "string" ? x.cashAccount : null,
+    };
+  });
+  return { rows, auto: o.auto === true };
+}

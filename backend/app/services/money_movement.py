@@ -804,6 +804,21 @@ class CRUDMoneyMovement:
                 "Gestione intereses y capital desde Obligaciones"
             ),
         },
+        # Q-84 (plan cobro-faltante D1): el cobro del faltante de una Entrada
+        # (tp_adjustment_credit con firma inbound_shortage_charge). Aditivo:
+        # ningun llamador previo pasa este kind.
+        "inbound_shortage_charge": {
+            "system": "El tercero '{name}' es una entidad del sistema y no se le puede cobrar un faltante",
+            "provision": (
+                "El tercero '{name}' es una provisión: un cobro de faltante le cambiaría "
+                "el saldo de fondos. Elija a la persona a quien se le cobra"
+            ),
+            "obligation": (
+                "El tercero '{name}' es titular de una obligación activa — "
+                "un cobro de faltante movería su saldo por fuera de los contadores del módulo. "
+                "Elija a otra persona o gestiónelo desde Obligaciones"
+            ),
+        },
     }
 
     def _validate_accrual_counterpart(
@@ -1028,6 +1043,15 @@ class CRUDMoneyMovement:
         data: "GenericCollectionCreate",
         organization_id: UUID,
         user_id: Optional[UUID] = None,
+        *,
+        # Q-84 v1.6 D11 (opcion A, patron #20/#75 y remisiones fase 4): la
+        # Entrada compone su propia transaccion (`commit=False`: flush sin
+        # refresh, el llamador hace UN commit) y estampa la firma. Ningun
+        # llamador previo los pasa -> byte a byte el de siempre.
+        commit: bool = True,
+        source_type: Optional[str] = None,
+        source_id: Optional[UUID] = None,
+        warehouse_id: Optional[UUID] = None,
     ) -> MoneyMovement:
         """
         Cobro a tercero generico — account(+), third_party.balance(-).
@@ -1051,11 +1075,17 @@ class CRUDMoneyMovement:
             reference_number=data.reference_number,
             notes=data.notes,
             user_id=user_id,
+            source_type=source_type,
+            source_id=source_id,
+            warehouse_id=warehouse_id,
         )
 
         account.current_balance += data.amount
         tp.current_balance -= data.amount
 
+        if not commit:
+            db.flush()
+            return movement
         db.commit()
         db.refresh(movement)
         return movement
