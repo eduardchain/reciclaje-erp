@@ -89,3 +89,21 @@ Se declaran, sin cambio de código:
 - **N2.** El formulario se llena cuando lo escrito coincide con una placa del historial, mientras se escribe, y no solo al elegir o al salir del campo como dice el plan.
 - **N3.** Al editar la última remisión de una placa, la pista se nombra a sí misma.
 - **N4.** Cada búsqueda lee todas las remisiones vivas de la organización; con el volumen de hoy no pesa.
+
+## Adenda 3 (plantado r2, 14-dic; antes de re-plantar)
+
+En el plantado r2, tres filas de pantalla no cayeron:
+- **PF2** no cayó porque E3 edita E2E-A2, que ya tiene conductor y tipo, y así nunca prueba el freno de edición.
+- **PF6** no cayó porque E6 escribe una placa sin ninguna sugerencia de prefijo.
+- **PF5** es un mutante equivalente. El catálogo de la pantalla trae solo conductores activos, así que ninguna búsqueda por nombre puede poner al inactivo. La garantía vive en el servidor (P5/T4) y la fila se cierra como equivalente.
+
+| ID | Qué afirma |
+|---|---|
+| E3b | Al editar una remisión sin conductor ni tipo (E2E-A3) y escribir una placa conocida, no se llena nada y sale la pista |
+| E6b | En una nueva, escribir un prefijo de una placa conocida sin coincidencia exacta («SWN-56») no llena nada y no muestra pista |
+
+| P | Defecto plantado | Cae |
+|---|---|---|
+| PF2 | (otra vez) La pantalla llena sola al editar | = E3b |
+| PF6 | (otra vez) La pista y el llenado toman la primera sugerencia de prefijo | = E6b |
+| PF1 | (otra vez, con más espera de HMR) La pantalla pisa los campos ya escritos | = E2 |
