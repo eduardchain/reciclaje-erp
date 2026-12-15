@@ -48,3 +48,18 @@ Corrección a la tabla antes de construir (se escribe, no se reescribe): P9 cae 
 ## Lo que no cubre el arnés
 
 El cableado de `correr_gate` → `Gate.g7` (las listas que se le pasan y el instante `archivado_en` del m1) no tiene test puro. Lo cubre el ensayo de punta a punta en la réplica: en `prueba_recuperacion/` el gate con el volcado viejo da la FALLA G7 de la compra #347 (control positivo), y con el volcado nuevo la exime y la declara.
+
+## Adenda 1 (QA 2, antes de construir): una fila por ruta eximible
+
+- **t4 se parte por ruta:** t4a Entrada, t4b traslado, t4c transformación y t4d salida de control, cada una creada después del archivado y presente en el volcado → eximida. La salida de control se exime porque está elegida en el volcado. El `Clasificador` no tiene una regla propia para ella, así que la regla vive en `Gate.g7`.
+- **t11:** los eximidos van a `g.declaradas` y NUNCA a `g.fallas`. Con solo eximidos, la última línea es «RESULTADO: 0 fallas», que es lo que lee E2.
+
+| P | Defecto plantado | Cae (predicción) |
+|---|---|---|
+| P4 (precisada) | `/inbound-orders` sin regla | t4a |
+| P11 | `/transfers` sin regla | t4b |
+| P12 | `/inventory/transformations` sin regla | t4c |
+| P13 | `/control-dispatches` sin regla | t4d |
+| P14 | los eximidos se agregan a `g.fallas` en vez de a `g.declaradas` | t1 y t11 |
+
+Las rutas de compra (P5), ajuste (P7) y movimiento (P6) ya tienen su fila.
