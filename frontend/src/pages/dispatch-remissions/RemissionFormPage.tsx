@@ -262,6 +262,17 @@ export default function RemissionFormPage() {
 
   const chooseDriver = (driverId: string) => {
     const driver = drivers.find((d) => d.id === driverId);
+    // Volver a elegir el conductor ya inactivo de la remisión: sus datos salen de las copias
+    // de texto de la remisión (el catálogo solo trae activos), no se dejan en blanco.
+    if (!driver && existing?.driver_id && driverId === existing.driver_id) {
+      set({
+        driver_id: driverId,
+        driver_name: existing.driver_name ?? "",
+        driver_document: existing.driver_document ?? "",
+        driver_phone: existing.driver_phone ?? "",
+      });
+      return;
+    }
     set({
       driver_id: driverId,
       driver_name: driver?.name ?? "",
@@ -269,6 +280,17 @@ export default function RemissionFormPage() {
       driver_phone: driver?.phone ?? "",
     });
   };
+
+  // Un conductor ya desactivado (desde Configuración de remisiones) sigue visible al editar
+  // la remisión que lo tiene, con su marca y sin lápiz, como el destino, el material y el
+  // proveedor. Solo cuando la lista ya cargó: mientras carga, todos parecerían inactivos.
+  const driverOptions = [
+    ...drivers.map((d) => ({ id: d.id, label: d.name })),
+    ...(driversData && existing?.driver_id && !drivers.some((d) => d.id === existing.driver_id)
+      ? [{ id: existing.driver_id, label: `${existing.driver_name || "Conductor"} (inactivo)` }]
+      : []),
+  ];
+  const driverIsActive = drivers.some((d) => d.id === header.driver_id);
 
   // ------------------------------------------------ placa → conductor por historial (entrega A)
   // La placa la normaliza el SERVIDOR (`key` y `query_key`, con `_plate`): aqui no hay otra regla.
@@ -470,13 +492,13 @@ export default function RemissionFormPage() {
                   <EntitySelect
                     value={header.driver_id}
                     onChange={chooseDriver}
-                    options={drivers.map((d) => ({ id: d.id, label: d.name }))}
+                    options={driverOptions}
                     placeholder="Seleccionar conductor…"
                   />
                 </div>
                 {canManageDrivers && (
                   <>
-                    {header.driver_id && (
+                    {header.driver_id && driverIsActive && (
                       <Button
                         type="button" variant="outline" size="icon" aria-label="Editar conductor"
                         onClick={() => {
