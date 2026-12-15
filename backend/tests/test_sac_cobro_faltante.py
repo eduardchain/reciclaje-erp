@@ -152,7 +152,41 @@ def _charges(*pairs):
     return [{"third_party_id": str(tp.id), "amount": str(a)} for tp, a in pairs]
 
 
+def _inject_charge(client, headers, oid, lines, charges):
+    """Cobro del faltante v2 (plan v1.2 C2b): desde v2 el cobro exige cantidad
+    y precio por material. Para que estos tests de #174 sigan midiendo lo
+    mismo, esta inyeccion actua SOLO si hay `charges`, ninguna linea trae los
+    campos explicitos y alguna linea tiene faltante. Lo REPARTIDO sale de las
+    asignaciones del payload que se va a mandar (nota 1 del GO de QA 1); lo
+    pesado, de la Entrada por GET.
+
+    Pone TODO el monto en el PRIMER material con faltante (orden de `lines`):
+    cantidad = |faltante| y precio = Σ montos / |faltante| a centavos, asi que
+    Σ personas == valor del cobro (O5). Declarado: ese precio puede quedar
+    sobre el promedio y sacar el aviso ambar; ningun test de #174 afirma que
+    no haya avisos de precio. Si q × p no da la suma, falla aca: el test pasa
+    los campos explicitos en vez de repartir en silencio."""
+    if not charges or any("charge_quantity" in l or "charge_unit_price" in l for l in lines):
+        return lines
+    weighed = {l["material_id"]: Decimal(str(l["quantity"]))
+               for l in _detail_of(client, headers, oid)["lines"]}
+    for i, l in enumerate(lines):
+        allocated = sum((Decimal(str(a["quantity"])) for a in l.get("allocations", [])), Decimal("0"))
+        disc = weighed.get(l["material_id"], Decimal("0")) - allocated
+        if disc < 0:
+            total = sum((Decimal(str(c["amount"])) for c in charges), Decimal("0"))
+            price = (total / -disc).quantize(Decimal("0.01"))
+            assert price > 0 and (-disc * price).quantize(Decimal("0.01")) == total.quantize(Decimal("0.01")), (
+                f"el helper no reparte {total} en {-disc} sin perder centavos: pase los campos explicitos")
+            out = list(lines)
+            out[i] = {**l, "charge_quantity": str(-disc), "charge_unit_price": str(price)}
+            return out
+    return lines
+
+
 def _liquidate_raw(client, headers, oid, lines, charges=None, **extra):
+    if charges is not None:
+        lines = _inject_charge(client, headers, oid, lines, charges)
     body = {"lines": lines, **extra}
     if charges is not None:
         body["shortage_charges"] = charges
@@ -288,21 +322,28 @@ def test_t1_caso_de_oro_dos_personas(client, org_headers, db_session, test_organ
 def test_t2_varios_faltantes_y_un_sobrante(client, org_headers, db_session,
                                           wh, bat, moto, chatarra, sup1, yair):
     oid = _entrada(client, org_headers, wh, [(bat, 10), (moto, 100), (chatarra, 50)])
-    lines = [
-        _liq_line(bat, [_alloc(sup1, 11, 36000)], ref=36000),   # faltan 1 -> 36.000
-        _liq_line(moto, [_alloc(sup1, 112, 100)], ref=100),     # faltan 12 kg -> 1.200
-        _liq_line(chatarra, [_alloc(sup1, 45, 100)], ref=100),  # sobran 5 kg: NO se cobra
-    ]
-    # El tope es 37.200: solo los disc < 0. Un centavo mas -> 422
-    r = _liquidate_raw(client, org_headers, oid, lines, _charges((yair, "37200.01")))
+    """v2 (plan v1.2 C2c): antes medía la rama 422 del tope de O2 (37.200,01 >
+    37.200) y la descripción con el |disc| de los dos faltantes. El tope de O2
+    se fue: la rama 422 pasa al tope POR CANTIDAD (13 kg de 12 → 422, V3), y
+    la descripción ahora nombra lo COBRADO por material, con su precio."""
+    def lines_(moto_kg="12"):
+        return [
+            {**_liq_line(bat, [_alloc(sup1, 11, 36000)], ref=36000),   # faltan 1
+             "charge_quantity": "1", "charge_unit_price": "36000"},
+            {**_liq_line(moto, [_alloc(sup1, 112, 100)], ref=100),     # faltan 12 kg
+             "charge_quantity": moto_kg, "charge_unit_price": "100"},
+            _liq_line(chatarra, [_alloc(sup1, 45, 100)], ref=100),     # sobran 5 kg: NO se cobra
+        ]
+    # Tope por cantidad: 13 kg de un faltante de 12 -> 422 y nada escrito
+    r = _liquidate_raw(client, org_headers, oid, lines_("13"), _charges((yair, "37300")))
     assert r.status_code == 422, r.text
-    assert "$37,200.00" in r.json()["detail"]
+    assert "no se puede cobrar más que el faltante" in r.json()["detail"]
     assert _charge_movs(db_session, oid) == []
 
-    body = _liquidate(client, org_headers, oid, lines, _charges((yair, "37200")))
+    body = _liquidate(client, org_headers, oid, lines_(), _charges((yair, "37200")))
     (m,) = _charge_movs(db_session, oid)
     assert m.amount == Decimal("37200")
-    assert "1 BAT-G07" in m.description and "12 kg SCR-SG" in m.description
+    assert "1 BAT-G07 a $36,000.00" in m.description and "12 kg SCR-SG a $100.00" in m.description
     assert "CHAT-CF" not in m.description
     assert body["shortage_charges"][0]["amount"] in ("37200.00", 37200, "37200")
 
@@ -407,19 +448,28 @@ def test_t5_tercero_repetido_422(client, org_headers, db_session, wh, bat, sup1,
 # ---------------------------------------------------------------------------
 
 def test_t6_monto_que_queda_en_cero_422(client, org_headers, db_session, wh, bat, sup1, yair):
+    """v2 (C2c): los campos de la línea van explícitos y con precio normal, para
+    que el 422 salga por el MONTO de la persona (fila 4 de §3) y no por el
+    precio del cobro, que la inyección dejaría en 0 (fila 2)."""
     oid, lines = _caso_bat(client, org_headers, wh, bat, sup1)
+    lines = [{**lines[0], "charge_quantity": "1", "charge_unit_price": "36000"}]
     r = _liquidate_raw(client, org_headers, oid, lines, _charges((yair, "0.004")))
     assert r.status_code == 422, r.text
-    assert "demasiado pequeño" in r.json()["detail"]
+    assert "El cobro a YAIR CF es demasiado pequeño" in r.json()["detail"]
     assert _charge_movs(db_session) == []
 
 
 def test_t6_borde_xx5_tope_en_sus_dos_ramas(client, org_headers, db_session,
                                            wh, moto, sup1, yair):
     """|disc| x precio = 0,5 x 10,01 = 5,005 -> HALF_UP 5,01 (HALF_EVEN daria
-    5,00). El helper, lo guardado y el tope dicen el MISMO numero (C1)."""
+    5,00). El helper, lo guardado y el tope dicen el MISMO numero (C1).
+
+    v2 (C2c): antes las dos ramas eran del tope de O2 contra `shortage_value`.
+    Ahora son de O5 contra `charge_value`, en el mismo borde: 5,02 → 422 y
+    5,01 → 200 (la rama aceptada sigue; V6 cubre además 5,00)."""
     oid = _entrada(client, org_headers, wh, [(moto, 100)])
-    lines = [_liq_line(moto, [_alloc(sup1, "100.5", "10.01")], ref="10.01")]
+    lines = [{**_liq_line(moto, [_alloc(sup1, "100.5", "10.01")], ref="10.01"),
+              "charge_quantity": "0.5", "charge_unit_price": "10.01"}]
 
     r = _liquidate_raw(client, org_headers, oid, lines, _charges((yair, "5.02")))
     assert r.status_code == 422, r.text
@@ -564,7 +614,9 @@ def test_t11b_con_alcance_el_detalle_no_trae_los_cobros(w, client, db_session): 
     """Lista blanca de campos (#129): los cobros nombran a terceros (empleados)
     fuera del alcance. Johana los ve; Ingrid, en la misma Entrada, no."""
     r = client.post(f"{INBOUND_URL}/{w.E_GL}/liquidate", headers=w.johana, json={
+        # v2 (C2c): campos de cobro explícitos — 10 de faltante a 1.000
         "lines": [{"material_id": str(w.m1.id), "reference_unit_price": "1000",
+                   "charge_quantity": "10", "charge_unit_price": "1000",
                    "allocations": [{"third_party_id": str(w.A.id), "purchase_slot": 1,
                                     "quantity": "110", "unit_price": "1000"}]}],
         "shortage_charges": _charges((w.E, "10000")),
@@ -576,6 +628,12 @@ def test_t11b_con_alcance_el_detalle_no_trae_los_cobros(w, client, db_session): 
     assert johana.status_code == ingrid.status_code == 200
     assert [c["third_party_name"] for c in johana.json()["shortage_charges"]] == [w.E.name]
     assert ingrid.json()["shortage_charges"] == []
+    # v2 D5: lo cobrado por material tampoco viaja con alcance, ni su estado
+    (lj,) = [l for l in johana.json()["lines"] if l["material_id"] == str(w.m1.id)]
+    (li,) = [l for l in ingrid.json()["lines"] if l["material_id"] == str(w.m1.id)]
+    assert (lj["shortage_charge_quantity"], johana.json()["shortage_charge_status"]) == ("10.0000", "live")
+    assert li["shortage_charge_quantity"] is None and li["shortage_charge_unit_price"] is None
+    assert ingrid.json()["shortage_charge_status"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -951,7 +1009,9 @@ def test_t26_contado_vivo_fuera_del_ultimo_lote(client, org_headers, db_session,
 
 def test_t26b_con_alcance_no_viaja_el_contado_vivo(w, client, db_session):  # noqa: F811
     r = client.post(f"{INBOUND_URL}/{w.E_GL}/liquidate", headers=w.johana, json={
+        # v2 (C2c): campos de cobro explícitos — 10 de faltante a 1.000
         "lines": [{"material_id": str(w.m1.id), "reference_unit_price": "1000",
+                   "charge_quantity": "10", "charge_unit_price": "1000",
                    "allocations": [{"third_party_id": str(w.A.id), "purchase_slot": 1,
                                     "quantity": "110", "unit_price": "1000"}]}],
         "shortage_charges": [{"third_party_id": str(w.E.id), "amount": "10000",

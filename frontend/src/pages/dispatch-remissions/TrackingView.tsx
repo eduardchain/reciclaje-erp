@@ -24,7 +24,7 @@ import { cn } from "@/utils";
 import { fetchAllPages } from "@/utils/fetchAllPages";
 import { formatCurrency, formatDate, formatWeight, getApiErrorMessage } from "@/utils/formatters";
 import {
-  BILLED_NOTE, DOCUMENT_STATUS_LABELS, agreedLabel, documentLabel, materialLabel, originLabel,
+  BILLED_NOTE, DOCUMENT_STATUS_LABELS, billedPartsLabel, agreedLabel, documentLabel, materialLabel, originLabel,
 } from "@/utils/remissionTracking";
 import { exportRemissionTrackingExcel } from "@/utils/remissionTrackingExport";
 import type { TrackingDocumentStatus, TrackingFilters, TrackingItem } from "@/types/remission-tracking";
@@ -227,12 +227,18 @@ export function TrackingView() {
                 <div data-testid="billed-sales">
                   <p className="text-xs text-slate-500">Facturado bodega</p>
                   <p className="text-lg font-semibold">{formatCurrency(t.billed_sales)}</p>
+                  <p className="text-xs text-slate-500" data-testid="billed-sales-parts">
+                    {billedPartsLabel(t.billed_sales_registered, t.billed_sales_liquidated, formatCurrency)}
+                  </p>
                 </div>
               )}
               {t.billed_double_entries !== undefined && (
                 <div data-testid="billed-double-entries">
                   <p className="text-xs text-slate-500">Facturado pasa mano</p>
                   <p className="text-lg font-semibold">{formatCurrency(t.billed_double_entries)}</p>
+                  <p className="text-xs text-slate-500" data-testid="billed-double-entries-parts">
+                    {billedPartsLabel(t.billed_double_entries_registered, t.billed_double_entries_liquidated, formatCurrency)}
+                  </p>
                 </div>
               )}
             </div>

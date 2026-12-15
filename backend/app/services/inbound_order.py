@@ -122,17 +122,61 @@ def shortage_value(plan: list) -> Decimal:
     return total
 
 
-def _shortage_materials_text(plan: list) -> str:
-    """«1 BAT-G07, 12 kg SCR-SG»: los materiales faltantes, para la
-    descripcion del cobro (D2)."""
+def allocation_average_price(allocations) -> Optional[Decimal]:
+    """Cobro del faltante v2 (plan D1): el PROMEDIO PONDERADO por cantidad de
+    las compras de un material en la Entrada. UNA sola definicion: la usan el
+    aviso del precio, la validacion y `average_unit_price` de la respuesta.
+
+    Recibe cualquier coleccion con `quantity` y `unit_price`: el payload ya
+    normalizado (cada asignacion termina con su unitario de 8 decimales, venga
+    de la lista, del precio base, de un total o de un precio por kg) y las filas
+    persistidas de `inbound_line_allocations`. El precio efectivo de una compra
+    es ESE unitario: el que pago.
+
+    Σ(q × unit) / Σq a centavos HALF_UP, en la unidad del material (#54).
+    None sin asignaciones con cantidad. Invariante (C4): una linea con faltante
+    tiene repartido > pesado >= 0, o sea al menos una asignacion, asi que en
+    toda linea que se puede cobrar el promedio existe."""
+    qty = Decimal("0")
+    money = Decimal("0")
+    for a in allocations or []:
+        if a.quantity is None or a.unit_price is None or a.quantity <= 0:
+            continue
+        qty += a.quantity
+        money += a.quantity * a.unit_price
+    if qty <= 0:
+        return None
+    return (money / qty).quantize(_CENT, rounding=ROUND_HALF_UP)
+
+
+def charge_value(plan: list) -> Decimal:
+    """Cobro del faltante v2 (plan D2): el valor de lo que se le cobra a las
+    personas. Σ por material de q × p a centavos HALF_UP — POR MATERIAL, como
+    `shortage_value` (la pantalla repite la misma cuenta). Lo usan O5 y la
+    respuesta. No es la perdida: esa es `shortage_value`."""
+    total = Decimal("0")
+    for item in plan:
+        pl = item["payload"]
+        if pl.charge_quantity is not None:
+            total += (pl.charge_quantity * pl.charge_unit_price).quantize(
+                _CENT, rounding=ROUND_HALF_UP)
+    return total
+
+
+def _charged_materials_text(plan: list) -> str:
+    """«60 kg SCR-MOTO a $2,032.74, 1 BAT-G07 a $36,000.00»: lo COBRADO por
+    material, para la descripcion del cobro (plan v2 D2). Los materiales con
+    faltante que no se cobran no aparecen."""
     parts = []
     for item in plan:
-        disc = item["disc"]
-        if disc < 0:
-            material = item["material"]
-            qty = f"{(-disc).normalize():f}"
-            unit = material.default_unit or "kg"
-            parts.append(f"{qty} {material.code}" if unit == "unidad" else f"{qty} {unit} {material.code}")
+        pl = item["payload"]
+        if pl.charge_quantity is None:
+            continue
+        material = item["material"]
+        qty = f"{pl.charge_quantity.normalize():f}"
+        unit = material.default_unit or "kg"
+        what = f"{qty} {material.code}" if unit == "unidad" else f"{qty} {unit} {material.code}"
+        parts.append(f"{what} a ${pl.charge_unit_price:,.2f}")
     return ", ".join(parts)
 
 
@@ -641,6 +685,19 @@ class InboundOrderService:
                         f"El precio de referencia de {code} es demasiado bajo: "
                         f"queda en $0 al redondear a centavos"
                     )
+            # Cobro del faltante v2 (plan §3, fila 2): cantidad a la escala del
+            # reparto y precio a centavos, ANTES de cualquier calculo.
+            if pl.charge_quantity is not None:
+                pl.charge_quantity = pl.charge_quantity.quantize(ALLOC_Q)
+                pl.charge_unit_price = pl.charge_unit_price.quantize(
+                    REF_Q, rounding=ROUND_HALF_UP)
+                if pl.charge_quantity <= 0 or pl.charge_unit_price <= 0:
+                    material = db.get(Material, pl.material_id)
+                    code = material.code if material else pl.material_id
+                    raise _err(
+                        f"El cobro del faltante de {code} es demasiado pequeño: "
+                        "la cantidad o el precio quedan en 0 al redondear"
+                    )
             for a in pl.allocations:
                 a.quantity = a.quantity.quantize(ALLOC_Q)
                 # El schema exige > 0, pero eso es ANTES de cuantizar: 0,0004
@@ -774,6 +831,24 @@ class InboundOrderService:
                         f"compra {a.purchase_slot} — consolide las cantidades"
                     )
                 seen_slot.add(a.purchase_slot)
+
+            # Cobro del faltante v2 (plan §3, fila 3): la linea tiene faltante,
+            # el cobro no pasa del faltante (tope duro, decision 3) y el
+            # promedio existe (C4: por el invariante, siempre; si no, 422).
+            if pl.charge_quantity is not None:
+                unit = material.default_unit or "kg"
+                if disc >= 0:
+                    raise _err(f"{material.code} no tiene faltante que cobrar")
+                if pl.charge_quantity > -disc:
+                    raise _err(
+                        f"Se cobran {pl.charge_quantity.normalize():f} {unit} de "
+                        f"{material.code} y faltan {(-disc).normalize():f}: no se "
+                        "puede cobrar más que el faltante"
+                    )
+                if allocation_average_price(pl.allocations) is None:
+                    raise _err(
+                        f"No se puede calcular el promedio de las compras de {material.code}"
+                    )
 
             plan.append({
                 "payload": pl, "order_line": order_line,
@@ -925,16 +1000,40 @@ class InboundOrderService:
                         db, organization_id, order.id, tp, ch.cash_account_id
                     )
                 shortage_charges.append((tp, amount, cash_account))
-            # D3: solo hay cobro si hay faltante
+            # D3: solo hay cobro si hay faltante (fila 5 de §3, antes que la 6:
+            # personas sin faltante dan el mensaje de siempre)
             if not any(item["disc"] < 0 for item in plan):
                 raise _err("Esta Entrada no tiene faltante que cobrar")
-            # O2 (decidido por Daniel): la suma no pasa el valor del faltante
-            value = shortage_value(plan)
+            # v2 D2 (fila 6): los dos lados del cobro van juntos
+            if not any(item["payload"].charge_quantity is not None for item in plan):
+                raise _err("Indique la cantidad y el precio a cobrar de cada material")
+            # v2 O5 (decidido por Daniel, fila 7): la suma de las personas es
+            # EXACTAMENTE el valor del cobro. El tope de O2 de #174 se fue: el
+            # tope es por cantidad (decision 3) y el precio es libre (decision 4).
+            value = charge_value(plan)
             charged = sum((a for _tp, a, _acc in shortage_charges), Decimal("0"))
-            if charged > value:
+            if charged != value:
                 raise _err(
-                    f"El cobro del faltante suma ${charged:,.2f} y el faltante vale "
-                    f"${value:,.2f} — no se puede cobrar más que el faltante"
+                    f"El cobro a las personas suma ${charged:,.2f} y lo cobrado por "
+                    f"material vale ${value:,.2f} — tienen que ser iguales"
+                )
+        elif any(item["payload"].charge_quantity is not None for item in plan):
+            # v2 D2 (fila 6): una linea con cobro sin personas
+            raise _err("Falta a quién se le cobra el faltante")
+
+        # v2 D4 (decision 4): un precio por encima del promedio AVISA, no
+        # bloquea. Estrictamente mayor, a centavos (C4).
+        charge_warnings: list[str] = []
+        for item in plan:
+            pl = item["payload"]
+            if pl.charge_quantity is None:
+                continue
+            avg = allocation_average_price(pl.allocations)
+            if pl.charge_unit_price > avg:
+                charge_warnings.append(
+                    f"El precio del cobro de {item['material'].code} "
+                    f"(${pl.charge_unit_price:,.2f}) pasa del promedio de las "
+                    f"compras (${avg:,.2f})"
                 )
 
         # Defensa dura (QA c, §3.2): la compra viva del puente en el slot s
@@ -1026,12 +1125,20 @@ class InboundOrderService:
             if l.material_id in control_ids:
                 l.reference_unit_price = None
                 l.unallocated_intentional = False
+                # v2 D5: tampoco lleva cobro del faltante
+                l.shortage_charge_quantity = None
+                l.shortage_charge_unit_price = None
 
         for item in plan:
             order_line = item["order_line"]
             pl = item["payload"]
             order_line.reference_unit_price = pl.reference_unit_price
             order_line.unallocated_intentional = pl.unallocated_intentional
+            # v2 D5: SIEMPRE se escriben (valor o NULL) — asi son las de la
+            # ultima liquidacion por construccion y una L2 sin cobro no deja
+            # resucitar el de L1 (memoria ultimo-lote-de-que)
+            order_line.shortage_charge_quantity = pl.charge_quantity
+            order_line.shortage_charge_unit_price = pl.charge_unit_price
             for a in pl.allocations:
                 db.add(InboundLineAllocation(
                     organization_id=organization_id,
@@ -1279,8 +1386,9 @@ class InboundOrderService:
             rem = f" (rem. {order.remission_number})" if order.remission_number else ""
             description = (
                 f"Cobro por faltante — Entrada #{order.order_number}{rem}: "
-                f"{_shortage_materials_text(plan)}"
+                f"{_charged_materials_text(plan)}"
             )
+            warnings.extend(charge_warnings)
             for tp, amount, cash_account in shortage_charges:
                 mov = mm_service._create_movement(
                     db=db,
@@ -2970,6 +3078,23 @@ class InboundOrderService:
                 cash_status=c.status if c else None,
             ))
         return out
+
+    # Cobro del faltante v2: la definicion vive a nivel de modulo; el endpoint
+    # la llama por el servicio.
+    allocation_average_price = staticmethod(allocation_average_price)
+
+    @staticmethod
+    def shortage_charge_status(order: InboundOrder, batch: list) -> Optional[str]:
+        """Cobro del faltante v2, C3: las columnas de la linea se conservan al
+        desliquidar (para la precarga), asi que solas no dicen si el cobro
+        sigue vivo. "live" = alguna linea con columnas y algun cobro del lote de
+        la ULTIMA liquidacion `confirmed`; "annulled" = columnas sin cobro vivo
+        (desliquidada, anulada o condonada en Tesoreria); None = sin columnas
+        (sin cobro v2, o un cobro de #174). Con un cobro de dos condonado sigue
+        "live": el otro esta vivo, y las personas muestran cada una su estado."""
+        if not any(l.shortage_charge_quantity is not None for l in order.lines):
+            return None
+        return "live" if any(c.status == "confirmed" for c in batch) else "annulled"
 
     def live_shortage_cash(self, db: Session, organization_id: UUID, order_id: UUID) -> list:
         """v1.6 C1 de QA 1: el contado VIVO de la Entrada por persona, de TODAS

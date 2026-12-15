@@ -1474,6 +1474,10 @@ class DispatchRemissionService:
         El valor de una fila es kilos de la fila x el precio de venta del documento (C1): nunca el total
         del documento repetido. «Facturado» cuenta cada (documento, material) una sola vez (C1) y va en
         dos totales separados, cada uno con su permiso (C9); el ultimo pactado no entra en ninguno.
+
+        Cada «Facturado» se parte por el estado del documento vivo (Gustavo, 15-dic): `registered` es
+        el PRE-LIQUIDADO (lo que deja la planilladora con precio) y `liquidated` el LIQUIDADO. Cada parte
+        se cuantiza a centavos y el total es su suma exacta, asi la pantalla siempre cuadra.
         """
         filters = [DispatchRemission.organization_id == organization_id, DispatchRemission.status != "anulada"]
         if date_from:
@@ -1513,9 +1517,10 @@ class DispatchRemissionService:
 
         zero = Decimal("0")
         totals = {"rows": len(rows), "kg": zero, "lines_no_weight": 0}
+        # (documento, material) -> (estado del documento, valor): una vez cada uno (C1).
         billed_sales: dict = {}
         billed_double_entries: dict = {}
-        for remission, line, document, _status, _client in rows:
+        for remission, line, document, status_value, _client in rows:
             weight = line_weight(line.received_kg, line.tare_kg, line.gross_kg, line.dispatched_kg)
             if weight is None:
                 totals["lines_no_weight"] += 1
@@ -1526,17 +1531,28 @@ class DispatchRemissionService:
             key = (document.id, line.material_id)
             if line.source == "bodega":
                 if key not in billed_sales:
-                    billed_sales[key] = sum(
+                    billed_sales[key] = (status_value, sum(
                         (s.total_price for s in document.lines if s.material_id == line.material_id), zero
-                    )
+                    ))
             elif key not in billed_double_entries:
-                billed_double_entries[key] = sum(
+                billed_double_entries[key] = (status_value, sum(
                     (d.sale_unit_price * d.quantity for d in document.lines if d.material_id == line.material_id), zero
-                )
+                ))
+
+        def split(billed: dict, prefix: str) -> None:
+            # Un documento vivo esta registrado o liquidado (los cancelados no llegan aqui).
+            parts = {
+                state: sum((v for s, v in billed.values() if s == state), zero).quantize(Decimal("0.01"))
+                for state in ("registered", "liquidated")
+            }
+            totals[f"{prefix}_registered"] = parts["registered"]
+            totals[f"{prefix}_liquidated"] = parts["liquidated"]
+            totals[prefix] = parts["registered"] + parts["liquidated"]
+
         if with_sale_prices:
-            totals["billed_sales"] = sum(billed_sales.values(), zero).quantize(Decimal("0.01"))
+            split(billed_sales, "billed_sales")
         if with_double_entry_values:
-            totals["billed_double_entries"] = sum(billed_double_entries.values(), zero).quantize(Decimal("0.01"))
+            split(billed_double_entries, "billed_double_entries")
 
         page = rows[skip: skip + limit]
         pairs = {

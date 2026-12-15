@@ -201,6 +201,21 @@ class InboundLiquidateLine(BaseModel):
     # una linea sin asignaciones bloquea la liquidacion (descuido != descuadre)
     unallocated_intentional: bool = False
     allocations: list[InboundAllocationCreate] = []
+    # Cobro del faltante v2 (plan D2): cantidad y precio que se le cobran a las
+    # personas por el faltante de este material. Los dos o ninguno; el servidor
+    # los cuantiza (cantidad a 0,001, precio a centavos) y exige faltante y
+    # cantidad <= faltante (tope duro, decision 3). En un material por unidad se
+    # puede cobrar una fraccion (Daniel, 15-dic).
+    charge_quantity: Optional[Decimal] = Field(None, gt=0)
+    charge_unit_price: Optional[Decimal] = Field(None, gt=0)
+
+    @model_validator(mode="after")
+    def _charge_both_or_none(self):
+        if (self.charge_quantity is None) != (self.charge_unit_price is None):
+            raise ValueError(
+                "El cobro del faltante de un material lleva la cantidad y el precio, los dos"
+            )
+        return self
 
 
 class InboundCollectorCommission(BaseModel):
@@ -427,6 +442,12 @@ class InboundOrderLineResponse(BaseModel):
     # Documentos de control: el material es solo de control (marca leida al
     # momento, R2) — no se reparte, no tiene descuadre ni comision.
     is_control: bool = False
+    # Cobro del faltante v2 (plan D5): lo cobrado por este material en la
+    # ULTIMA liquidacion (null si no se cobro) y el promedio ponderado de las
+    # compras del material en la Entrada (D1; null sin asignaciones).
+    shortage_charge_quantity: Optional[Decimal] = None
+    shortage_charge_unit_price: Optional[Decimal] = None
+    average_unit_price: Optional[Decimal] = None
 
 
 class InboundOrderResponse(BaseModel):
@@ -477,6 +498,10 @@ class InboundOrderResponse(BaseModel):
     # Q-84 D8: cobros del faltante del ultimo lote (SOLO en una Entrada; vacio
     # en el listado y para un usuario con alcance de recolector)
     shortage_charges: list[InboundShortageChargeResponse] = []
+    # Cobro del faltante v2, C3: "live" (columnas y algun cobro vivo del ultimo
+    # lote), "annulled" (columnas sin cobro vivo) o null (sin columnas). Solo en
+    # las respuestas de UNA Entrada, como `shortage_charges`.
+    shortage_charge_status: Optional[Literal["live", "annulled"]] = None
     # v1.6 C1: contado vivo por persona (todos los lotes); mismo alcance que
     # shortage_charges (solo en una Entrada, vacio con alcance)
     live_shortage_cash: list[InboundLiveShortageCash] = []

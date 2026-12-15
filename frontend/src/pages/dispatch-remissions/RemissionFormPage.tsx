@@ -133,7 +133,8 @@ export default function RemissionFormPage() {
   const { data: companies } = useBillingCompanies();
   const canViewDrivers = hasPermission("config.view_fleet");
   const canManageDrivers = hasPermission("config.manage_fleet");
-  const { data: driversData } = useDrivers();
+  // Sin `config.view_fleet` no se pide el catálogo: el servidor lo niega con 403.
+  const { data: driversData } = useDrivers(false, canViewDrivers);
   const nextNumber = useNextRemissionNumber(!isEdit);
   const pending = usePendingRemissionSales({ limit: 500 }, !!saleId);
   const sale = saleId ? pending.data?.items.find((s) => s.id === saleId) : undefined;
@@ -303,8 +304,14 @@ export default function RemissionFormPage() {
 
   const fromPlate = (s: PlateSuggestion): Partial<Header> => ({
     // El conductor del catalogo solo si sigue activo (el servidor manda null si no) y si este
-    // usuario ve el catalogo; si no, quedan las copias de texto.
-    driver_id: canViewDrivers && s.driver_id && drivers.some((d) => d.id === s.driver_id) ? s.driver_id : "",
+    // usuario ve el catalogo; si no, quedan las copias de texto. Sin la flota no se puede
+    // verificar el catalogo: se conserva el conductor solo si es el mismo que ya tiene la
+    // remision, para que «Usar» no le quite un conductor del catalogo que no puede volver a elegir.
+    driver_id:
+      s.driver_id
+      && (canViewDrivers ? drivers.some((d) => d.id === s.driver_id) : s.driver_id === header.driver_id)
+        ? s.driver_id
+        : "",
     driver_name: s.driver_name ?? "",
     driver_document: s.driver_document ?? "",
     driver_phone: s.driver_phone ?? "",
@@ -518,6 +525,20 @@ export default function RemissionFormPage() {
                   </>
                 )}
               </div>
+            </div>
+          )}
+          {!canViewDrivers && header.driver_id && (
+            // Conductor del catálogo y sin permiso para verlo: el nombre es la copia de la remisión,
+            // de solo lectura. Guardar conserva el conductor (driver_id viaja igual).
+            <div className="space-y-1 sm:col-span-2">
+              <Label htmlFor="remission-driver-readonly">Conductor</Label>
+              <Input
+                id="remission-driver-readonly"
+                value={header.driver_name || "Conductor del catálogo"}
+                readOnly
+                disabled
+              />
+              <p className="text-xs text-slate-500">Del catálogo de conductores; lo cambia quien tenga acceso a la flota.</p>
             </div>
           )}
           {!header.driver_id && (
