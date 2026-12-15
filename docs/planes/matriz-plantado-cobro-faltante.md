@@ -56,3 +56,11 @@ Dirección peligrosa = un test que debía caer y no cayó.
 | PF15 | La casilla se ofrece aunque haya `liveCash` | «PF15: con contado vivo la fila no ofrece la casilla» |
 | PF16 | `reviveShortage` lanza sin `cashAccount` | «PF16: el borrador viejo se recupera» |
 | PF17 | (C1 de QA 1) la fila lee el contado vivo del lote (`shortage_charges[].cash_status`) en vez de `live_shortage_cash` por persona | «C1 (a): … siguen con «Ya cobrado de contado»» y «C1 (b): al volver a elegir al conductor la casilla NO aparece» |
+
+## Adenda 1 (sugerencia de QA 1, commiteada antes del plantado de la pantalla)
+
+El caso del borde que ya tenía el e2e (pesado 100, repartido 100,5, base $10,01 → |disc| 0,5 × 10,01 = 5,005) NO distingue el BigInt del flotante: en flotante, 0,5 × 10,01 × 100 da 500,5 exacto y `Math.round` lo sube igual a 501. Medido con node antes de escribir esta adenda. Por eso el e2e suma un caso que sí discrimina, en la misma página de EB: repartido 100,009 con base $15. |disc| 0,009 × 15 = 0,135. Exacto HALF_UP da $0,14; en flotante, 0,009 × 15 × 100 = 13,4999… y `Math.round` da $0,13. Después el e2e vuelve a los valores del borde original.
+
+| # | Defecto plantado | Debe caer (check del e2e) |
+|---|---|---|
+| PF18 | `lineShortageCents` en flotante: `Math.round(Math.abs(disc) * refPrice * 100)` en vez del BigInt | «C1: el sugerido de 0,009 kg × $15 es $0,14 (el flotante da $0,13)». El borde .xx5 de $5,01 NO cae (control: confirma que ese caso no discriminaba). |
