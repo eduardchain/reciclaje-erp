@@ -134,7 +134,7 @@ export default function RemissionsPage() {
         <div className="flex flex-col sm:flex-row flex-wrap gap-2 w-full sm:w-auto">
           {hasPermission("dispatch_remissions.configure") && (
             <Button variant="outline" onClick={() => navigate(ROUTES.DISPATCH_REMISSION_CATALOGS)} className="w-full sm:w-auto">
-              <Settings className="h-4 w-4 mr-2" /> Destinos y empresas
+              <Settings className="h-4 w-4 mr-2" /> Configuración de remisiones
             </Button>
           )}
           {canManage && (

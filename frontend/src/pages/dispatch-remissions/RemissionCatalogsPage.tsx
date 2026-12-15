@@ -16,12 +16,15 @@ import { SearchInput } from "@/components/shared/SearchInput";
 import {
   useBillingCompanies,
   useDestinations,
+  usePrintProducts,
   useSaveCompany,
   useSaveDestination,
+  useSavePrintProduct,
 } from "@/hooks/useDispatchRemissions";
 import { ROUTES } from "@/utils/constants";
 import { formatCurrency, formatWeight } from "@/utils/formatters";
-import type { BillingCompany, DeliveryDestination } from "@/types/dispatch-remission";
+import type { BillingCompany, DeliveryDestination, PrintProduct } from "@/types/dispatch-remission";
+import { entitySearchScore } from "@/utils/searchMatch";
 
 const EMPTY_DESTINATION = {
   short_name: "", legal_name: "", nit: "", dv: "", address: "", city: "",
@@ -57,7 +60,7 @@ const editCompany = (c: BillingCompany): CompanyDraft => ({
 const text = (v: string) => v.trim() || null;
 const amount = (v: number) => (v > 0 ? v : null);
 
-/** Destinos y empresas que facturan las remisiones de despacho. */
+/** Configuracion de remisiones: empresas que facturan, destinos y productos del impreso. */
 export default function RemissionCatalogsPage() {
   const navigate = useNavigate();
   const { data: destinations } = useDestinations(true);
@@ -67,6 +70,10 @@ export default function RemissionCatalogsPage() {
   const [destination, setDestination] = useState<DestinationDraft | null>(null);
   const [company, setCompany] = useState<CompanyDraft | null>(null);
   const [search, setSearch] = useState("");
+  const { data: printProducts } = usePrintProducts(true);
+  const savePrintProduct = useSavePrintProduct();
+  const [product, setProduct] = useState<{ id: string | null; name: string; is_active: boolean } | null>(null);
+  const [productSearch, setProductSearch] = useState("");
 
   const rule = destination
     ? [destination.df_base_kg, destination.df_threshold_kg, ...(destination.rateHidden ? [] : [destination.df_rate_per_kg])]
@@ -112,6 +119,20 @@ export default function RemissionCatalogsPage() {
     );
   };
 
+  const submitProduct = () => {
+    if (!product) return;
+    const { id, name, is_active } = product;
+    savePrintProduct.mutate(
+      { id, data: { name: name.trim(), ...(id ? { is_active } : {}) } },
+      { onSuccess: () => setProduct(null) },
+    );
+  };
+
+  const productTerm = productSearch.trim();
+  const shownProducts: PrintProduct[] = (printProducts ?? []).filter(
+    (p) => !productTerm || entitySearchScore(p.name, productTerm) > 0,
+  );
+
   const needle = search.trim().toLowerCase();
   const shown = (destinations ?? []).filter(
     (d) => !needle || `${d.short_name} ${d.legal_name} ${d.city ?? ""}`.toLowerCase().includes(needle),
@@ -119,7 +140,7 @@ export default function RemissionCatalogsPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Destinos y empresas" description="Lo que sale impreso en las remisiones de despacho">
+      <PageHeader title="Configuración de remisiones" description="Lo que sale impreso en las remisiones de despacho">
         <Button variant="outline" onClick={() => navigate(ROUTES.DISPATCH_REMISSIONS)} className="w-full sm:w-auto">
           <ArrowLeft className="h-4 w-4 mr-2" /> Volver
         </Button>
@@ -191,6 +212,73 @@ export default function RemissionCatalogsPage() {
           ))}
         </CardContent>
       </Card>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between gap-2">
+          <CardTitle className="text-base">Productos del impreso ({printProducts?.filter((p) => p.is_active).length ?? 0})</CardTitle>
+          <Button size="sm" onClick={() => setProduct({ id: null, name: "", is_active: true })}>
+            <Plus className="h-4 w-4 mr-1" /> Nuevo
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <p className="text-sm text-slate-500">
+            Se sugieren en «En el impreso» de cada renglón. El renglón guarda el texto: renombrar o desactivar un producto no cambia las remisiones ya hechas.
+          </p>
+          <SearchInput value={productSearch} onChange={setProductSearch} placeholder="Buscar producto…" />
+          {printProducts?.length === 0 && (
+            <p className="text-sm text-slate-500">Sin productos: «En el impreso» se escribe a mano.</p>
+          )}
+          {shownProducts.map((p) => (
+            <div
+              key={p.id}
+              className="flex items-center justify-between gap-2 rounded-md border border-slate-200 p-2 text-sm"
+              data-testid="print-product-row"
+            >
+              <p className="font-medium break-words min-w-0">{p.name}</p>
+              <div className="flex items-center gap-2">
+                {!p.is_active && <Badge variant="secondary">Inactivo</Badge>}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Editar ${p.name}`}
+                  onClick={() => setProduct({ id: p.id, name: p.name, is_active: p.is_active })}
+                >
+                  <Pencil className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      <Dialog open={!!product} onOpenChange={(open) => !open && setProduct(null)}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{product?.id ? "Editar producto" : "Nuevo producto"}</DialogTitle></DialogHeader>
+          {product && (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <Label htmlFor="print-product-name">Nombre *</Label>
+                <Input
+                  id="print-product-name"
+                  value={product.name}
+                  maxLength={150}
+                  onChange={(e) => setProduct({ ...product, name: e.target.value })}
+                />
+              </div>
+              {product.id && (
+                <label className="flex items-center gap-2 text-sm">
+                  <Switch checked={product.is_active} onCheckedChange={(v) => setProduct({ ...product, is_active: v })} />
+                  Activo
+                </label>
+              )}
+            </div>
+          )}
+          <DialogFooter className="flex-col sm:flex-row gap-2">
+            <Button variant="outline" onClick={() => setProduct(null)} className="w-full sm:w-auto">Cancelar</Button>
+            <Button onClick={submitProduct} disabled={!product?.name.trim() || savePrintProduct.isPending} className="w-full sm:w-auto">Guardar</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!company} onOpenChange={(open) => !open && setCompany(null)}>
         <DialogContent>

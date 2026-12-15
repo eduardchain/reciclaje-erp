@@ -44,6 +44,10 @@ from app.schemas.dispatch_remission import (
     PendingSaleItem,
     PendingSalesResponse,
     PlatesResponse,
+    PrintProductCreate,
+    PrintProductResponse,
+    PrintProductUpdate,
+    PrintSuggestionsResponse,
     RemissionAnnulRequest,
     RemissionCreate,
     RemissionDoubleEntryResponse,
@@ -242,6 +246,42 @@ def list_plates(
 ):
     """Placas ya usadas con el conductor y el tipo de su ultima remision (entrega A)."""
     return PlatesResponse(query_key=plate_key(q), items=service.plates(db, context["organization_id"], q))
+
+
+# ---------------------------------------------- productos del impreso (entrega B)
+
+@router.get("/print-products", response_model=list[PrintProductResponse])
+def list_print_products(
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW)),
+    include_inactive: bool = Query(False),
+):
+    return service.list_print_products(db, context["organization_id"], include_inactive)
+
+
+@router.post("/print-products", response_model=PrintProductResponse, status_code=status.HTTP_201_CREATED)
+def create_print_product(
+    payload: PrintProductCreate,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(CONFIGURE)),
+):
+    return service.create_print_product(db, context["organization_id"], payload)
+
+
+@router.patch("/print-products/{product_id}", response_model=PrintProductResponse)
+def update_print_product(
+    product_id: UUID,
+    payload: PrintProductUpdate,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(CONFIGURE)),
+):
+    return service.update_print_product(db, context["organization_id"], product_id, payload)
+
+
+@router.get("/print-suggestions", response_model=PrintSuggestionsResponse)
+def get_print_suggestions(db: Session = Depends(get_db), context=Depends(require_permission(VIEW))):
+    """Material -> el ultimo texto impreso con ese material (lo propone el formulario)."""
+    return PrintSuggestionsResponse(items=service.print_suggestions(db, context["organization_id"]))
 
 
 @router.get("/in-transit", response_model=InTransitResponse, response_model_exclude_unset=True)
