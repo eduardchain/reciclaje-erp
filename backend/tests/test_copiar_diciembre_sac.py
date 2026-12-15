@@ -12,8 +12,10 @@ import importlib.util
 import json
 import pathlib
 import sys
+import time
 import uuid
 from copy import deepcopy
+from datetime import datetime
 
 import pytest
 
@@ -908,7 +910,9 @@ class TestCredenciales:
 # ============================================================================
 
 ARCHIVADO = "2026-12-14T18:30:00-05:00"
+LEIDO_DESDE = "2026-12-14T19:20:00-05:00"   # comienzo de la lectura (adenda 2, H-G7-1)
 LEIDO = "2026-12-14T19:30:00-05:00"
+DURANTE_LEER = "2026-12-14T19:25:00-05:00"  # entre leido_desde y leido_en
 ANTES_LEER = "2026-12-14T19:13:51-05:00"   # entre el archivado y la lectura
 DESPUES_LEER = "2026-12-14T19:45:00-05:00"
 ANTES_ARCHIVAR = "2026-12-14T10:00:00-05:00"
@@ -927,7 +931,7 @@ def _volcado_g7(**extra_docs):
     docs = {"entrada": [E_DIC], "traslado": [T_DIC], "transformacion": [], "salida_control": []}
     for tipo, lista in extra_docs.items():
         docs[tipo] = docs[tipo] + lista
-    return {"desde": DESDE, "leido_en": LEIDO, "documentos": docs}
+    return {"desde": DESDE, "leido_desde": LEIDO_DESDE, "leido_en": LEIDO, "documentos": docs}
 
 
 def _listas_g7(entradas=(), traslados=(), transformaciones=(), salidas=(), compras=(), movs=(), ajustes=(),
@@ -1023,7 +1027,7 @@ class TestG7Hijos:
     def test_t7_hijo_de_copiado_creado_despues_de_leer_es_falla(self):
         p = dict(COMPRA_HIJA, id="p-tarde", created_at=DESPUES_LEER)
         g = _g7(_volcado_g7(), _listas_g7(compras=[p]))
-        assert len(g.fallas) == 1 and "despues de la lectura del volcado" in g.fallas[0]
+        assert len(g.fallas) == 1 and "lectura del volcado" in g.fallas[0]
         assert g.declaradas == []
 
     def test_t8_ruta_sin_regla_es_falla(self):
@@ -1046,3 +1050,48 @@ class TestG7Hijos:
         assert g.fallas == []
         assert f"RESULTADO: {len(g.fallas)} fallas" == "RESULTADO: 0 fallas"
         assert any("p-400" in d for d in g.declaradas)
+
+
+class TestG7LeidoDesde:
+    """Adenda 2 de la matriz (H-G7-1 de QA 2): G7 corta por el COMIENZO de la lectura."""
+
+    def test_t12_hijo_creado_durante_la_lectura_falla(self):
+        hija = {**COMPRA_HIJA, "created_at": DURANTE_LEER}
+        g = _g7(_volcado_g7(), _listas_g7(compras=[hija]))
+        assert g.declaradas == []
+        assert len(g.fallas) == 1
+        assert "p-400" in g.fallas[0] and "despues del inicio de la lectura del volcado" in g.fallas[0]
+        assert "leido_desde" in g.fallas[0]
+
+    def test_t13_volcado_viejo_sin_leido_desde_corta_por_leido_en_y_lo_dice(self):
+        viejo = {k: v for k, v in _volcado_g7().items() if k != "leido_desde"}
+        hija = {**COMPRA_HIJA, "created_at": DURANTE_LEER}
+        g = _g7(viejo, _listas_g7(compras=[hija]))
+        assert g.fallas == [] and len(g.declaradas) == 1 and "p-400" in g.declaradas[0]
+        assert "volcado sin leido_desde: corte por leido_en" in "\n".join(g.lineas)
+
+    def test_t13_con_leido_desde_no_dice_el_respaldo(self):
+        g = _g7(_volcado_g7(), _listas_g7(compras=[COMPRA_HIJA]))
+        assert "volcado sin leido_desde" not in "\n".join(g.lineas)
+
+    def test_t14_leer_estampa_leido_desde_antes_del_primer_get(self):
+        instantes = []
+
+        class Lectura:
+            org_id = None
+
+            def get(self, path, params=None):
+                time.sleep(0.002)
+                instantes.append(datetime.now(C.ZONA))
+                time.sleep(0.002)
+                if path == "/kg-ledger/accounts":
+                    return []
+                if path.startswith("/reports/"):
+                    return {}
+                return {"items": [], "total": 0}
+
+        volcado, _ = C.Lector(Lectura(), ORIGEN, DESDE).leer()
+        assert instantes
+        desde, en = C.instante(volcado["leido_desde"]), C.instante(volcado["leido_en"])
+        assert desde < min(instantes)
+        assert max(instantes) < en

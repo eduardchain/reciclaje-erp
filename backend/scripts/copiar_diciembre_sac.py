@@ -671,6 +671,8 @@ class Lector:
     def leer(self) -> tuple[dict, dict]:
         api, desde = self.api, self.desde
         api.org_id = self.origen_id
+        # Antes del primer GET: lo creado desde aqui puede no estar en el volcado (G7 corta por esto).
+        leido_desde = datetime.now(ZONA).isoformat()
         listas = {
             "entrada": listar(api, "/inbound-orders"),
             "traslado": listar(api, "/transfers"),
@@ -760,6 +762,7 @@ class Lector:
             "version": VERSION,
             "origen": {"id": self.origen_id},
             "desde": desde,
+            "leido_desde": leido_desde,
             "leido_en": datetime.now(ZONA).isoformat(),
             "seleccion": seleccion,
             "documentos": detalle,
@@ -1659,11 +1662,17 @@ class Gate:
     def g7(self, listas: dict[str, list[dict]], archivado: datetime):
         """Lo creado en la archivada despues del archivado. Se EXIME (y se declara, nunca va a
         fallas) solo lo que nace de un documento COPIADO del volcado, o el documento mismo, y solo si
-        se creo antes de la lectura del volcado (`leido_en`). El origen sale del mismo Clasificador
+        se creo antes de que EMPEZARA la lectura del volcado (`leido_desde`: lo creado durante la
+        lectura puede no estar en el). Un volcado anterior a ese campo corta por `leido_en` y lo dice. El origen sale del mismo Clasificador
         que arma los excluidos, con las listas vivas de la archivada y `elegidos` = el volcado.
         Lo que nace de un documento EXCLUIDO, lo suelto y lo de una ruta sin regla es FALLA."""
         self.log("== G7 creado en la archivada despues del archivado")
-        leido = instante(self.v["leido_en"])
+        if self.v.get("leido_desde"):
+            corte, campo = self.v["leido_desde"], "leido_desde"
+        else:
+            corte, campo = self.v["leido_en"], "leido_en"
+            self.log("  volcado sin leido_desde: corte por leido_en")
+        leido = instante(corte)
         docs = self.v["documentos"]
         clasif = Clasificador(
             self.v["desde"],
@@ -1681,7 +1690,7 @@ class Gate:
                 creados += 1
                 base = f"G7 {ruta} {x.get('id')} creado {x['created_at']}"
                 if instante(x["created_at"]) > leido:
-                    self.falla(f"{base}: creado despues de la lectura del volcado ({self.v['leido_en']})")
+                    self.falla(f"{base}: creado despues del inicio de la lectura del volcado ({campo} {corte})")
                     continue
                 r = self._origen_g7(clasif, salidas, ruta, x)
                 if r and r[0] == "copiado":
