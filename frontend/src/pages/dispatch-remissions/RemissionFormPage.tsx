@@ -133,7 +133,8 @@ export default function RemissionFormPage() {
   const { data: companies } = useBillingCompanies();
   const canViewDrivers = hasPermission("config.view_fleet");
   const canManageDrivers = hasPermission("config.manage_fleet");
-  const { data: driversData } = useDrivers();
+  // Sin `config.view_fleet` no se pide el catálogo: el servidor lo niega con 403.
+  const { data: driversData } = useDrivers(false, canViewDrivers);
   const nextNumber = useNextRemissionNumber(!isEdit);
   const pending = usePendingRemissionSales({ limit: 500 }, !!saleId);
   const sale = saleId ? pending.data?.items.find((s) => s.id === saleId) : undefined;
@@ -518,6 +519,20 @@ export default function RemissionFormPage() {
                   </>
                 )}
               </div>
+            </div>
+          )}
+          {!canViewDrivers && header.driver_id && (
+            // Conductor del catálogo y sin permiso para verlo: el nombre es la copia de la remisión,
+            // de solo lectura. Guardar conserva el conductor (driver_id viaja igual).
+            <div className="space-y-1 sm:col-span-2">
+              <Label htmlFor="remission-driver-readonly">Conductor</Label>
+              <Input
+                id="remission-driver-readonly"
+                value={header.driver_name || "Conductor del catálogo"}
+                readOnly
+                disabled
+              />
+              <p className="text-xs text-slate-500">Del catálogo de conductores; lo cambia quien tenga acceso a la flota.</p>
             </div>
           )}
           {!header.driver_id && (
