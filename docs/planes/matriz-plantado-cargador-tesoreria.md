@@ -87,3 +87,11 @@ Al armar el ensayo encontré que el script no hacía dos cosas de §3.3: consult
 |---|---|---|
 | P45 | `/similar` no se consulta: un tercero nuevo con un parecido `exact` se crea igual | `test_similar_exacto_detiene_y_parecido_se_lista` |
 | P46 | `--plan` no muestra la categoría propuesta ni avisa si la decidida es otra | `test_plan_muestra_propuesta_de_categoria` |
+
+## Adenda 5 (16-dic, hallazgo del ensayo): la sección de caja del balance
+
+En el ensayo, G2a as-of salió en falla con `None` en las cuentas. El script leía `assets["cash"]`, que no existe: la sección del backend se llama `cash_and_bank`. Como faltaba la clave, `_caja` devolvía `{}` sin decir nada. El falso de los tests usaba la misma clave equivocada, así que los tests eran coherentes entre ellos y falsos contra el servidor. Arreglo: la clave sale de una constante que un test compara contra `reports.py`, y si la sección no viene, el script se detiene.
+
+| Fila | Defecto plantado | Cae |
+|---|---|---|
+| P47 | `_caja` lee una sección que el backend no devuelve y da `{}` en silencio | `test_seccion_de_caja_es_la_del_backend` |
