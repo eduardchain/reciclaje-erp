@@ -94,6 +94,48 @@ def _fmt_pct(fraction) -> str:
     return f"{pct:f}".replace(".", ",") + " %"
 
 
+#: Q-84 (plan cobro-faltante D4): firma del cobro del faltante en el
+#: `tp_adjustment_credit` que lo registra. La reversa de la Entrada busca por
+#: (source_type, source_id=Entrada) y la precarga por el ancla del ultimo lote.
+SHORTAGE_CHARGE_SOURCE = "inbound_shortage_charge"
+#: v1.6 D11: firma del cobro de contado (`collection_from_generic`) del
+#: faltante. NO esta en `_OWNER_MODULE`: anularlo en Tesoreria es devolver el
+#: dinero. Desliquidar NO lo anula (D13); el candado lo busca por esta firma.
+SHORTAGE_CASH_SOURCE = "inbound_shortage_cash"
+_CENT = Decimal("0.01")
+
+
+def shortage_value(plan: list) -> Decimal:
+    """Valor del faltante de UNA liquidacion (plan cobro-faltante C1): UNA
+    sola definicion, la usan el tope de O2, la descripcion, el aviso y la
+    respuesta. Σ sobre los materiales con disc < 0 de |disc| x precio de
+    referencia, redondeado a centavos HALF_UP POR MATERIAL — el mismo numero
+    que guarda el `decrease` en `total_value` (Numeric(15,2): PG redondea
+    alejandose de cero, que para un positivo es HALF_UP). No se lee del
+    atributo en memoria del decrease: ahi va sin cuantizar."""
+    total = Decimal("0")
+    for item in plan:
+        disc = item["disc"]
+        if disc < 0:
+            ref = item["payload"].reference_unit_price
+            total += ((-disc) * ref).quantize(_CENT, rounding=ROUND_HALF_UP)
+    return total
+
+
+def _shortage_materials_text(plan: list) -> str:
+    """«1 BAT-G07, 12 kg SCR-SG»: los materiales faltantes, para la
+    descripcion del cobro (D2)."""
+    parts = []
+    for item in plan:
+        disc = item["disc"]
+        if disc < 0:
+            material = item["material"]
+            qty = f"{(-disc).normalize():f}"
+            unit = material.default_unit or "kg"
+            parts.append(f"{qty} {material.code}" if unit == "unidad" else f"{qty} {unit} {material.code}")
+    return ", ".join(parts)
+
+
 class InboundOrderService:
     # ------------------------------------------------------------------ #
     # Create                                                              #
@@ -850,6 +892,51 @@ class InboundOrderService:
                 )
             taxes_by_slot[block.purchase_slot] = block.taxes
 
+        # Q-84 (plan cobro-faltante D1/D3/O2): cobro del faltante a una o varias
+        # personas. Ausente o vacio = camino de hoy. TODO se valida ANTES de
+        # escribir; el tope tambien, porque `shortage_value` es aritmetica pura
+        # sobre el plan (no depende de nada que se escriba despues).
+        shortage_charges: list = []
+        if payload.shortage_charges:
+            from app.services.money_movement import money_movement as mm_service
+
+            seen_tp: set = set()
+            for ch in payload.shortage_charges:
+                if ch.third_party_id in seen_tp:
+                    tp = db.get(ThirdParty, ch.third_party_id)
+                    raise _err(
+                        f"{tp.name if tp else 'Un tercero'} aparece dos veces en el cobro "
+                        "del faltante — consolide en una fila"
+                    )
+                seen_tp.add(ch.third_party_id)
+                tp = self._validate_third_party(db, ch.third_party_id, organization_id)
+                mm_service._validate_accrual_counterpart(
+                    db, tp, organization_id, SHORTAGE_CHARGE_SOURCE
+                )
+                amount = ch.amount.quantize(_CENT, rounding=ROUND_HALF_UP)
+                if amount <= 0:
+                    raise _err(
+                        f"El cobro a {tp.name} es demasiado pequeño: queda en $0 al "
+                        "redondear a centavos"
+                    )
+                cash_account = None
+                if ch.cash_account_id is not None:
+                    cash_account = self._validate_shortage_cash(
+                        db, organization_id, order.id, tp, ch.cash_account_id
+                    )
+                shortage_charges.append((tp, amount, cash_account))
+            # D3: solo hay cobro si hay faltante
+            if not any(item["disc"] < 0 for item in plan):
+                raise _err("Esta Entrada no tiene faltante que cobrar")
+            # O2 (decidido por Daniel): la suma no pasa el valor del faltante
+            value = shortage_value(plan)
+            charged = sum((a for _tp, a, _acc in shortage_charges), Decimal("0"))
+            if charged > value:
+                raise _err(
+                    f"El cobro del faltante suma ${charged:,.2f} y el faltante vale "
+                    f"${value:,.2f} — no se puede cobrar más que el faltante"
+                )
+
         # Defensa dura (QA c, §3.2): la compra viva del puente en el slot s
         # tiene que ser del proveedor que el reparto GUARDADO tenia en s. Si
         # no coinciden, el puente y el reparto se contradicen (no lo produce
@@ -1181,6 +1268,66 @@ class InboundOrderService:
                     f"${ref_price}"
                 )
 
+        # 4b. Cobro del faltante (Q-84 D4): un tp_adjustment_credit/gain por
+        # persona, sin cuenta, fechado en el dia de la liquidacion (D21) y con
+        # la firma de la Entrada. Invariante n6 de #93: sin commit entre las
+        # compras (su MCH) y estos movimientos — la precarga los reconoce por
+        # el MISMO created_at (`last_liquidation_instant`).
+        if shortage_charges:
+            from app.services.money_movement import money_movement as mm_service
+
+            rem = f" (rem. {order.remission_number})" if order.remission_number else ""
+            description = (
+                f"Cobro por faltante — Entrada #{order.order_number}{rem}: "
+                f"{_shortage_materials_text(plan)}"
+            )
+            for tp, amount, cash_account in shortage_charges:
+                mov = mm_service._create_movement(
+                    db=db,
+                    organization_id=organization_id,
+                    movement_type="tp_adjustment_credit",
+                    amount=amount,
+                    account_id=None,
+                    date=liq_dt,
+                    description=description,
+                    user_id=user_id,
+                    third_party_id=tp.id,
+                    source_type=SHORTAGE_CHARGE_SOURCE,
+                    source_id=order.id,
+                    warehouse_id=order.warehouse_id,
+                )
+                mov.adjustment_class = "gain"
+                tp.current_balance += amount
+                warnings.append(f"Se le cobró ${amount:,.2f} a {tp.name} por el faltante")
+                # v1.6 D11/D16: el contado DESPUES de su cobro, en el mismo
+                # commit (commit=False: flush sin commit, C1 de QA 1)
+                if cash_account is not None:
+                    from app.schemas.money_movement import GenericCollectionCreate
+
+                    mm_service.collect_from_generic(
+                        db,
+                        GenericCollectionCreate(
+                            third_party_id=tp.id,
+                            amount=amount,
+                            account_id=cash_account.id,
+                            date=liq_dt,
+                            description=(
+                                f"Cobro de contado del faltante — Entrada "
+                                f"#{order.order_number}{rem}"
+                            ),
+                        ),
+                        organization_id,
+                        user_id,
+                        commit=False,
+                        source_type=SHORTAGE_CASH_SOURCE,
+                        source_id=order.id,
+                        warehouse_id=order.warehouse_id,
+                    )
+                    warnings.append(
+                        f"Se le cobró de contado ${amount:,.2f} a {tp.name} "
+                        f"(cuenta {cash_account.name})"
+                    )
+
         # 5. Comision del recolector (D11): UNA por entrada, gasto causado
         if payload.collector_commission is not None:
             self._apply_entrada_collector_commission(
@@ -1308,7 +1455,88 @@ class InboundOrderService:
                 if collector_tp:
                     collector_tp.current_balance += mov.amount
 
+        # 4. Anular el cobro del faltante de ESTA Entrada (Q-84 D5, C2: el
+        # filtro por source_id separa dos Entradas). Solo confirmed: uno ya
+        # condonado en Tesoreria (D5b) no se revierte dos veces. El signo vive
+        # en _reverse_effects (#116 D4), no se resta a mano.
+        from app.services.money_movement import money_movement as mm_service
+
+        charges = db.scalars(
+            select(MoneyMovement).where(
+                MoneyMovement.organization_id == organization_id,
+                MoneyMovement.movement_type == "tp_adjustment_credit",
+                MoneyMovement.source_type == SHORTAGE_CHARGE_SOURCE,
+                MoneyMovement.source_id == order.id,
+                MoneyMovement.status == "confirmed",
+            )
+        ).all()
+        for mov in charges:
+            mm_service._reverse_effects(db, mov)
+            mov.status = "annulled"
+            mov.annulled_at = datetime.now(timezone.utc)
+            mov.annulled_by = user_id
+            mov.annulled_reason = f"Reversa liquidacion entrada #{order.order_number}"
+
+        # v1.6 D13: el contado NO se anula (el dinero entro a la caja, #16/#63,
+        # precedente #93 supplier_payments). Queda a favor de la persona, y se
+        # avisa en la respuesta HTTP (#100 D4d).
+        cash_rows = db.execute(
+            select(MoneyMovement.amount, ThirdParty.name)
+            .join(ThirdParty, MoneyMovement.third_party_id == ThirdParty.id)
+            .where(
+                MoneyMovement.organization_id == organization_id,
+                MoneyMovement.movement_type == "collection_from_generic",
+                MoneyMovement.source_type == SHORTAGE_CASH_SOURCE,
+                MoneyMovement.source_id == order.id,
+                MoneyMovement.status == "confirmed",
+            )
+            .order_by(MoneyMovement.movement_number)
+        ).all()
+        for amount, name in cash_rows:
+            warnings.append(
+                f"El cobro de contado de ${amount:,.2f} a {name} sigue vivo y queda a su "
+                "favor. Si se le devuelve el dinero, anúlelo en Tesorería"
+            )
+
         return warnings
+
+    def _validate_shortage_cash(
+        self, db: Session, organization_id: UUID, order_id: UUID, tp, account_id: UUID
+    ):
+        """v1.6 D12/D14/D13: el contado de un cobro del faltante, validado ANTES
+        de escribir. Persona `generic` (el mismo predicado que exige
+        `collect_from_generic`), cuenta de la org y activa (422 propio, N1), y
+        candado anti doble cobro: un contado VIVO de esta Entrada a esta persona
+        (quedo a su favor al desliquidar) da 422 con el monto."""
+        from app.services.third_party import third_party as tp_service
+
+        if not tp_service.has_behavior_type(db, tp.id, ["generic"]):
+            raise _err(
+                f"A {tp.name} no se le puede registrar el cobro de contado aquí: no es "
+                "tercero genérico. Cóbrele sin contado y registre el pago en Tesorería"
+            )
+        account = db.get(MoneyAccount, account_id)
+        if not account or account.organization_id != organization_id:
+            raise _err("Cuenta de dinero no encontrada", status.HTTP_404_NOT_FOUND)
+        if not account.is_active:
+            raise _err(f"La cuenta '{account.name}' esta inactiva")
+        alive = db.scalar(
+            select(func.coalesce(func.sum(MoneyMovement.amount), 0)).where(
+                MoneyMovement.organization_id == organization_id,
+                MoneyMovement.movement_type == "collection_from_generic",
+                MoneyMovement.source_type == SHORTAGE_CASH_SOURCE,
+                MoneyMovement.source_id == order_id,
+                MoneyMovement.third_party_id == tp.id,
+                MoneyMovement.status == "confirmed",
+            )
+        )
+        if alive and alive > 0:
+            raise _err(
+                f"A {tp.name} ya se le cobró de contado ${alive:,.2f} por esta Entrada "
+                "(quedó a su favor al revertir). Cóbrele sin contado, o anule ese cobro "
+                "en Tesorería primero"
+            )
+        return account
 
     def _apply_entrada_collector_commission(
         self, db: Session, order: InboundOrder, cc, organization_id: UUID,
@@ -2622,24 +2850,14 @@ class InboundOrderService:
         list[(DocumentTax, nombre de la entidad)])}; una compra nunca
         liquidada queda con las dos listas vacias.
         """
-        from sqlalchemy import func
         from app.models.document_tax import DocumentTax
-        from app.models.material_cost_history import MaterialCostHistory
         from app.models.purchase_retention import PurchaseRetention
 
         ids = list(set(purchase_ids))
         out: dict = {pid: ([], []) for pid in ids}
         if not ids:
             return out
-        last = dict(db.execute(
-            select(MaterialCostHistory.source_id, func.max(MaterialCostHistory.created_at))
-            .where(
-                MaterialCostHistory.organization_id == organization_id,
-                MaterialCostHistory.source_type == "purchase_liquidation",
-                MaterialCostHistory.source_id.in_(ids),
-            )
-            .group_by(MaterialCostHistory.source_id)
-        ).all())
+        last = self.last_liquidation_instant(db, organization_id, ids)
         if not last:
             return out
         for ret in db.execute(
@@ -2661,6 +2879,116 @@ class InboundOrderService:
             if tax.created_at == last[tax.purchase_id]:
                 out[tax.purchase_id][1].append((tax, name))
         return out
+
+    @staticmethod
+    def last_liquidation_instant(db: Session, organization_id: UUID, purchase_ids) -> dict:
+        """El ancla de la ULTIMA liquidacion de cada compra (plan cobro-faltante
+        C3): {purchase_id: created_at del ultimo MCH `purchase_liquidation`}.
+        UNA sola definicion, por COMPRA — la leen `last_liquidation_batch`
+        (retenciones e IVA) y `shortage_charges_batch` (que toma el MAXIMO
+        sobre la Entrada). Una compra nunca liquidada no aparece."""
+        from app.models.material_cost_history import MaterialCostHistory
+
+        ids = list(set(purchase_ids))
+        if not ids:
+            return {}
+        return dict(db.execute(
+            select(MaterialCostHistory.source_id, func.max(MaterialCostHistory.created_at))
+            .where(
+                MaterialCostHistory.organization_id == organization_id,
+                MaterialCostHistory.source_type == "purchase_liquidation",
+                MaterialCostHistory.source_id.in_(ids),
+            )
+            .group_by(MaterialCostHistory.source_id)
+        ).all())
+
+    def shortage_charges_batch(
+        self, db: Session, organization_id: UUID, order_id: UUID
+    ) -> list:
+        """Q-84 D5/D8: los cobros del faltante de la ULTIMA liquidacion de la
+        Entrada, vivos o anulados — los muestra el detalle y los precarga la
+        pantalla al re-liquidar.
+
+        El ancla es el MAXIMO de `last_liquidation_instant` sobre TODAS las
+        compras del puente, incluidas las canceladas al re-liquidar por cambio
+        de slot (C3, R6 de #122): la compra que nace en la ultima liquidacion
+        lleva su MCH con ese instante. Los cobros de esa liquidacion tienen el
+        mismo created_at (misma transaccion, n6). «Los ultimos anulados» no
+        sirve: tras L1 con cobro y L2 sin cobro resucitaria el de L1."""
+        from app.schemas.inbound_order import InboundShortageChargeResponse
+
+        purchase_ids = db.execute(
+            select(InboundOrderPurchase.purchase_id).where(
+                InboundOrderPurchase.inbound_order_id == order_id,
+                InboundOrderPurchase.organization_id == organization_id,
+            )
+        ).scalars().all()
+        instants = self.last_liquidation_instant(db, organization_id, purchase_ids)
+        if not instants:
+            return []
+        anchor = max(instants.values())
+        rows = db.execute(
+            select(MoneyMovement, ThirdParty.name)
+            .join(ThirdParty, MoneyMovement.third_party_id == ThirdParty.id)
+            .where(
+                MoneyMovement.organization_id == organization_id,
+                MoneyMovement.movement_type == "tp_adjustment_credit",
+                MoneyMovement.source_type == SHORTAGE_CHARGE_SOURCE,
+                MoneyMovement.source_id == order_id,
+                MoneyMovement.created_at == anchor,
+            )
+            .order_by(MoneyMovement.movement_number)
+        ).all()
+        # v1.6 D15: el contado de cada cobro, del MISMO lote (mismo created_at)
+        cash = {
+            c.third_party_id: (c, acc_name)
+            for c, acc_name in db.execute(
+                select(MoneyMovement, MoneyAccount.name)
+                .join(MoneyAccount, MoneyMovement.account_id == MoneyAccount.id)
+                .where(
+                    MoneyMovement.organization_id == organization_id,
+                    MoneyMovement.movement_type == "collection_from_generic",
+                    MoneyMovement.source_type == SHORTAGE_CASH_SOURCE,
+                    MoneyMovement.source_id == order_id,
+                    MoneyMovement.created_at == anchor,
+                )
+            ).all()
+        }
+        out = []
+        for m, name in rows:
+            c, acc_name = cash.get(m.third_party_id, (None, None))
+            out.append(InboundShortageChargeResponse(
+                movement_id=m.id,
+                movement_number=m.movement_number,
+                third_party_id=m.third_party_id,
+                third_party_name=name,
+                amount=m.amount,
+                status=m.status,
+                cash_movement_id=c.id if c else None,
+                cash_movement_number=c.movement_number if c else None,
+                cash_account_name=acc_name,
+                cash_status=c.status if c else None,
+            ))
+        return out
+
+    def live_shortage_cash(self, db: Session, organization_id: UUID, order_id: UUID) -> list:
+        """v1.6 C1 de QA 1: el contado VIVO de la Entrada por persona, de TODAS
+        las liquidaciones (el lote de la ultima puede no traerlo: L1 con contado,
+        L2 sin contado). Misma firma y filtro que el candado D13."""
+        from app.schemas.inbound_order import InboundLiveShortageCash
+
+        rows = db.execute(
+            select(MoneyMovement.third_party_id, func.sum(MoneyMovement.amount))
+            .where(
+                MoneyMovement.organization_id == organization_id,
+                MoneyMovement.movement_type == "collection_from_generic",
+                MoneyMovement.source_type == SHORTAGE_CASH_SOURCE,
+                MoneyMovement.source_id == order_id,
+                MoneyMovement.status == "confirmed",
+            )
+            .group_by(MoneyMovement.third_party_id)
+        ).all()
+        return [InboundLiveShortageCash(third_party_id=tp_id, amount=total) for tp_id, total in rows]
 
     def discrepancy_adjustments(
         self, db: Session, organization_id: UUID, order_id: UUID

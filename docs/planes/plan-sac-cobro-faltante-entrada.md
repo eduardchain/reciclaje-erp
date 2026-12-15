@@ -1,4 +1,4 @@
-# Plan: cobrarle el faltante de una Entrada a una o varias personas al liquidarla (Q-84) (v1.4)
+# Plan: cobrarle el faltante de una Entrada a una o varias personas al liquidarla (Q-84) (v1.6)
 
 Pedido de Johana (Q-84): «¿Hay forma de en la misma compra cobrarles?» (reunión del 1-dic, L268–270). Se lo cobra a los trabajadores que contaron mal, «de acuerdo al precio que se compran» (L293). El 14-dic, vía Daniel, lo pidió para «el conductor». Daniel decidió el 14-dic: «Planear ya, construir después». Este plan no se construye hasta que pase el cambio de SAC (paso 2 del corte, Coder 2), porque ese script usa la liquidación de la Entrada.
 
@@ -13,6 +13,10 @@ Nivel: **lógica**.
 **v1.3 (adenda):** Daniel decidió el 14-dic sumar crear personas desde la tarjeta, porque el faltante se cobra **al conductor y a los ayudantes en partes iguales** (Q-84, ea2c383) y en SAC no existen como terceros. Se agrega D9 (§2), el diálogo en §4, el reparto automático en partes iguales en D2, T16 y las filas P16 y PF6–PF11. Sin cambios en el backend.
 
 **v1.4:** condición C1 del GO de QA 1 sobre la v1.3 (`plan_v1.3_veredicto.md`, sha256 1eaed04e…f4aa). El reparto automático sigue también al valor del faltante; la precarga llega con el reparto apagado y el borrador guarda si estaba encendido. Se suman PF12 y PF13, y la nota N1: el botón exige además `third_parties.view`, y E-sin-permiso usa el rol de sistema «liquidador». No cambia ninguna decisión de Daniel.
+
+**v1.5 (delta):** Daniel decidió el 14-dic (18:50, vía Coordinador) cómo se paga el cobro: queda como cuenta por cobrar a cada persona (D4, sin cambio) y se paga después en Tesorería, **o de contado en la misma liquidación**. Ese contado es el §10 nuevo, y responde los cuatro puntos de QA 1. Daniel eligió entregar el cobro y el contado juntos. Las secciones §1–§9 no cambian.
+
+**v1.6:** condiciones C1–C3 y notas N1–N2 del GO de QA 1 sobre la v1.5 (`plan_v1.5_veredicto.md`, sha256 4410ea85…3c1c). QA 1 eligió la **opción A** de D11. Se suman T25, P25 y la regla de las dirigidas del contado; la pantalla usa un solo predicado `isGenericThirdParty`. No cambia ninguna decisión de Daniel.
 
 ## 1. Lo que se leyó y se midió (código y datos, no memoria)
 
@@ -287,3 +291,107 @@ Dirigidas: el grep de la superficie tocada (`liquidate`, `_revert_entrada_liquid
 - Cobrar en una Entrada Willard.
 - Descontarlo de la nómina: el saldo queda por cobrar y se cruza con los flujos de siempre.
 - Amarrar conductores a terceros (O1-B).
+
+## 10. Delta v1.5: cobrado de contado en la misma liquidación
+
+Daniel, 14-dic (vía Coordinador): «o pagan de contado ahí mismo». La nómina no se pidió y queda fuera.
+
+**D10. El contado es por persona y por el monto entero de su cobro.**
+- `InboundShortageCharge` gana `cash_account_id: Optional[UUID] = None`. Ausente = el cobro queda como cuenta por cobrar, que es el camino de v1.4, byte a byte.
+- El monto del contado **no viaja**: es el monto del cobro de esa persona, ya cuantizado. Así no se puede desalinear del cobro, igual que `supplier_payments` paga el neto (#93).
+- Un contado parcial no se ofrece. El resto se cobra después en Tesorería.
+
+**D11. Cómo se escribe, dentro del único commit (punto 2 de QA 1).**
+- En el paso 4b, justo después del `tp_adjustment_credit` de esa persona, se crea un `collection_from_generic`:
+  - con la cuenta elegida y el tercero;
+  - fecha `liq_dt`;
+  - firma `source_type='inbound_shortage_cash'`, `source_id=order.id`;
+  - `warehouse_id` de la Entrada;
+  - descripción «Cobro de contado del faltante — Entrada #N (rem. X)».
+- Efectos: cuenta +monto, persona −monto. La persona queda en 0 por ese cobro.
+- **Cómo, sin llamar a `collect_from_generic` tal cual (ese commitea):**
+  - **Propuesta, opción A:** `collect_from_generic` gana kwargs keyword-only `commit: bool = True`, `source_type=None`, `source_id=None` y `warehouse_id=None`, el patrón #20/#75 que ya usó `create_tp_transfer` en remisiones fase 4. Con `commit=False` hace `flush` sin `refresh` y la Entrada hace el único commit. Ningún llamador previo pasa esos kwargs, así que su comportamiento queda byte a byte. Ventaja: las dos líneas de efectos y el chequeo `generic` viven en un solo lugar.
+  - **Opción B:** `_create_movement` con los efectos a mano en el servicio de la Entrada, como el accrual del recolector. Repite las dos líneas de efectos de `collect_from_generic`.
+  - Las dos dan el mismo resultado. **Decidido (QA 1, GO de la v1.5): opción A.**
+  - **C1 de QA 1:** con `commit=False`, `collect_from_generic` NO commitea ni refresca; el único commit es el de la Entrada. Lo prueba T25 (una falla forzada después del contado no deja nada escrito) y lo planta P25. Con `commit=True` (sin los kwargs) queda byte a byte; lo sostienen `test_api_money_movements.py` y `test_integration_05_treasury.py`, que entran a las dirigidas.
+- **La terna de signos no se toca.** `collection_from_generic` ya está en los dos mapas de tercero (−1), en los de cuenta (+1), en INFLOW (cash flow), en `_reverse_effects` y en el as-of. Lo nuevo es solo la firma.
+
+**D12. La persona que no es `generic` (punto 1 de QA 1).**
+- El contado solo existe para personas con behavior `generic`, por el mismo predicado del servidor: `has_behavior_type(db, tp.id, ["generic"])`, el de `_validate_third_party(require_behavior=["generic"])`. «Empleados» lo es, así que la persona creada desde la tarjeta (D9) siempre puede pagar de contado.
+- **Servidor, antes de escribir:** `cash_account_id` en un cobro a una persona no `generic` da **422**: «A {nombre} no se le puede registrar el cobro de contado aquí: no es tercero genérico. Cóbrele sin contado y registre el pago en Tesorería». Nada se escribe.
+- **Pantalla:** la casilla «Cobrado de contado» solo aparece si la persona elegida tiene una categoría `generic`, leída del listado de terceros. Sin la casilla, el 422 del servidor es la red.
+  - **C3 de QA 1, un solo predicado:** `isGenericThirdParty` en `utils/accrualThirdParties.ts`, junto a `isProvisionThirdParty` (cualquiera de sus categorías con `behavior_type === "generic"`). Lo usan la casilla y cualquier otro lugar de la tarjeta que pregunte lo mismo; nadie lo copia. PF14 lo planta.
+- **Cómo se le cobra después en Tesorería a quien no es `generic`.** El cobro deja su saldo positivo (nos debe). Por su categoría:
+  - **Cliente** (`customer`): «Cobro a Cliente» (`collection_from_client`, cuenta +, cliente −).
+  - **Proveedor de material o servicio:** no hay un tipo de caja que baje su saldo. El saldo positivo funciona como anticipo y **se descuenta solo al liquidar su próxima compra** (#11). Si se quiere cerrar antes, un cruce entre terceros.
+  - **Otro** (inversionista, etc.): cruce entre terceros.
+  - Si a esa persona se le cobra seguido, lo práctico es darle también la categoría «Empleados». Eso lo decide quien la administra; el plan no lo fuerza.
+- **Costo declarado:** el contado queda solo para empleados (generic). Medido el 14-dic (`03_lectura_categorias_roles.log`): los 69 «Empleados» de SAC son generic, sin otra categoría, y YAIR y JINNER están entre ellos.
+
+**D13. Desliquidar y anular: el contado NO se anula (punto 3 de QA 1; precedente #93 `supplier_payments`).**
+- `_revert_entrada_liquidation` anula el cobro (paso 4 de D5) y **no toca el contado**. El dinero entró a la caja: «Liquidación ≠ Pago» (#16/#63).
+- Efecto: la persona queda con saldo NEGATIVO por ese monto, a su favor. Si se re-liquida cobrándole otra vez SIN contado, su saldo vuelve a 0 solo, porque el contado viejo lo cubre.
+- Desliquidar y anular devuelven un **aviso por persona en la respuesta HTTP**: «El cobro de contado de $X a {nombre} sigue vivo y queda a su favor. Si se le devuelve el dinero, anúlelo en Tesorería».
+- **Candado anti doble cobro.** Re-liquidar con `cash_account_id` para una persona que ya tiene un contado VIVO firmado con ESTA Entrada da **422**, antes de escribir: «A {nombre} ya se le cobró de contado $X por esta Entrada (quedó a su favor al revertir). Cóbrele sin contado, o anule ese cobro en Tesorería primero». El candado se busca por `(source_type='inbound_shortage_cash', source_id=order.id, third_party_id, status='confirmed')`. Un contado de otra Entrada no bloquea (T20b).
+- **Anular el contado desde Tesorería se permite.** Es devolverle el dinero: `_reverse_effects` le baja la cuenta y le sube el saldo. `_OWNER_MODULE` no lleva `inbound_shortage_cash`. Si después se desliquida, el contado ya anulado no se toca (el filtro es `confirmed`).
+
+**D14. La cuenta (punto 4 de QA 1).**
+- **Antes de escribir, en el servicio:** la cuenta existe y es de la org (si no, 404 «Cuenta de dinero no encontrada»), y está activa (si no, 422 «La cuenta 'X' está inactiva»). Es la misma validación de `supplier_payments`.
+  - **N1 de QA 1:** `_validate_account` de Tesorería da **400** con la cuenta inactiva. El pre-chequeo de la Entrada corre ANTES y da su propio **422** (`_err`, el mismo de `supplier_payments`), así que el 400 de adentro no se alcanza por HTTP. T21 afirma el 422 real.
+- **Cuentas restringidas (#133), en el endpoint, antes de llamar al servicio:** `account_visible(db, org_context, cash_account_id)` en falso da **404**, igual que las rutas por id. El listener `before_flush` sigue siendo la red: sin el chequeo temprano el error saldría como 403 a mitad de la transacción, después de escribir las compras (y con rollback total).
+- **Alcance de recolector (#129):** Ingrid no ve la tarjeta (D6), y el 422 de D6 rechaza `shortage_charges` entero, así que el contado tampoco llega.
+- **La pantalla** ofrece las cuentas activas de `useMoneyAccounts()`, la misma lista del contado a proveedores. Para un restringido esa lista ya viene acotada a sus cuentas.
+
+**D15. Respuesta, detalle, precarga y borrador.**
+- `InboundShortageChargeResponse` gana `cash_movement_id`, `cash_movement_number`, `cash_account_name` y `cash_status`, en null si no hubo contado. Salen del mismo lote: el contado lleva el mismo `created_at` que su cobro (misma transacción, n6).
+- **Detalle de la Entrada:** la sección «Cobros por faltante» suma «Contado: Caja X, #N, estado». Si el contado está vivo y el cobro anulado (después de desliquidar), la sección lo dice: «a favor de la persona».
+- **Precarga al re-liquidar:** los cobros vuelven **sin** la casilla de contado marcada. Si ese contado sigue vivo, la fila muestra «Ya cobrado de contado $X, queda a su favor» y no ofrece la casilla, porque el candado la rechazaría. Si fue anulado en Tesorería, la casilla se ofrece.
+- **Borrador:** cada fila gana `cashAccount: string | null`. Un borrador sin el campo revive sin contado.
+- **Aviso al liquidar:** «Se le cobró de contado $X a {nombre} (cuenta Y)».
+
+**D16. Orden y validación dentro de `liquidate` (sobre §3).**
+1. **Antes de escribir:** lo de §3; por cada fila con contado, `generic` (D12), la cuenta (D14) y el candado (D13).
+2. **Paso 4b, por persona:** primero el cobro y después su contado.
+
+**Tests del delta** (en el mismo archivo `test_sac_cobro_faltante.py`):
+
+| Test | Qué afirma |
+|---|---|
+| T17 | Caso de oro con contado: YAIR 18.000 de contado en Caja. YAIR queda en 0 y la Caja sube 18.000. El `collection_from_generic` lleva la firma, `liq_dt` y la bodega. El P&L del día es el mismo que sin contado (el contado no es resultado). El estado de cuenta de YAIR cumple #55 y **muestra el cobro antes que el contado** (N2 de QA 1). El aviso sale en la respuesta HTTP. |
+| T18 | Persona no `generic` (un proveedor) con contado: 422 con el texto de D12 y nada escrito (5 tablas más el saldo de la cuenta). **Control:** la misma persona sin contado pasa (200). |
+| T19 | Round-trip: liquidar con contado y desliquidar. El cobro queda anulado, el contado vivo y YAIR en −18.000, con el aviso de D13 en la respuesta. Re-liquidar cobrándole sin contado deja a YAIR en 0. #55 se cumple en cada paso. |
+| T20 | Candado: después de desliquidar, re-liquidar con contado para YAIR da 422 con «$18,000» y nada escrito. **Control:** anular el contado en Tesorería y re-liquidar con contado pasa. |
+| T20b | Un contado vivo de OTRA Entrada a la misma persona no bloquea. |
+| T21 | Cuenta: de otra org o inexistente da 404; inactiva da 422; un restringido (#133) con una cuenta no asignada da 404 temprano, con nada escrito y sin el 403 del listener. **Control:** con su cuenta asignada pasa. |
+| T22 | Anular la Entrada con contado: el cobro queda anulado, el contado vivo y el aviso sale. |
+| T23 | El detalle y el PATCH traen los campos del contado (leídos por HTTP). La precarga después de desliquidar trae el contado vivo. |
+| T24 | Contado anulado en Tesorería y después desliquidar: no se revierte dos veces. Cuenta y saldo cuadran. |
+| T25 | (C1 de QA 1) Una falla forzada DESPUÉS del contado (monkeypatch del paso 5, la comisión del recolector, para que lance) da error y **no persiste nada**: ni compras, ni ajustes, ni el cobro, ni el contado; el saldo de la cuenta y el de la persona quedan como antes; la Entrada sigue Revisada. |
+
+**Plantado del delta** (se suma a la matriz §6, que se commitea antes de plantar):
+
+| # | Defecto plantado | Debe caer |
+|---|---|---|
+| P17 | El contado resta de la cuenta en vez de sumar | T17 |
+| P18 | Sin el chequeo `generic` de D12 | T18 (nace el contado a un proveedor) |
+| P19 | Sin candado | T20 |
+| P20 | Candado sin `source_id == order.id` | T20b |
+| P21 | El candado cuenta también los contados anulados | T20 (control) |
+| P22 | Desliquidar anula también el contado | T19 y T22 |
+| P23 | Sin `account_visible` temprano | T21 (sale 403 del listener, no 404) |
+| P24 | Contado fechado con `order.date` | T17 |
+| P25 | (C1) `collect_from_generic` con `commit=False` que igual commitea | T25 (solo T25) |
+| PF14 | `isGenericThirdParty` devuelve verdadero para cualquier tercero (la casilla se ofrece a una persona no generic) | e2e E-contado |
+| PF15 | La casilla se ofrece con un contado vivo en la precarga | e2e E-contado |
+| PF16 | El borrador sin `cashAccount` revienta | e2e E-contado |
+
+**e2e del delta (1440 y 390): E-contado.**
+- Tres personas creadas desde la tarjeta: dos de contado (en cuentas distintas) y una a crédito.
+- Saldos y cuentas leídos por API.
+- Desliquidar: la precarga muestra «Ya cobrado de contado» sin la casilla.
+- Re-liquidar sin contado: los saldos quedan en 0.
+- Un proveedor elegido en una fila no muestra la casilla.
+
+**Dirigidas del contado (C2 de QA 1):** al grep de §5 se suma el de `collect_from_generic` y `collection_from_generic` sobre `backend/tests/`, porque los kwargs aditivos tocan código compartido. El comando y su salida van al log de las dirigidas.
+
+**Golden:** con la opción A, `money_movement.py` gana kwargs aditivos que ningún llamador previo pasa, así que el golden **se mide, no se corre**, como #148 y la fase 4 de remisiones: `git diff` más el grep de llamadores de `collect_from_generic`. Ninguna captura de `CAPTURES` lo llama.

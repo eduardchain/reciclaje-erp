@@ -18,7 +18,7 @@ import { PageHeader } from "@/components/shared/PageHeader";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { WillardLiquidateDialog } from "@/components/inbound/WillardLiquidateDialog";
-import { AdjustmentLink, PurchaseLink, ThirdPartyLink } from "@/components/shared/EntityLink";
+import { AdjustmentLink, MoneyMovementLink, PurchaseLink, ThirdPartyLink } from "@/components/shared/EntityLink";
 import { cn } from "@/utils";
 import { useReturnToBack } from "@/hooks/useReturnToBack";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -420,6 +420,10 @@ export default function InboundDetailPage() {
   const discrepancyNet = discrepancyAdjustments.reduce(
     (acc, a) => acc + Number(a.total_value), 0
   );
+
+  // Q-84 D8: cobros del faltante del último lote (vivos o anulados). Vacío
+  // para un usuario con alcance (lo decide el servidor).
+  const shortageCharges = order.shortage_charges ?? [];
 
   const goLiquidateEntrada = () => {
     navigate(buildRoute(ROUTES.INBOUND_LIQUIDATE, { id: order.id }));
@@ -981,6 +985,63 @@ export default function InboundDetailPage() {
               Diferencia entre lo pesado y lo repartido, valorada al precio de
               referencia. Entra al inventario y al Estado de Resultados como
               ganancia o pérdida. Para deshacerlo, use «Revertir Liquidación».
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Q-84: a quién se le cobró el faltante — cuenta por cobrar a cada persona */}
+      {shortageCharges.length > 0 && canViewPrices && (
+        <Card className="shadow-sm" data-testid="shortage-charges">
+          <CardHeader>
+            <CardTitle className="text-sm font-semibold uppercase tracking-wider text-slate-500">
+              Cobros por faltante ({shortageCharges.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="space-y-2">
+              {shortageCharges.map((c) => (
+                <div
+                  key={c.movement_id}
+                  className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-3 text-sm border-b border-slate-100 last:border-0 pb-2 last:pb-0"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2 min-w-0">
+                    <ThirdPartyLink id={c.third_party_id}>{c.third_party_name ?? "—"}</ThirdPartyLink>
+                    <span className="text-slate-500 text-xs">
+                      <MoneyMovementLink id={c.movement_id}>
+                        Movimiento #{c.movement_number ?? "—"}
+                      </MoneyMovementLink>
+                      {c.status === "annulled" && " · Anulado"}
+                    </span>
+                    {c.cash_movement_id && (
+                      <span className="text-slate-500 text-xs" data-testid="shortage-cash-info">
+                        Contado: {c.cash_account_name ?? "—"},{" "}
+                        <MoneyMovementLink id={c.cash_movement_id}>
+                          #{c.cash_movement_number ?? "—"}
+                        </MoneyMovementLink>
+                        {c.cash_status === "annulled"
+                          ? " · Anulado"
+                          : c.status === "annulled"
+                            ? " · vivo, a favor de la persona"
+                            : ""}
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={cn(
+                      "font-semibold tabular-nums shrink-0",
+                      c.status === "annulled" ? "text-slate-400 line-through" : "text-slate-800"
+                    )}
+                  >
+                    {formatCurrency(num(c.amount))}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <p className="mt-3 text-xs text-slate-500">
+              Cada cobro sube el saldo de la persona (nos debe). Se paga en Tesorería o de contado al
+              liquidar. Anular el cobro allá es condonarlo; «Revertir Liquidación» lo anula también, pero
+              no el contado, que queda a favor de la persona.
             </p>
           </CardContent>
         </Card>
