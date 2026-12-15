@@ -59,3 +59,21 @@ Condiciones: C1–C4 y C9 de QA 2 (v1.0, e8642c7d…0ebb30); C8 para todas; N1 y
 | PF6 | Las tarjetas de 390 no muestran el documento con su estado | «390: tarjeta con documento y estado» |
 
 Los checks de red por permiso (liquidador sin precios de pasa mano; logística sin una sola clave de precio) los cubre P10 desde el backend. El e2e los afirma igual, sobre el tráfico real.
+
+## Adenda 1 (pedidos de QA 1 sobre `7c65cd3`, antes de plantar)
+
+**N2, decidido por el autor (lo que se suma NO cambia, así que no va a Daniel):** los dos facturados suman documentos registrados y liquidados. Los rótulos quedan «Facturado bodega» y «Facturado pasa mano», y bajo los totales va una nota fija: «Incluye ventas y pasa manos registrados y liquidados. La suma de la columna Valor puede no coincidir con lo facturado: los kilos de la remisión no son los del documento.»
+
+**t2, ajuste de datos:** el schema no deja capturar lleno y vacío junto con el despachado, así que t2 mide recibido → lleno − vacío → despachado con cinco renglones capturables (sin el renglón lleno+vacío+despachado que se había pensado).
+
+**t7, cómo se arma el repetido:** la venta acepta el mismo material dos veces por la API, así que t7 lo mide con una venta (100 × 1.500 + 300 × 1.700 → 1.650). El pasa mano NO deja repetir material por la API (`schemas/double_entry.py`); el ponderado del pasa mano se mide agregando el segundo renglón por ORM, como dato anterior o cargado por fuera.
+
+| # | Defecto plantado | Debe caer (al menos) |
+|---|---|---|
+| P12 (corrige la predicción) | Peso con otra regla (despachado antes que el recibido). Vive en `line_weight`, compartida con el valor en camino | ≥ t2; también caen tests de `test_dispatch_remissions_in_transit.py` (dirección barata) |
+| P18 | Venta: tomar el `unit_price` del primer renglón del material en vez de ponderar | t7 |
+| P19 | Pasa mano: tomar los precios del primer renglón del material en vez de ponderar | t7 |
+
+| # | Defecto plantado (pantalla) | Debe caer (check del e2e) |
+|---|---|---|
+| PF7 | Sin la nota de N2 bajo los totales | «la nota dice registrados y liquidados» |
