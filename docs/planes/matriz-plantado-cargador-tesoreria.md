@@ -77,4 +77,4 @@ P33 se planta partido, como pidió QA 1: **P33a** (saldo vivo) y **P33b** (as-of
 | Fila | Defecto plantado | Cae |
 |---|---|---|
 | P43 | Una fila de tipo «Activos Fijos» detiene la corrida (o se intenta cargar) en vez de quedar fuera con su motivo | `test_activo_fijo_no_se_carga_y_tiene_motivo` |
-| P44 | G4 trata un movimiento del módulo de Activos Fijos (`asset_payment`) como ajeno sin origen | `test_g4_pago_de_activo_se_declara` |
+| P44 | G4 trata un movimiento del módulo de Activos Fijos (`asset_revaluation_payment`, sin `source_type`; o `asset_payment`) como ajeno sin origen | `test_g4_pago_de_activo_se_declara` |

@@ -475,13 +475,23 @@ El saldo de Caja Green Loop al 11-dic se le pide cuando el detector de §4.6 est
 - Las obligaciones del módulo F y la retención en cruces (#144) quedan fuera.
 
 
-## Adenda 1 (16-dic): filas de tipo «Activos Fijos» (pedido de Johana vía el Coordinador)
+## Adenda 1 (16-dic): filas de tipo «Activos Fijos» y la revalorización de Caja Circunvalar (pedido de Johana vía el Coordinador)
 
-Johana agregó el tipo «Activos Fijos» a la lista de la hoja: un pago de 5.230.000 de Caja Circunvalar para un activo que todavía no registra (Q-97 (6), los 5,3 M). Un activo fijo no va por la hoja: va por el módulo de Activos Fijos, que crea su movimiento (`asset_payment` desde una cuenta o `asset_purchase` a crédito, #21).
+Los 5,3 M de Caja Circunvalar (Q-97 (6)) son 5.230.000 que Johana pagó por un activo. **No van por la hoja**: ella va a **revalorizar** ese activo desde el sistema, con el alza pagada desde Caja Circunvalar (#67). El movimiento que aparece es un `asset_revaluation_payment` en esa caja.
+- La revalorización no acepta fecha: queda con la del día en que la haga, **después del 11-dic**.
+- Ese movimiento no lleva `source_type` ni `source_id`. `fixed_asset.revalue()` lo crea sin firma, y el vínculo vive en `asset_revaluations.money_movement_id`.
 
-- **Una fila de tipo «Activos Fijos» no se carga nunca.** No detiene la corrida: queda fuera como una excluida, con el motivo propio «va por el módulo de Activos Fijos» en `--plan` y en el informe de §7.1. G1 no la exige, y G2b no le suma efecto (el script no la tipa).
+Johana además agregó el tipo «Activos Fijos» a la lista de la hoja.
+
+- **Una fila de tipo «Activos Fijos» no se carga nunca.** No detiene la corrida: queda fuera como una excluida, con el motivo propio «va por el módulo de Activos Fijos», en `--plan` y en el informe de §7.1.
+  - G1 no la exige.
+  - G2b no le suma efecto, porque el script no la tipa.
   - Antes de esta adenda, un tipo fuera de los 5 detenía la corrida entera (`tipo_desconocido`, exit 2), salvo que `decisiones.json` lo excluyera por huella. Eso sigue igual para cualquier otro tipo.
-- **G4 y el pago del activo.** Si Johana crea el activo pagado desde una cuenta del lote, su `asset_payment` es un movimiento ajeno. G4 lo trata **con origen: el módulo de Activos Fijos**, por su tipo, y lo declara en vez de fallar. Los tipos `asset_*` solo los crea ese módulo: Tesorería no los registra ni los anula (`money_movement.py`, `ASSET_MOVEMENT_TYPES`). Su efecto en la cuenta sí entra a G2a (vivo y as-of), como todo ajeno.
-- **G2b.** Si el activo queda registrado con fecha entre el 1 y el 11-dic, el sistema ya trae el pago y no hay diferencia que declarar. Si no, la diferencia de la caja va en `control_11dic.json` como declarada.
+- **G4 y la revalorización.** El origen de un ajeno se reconoce **por su tipo** cuando es uno de los que solo crea el módulo de Activos Fijos (`TIPOS_DE_ACTIVOS`, la misma lista que `ASSET_MOVEMENT_TYPES` de `money_movement.py`). Tesorería no los registra ni los anula.
+  - G4 lo declara («origen: módulo de Activos Fijos») y no lo marca como falla, la haga Johana antes, entre o después de las corridas.
+  - Su efecto en la cuenta entra a G2a vivo, como todo ajeno.
+- **G2b, los dos casos:**
+  - **Hoy:** la fecha es posterior al 11-dic, así que el as-of no la trae y G2a as-of no la cuenta. La diferencia de 5,23 M contra el libro la declara el Coordinador en `control_11dic.json`.
+  - **Si Daniel decide que la revalorización acepte fecha pasada** y queda entre el 1 y el 11-dic: entra al as-of como preexistente o ajena (G2a la suma en «movimientos que ya existían») y el sistema ya trae el pago. La diferencia declarada para Caja Circunvalar baja en 5,23 M; eso lo ajusta el Coordinador en el control, no el script.
 
 Matriz: adenda 3 (P43, P44).
