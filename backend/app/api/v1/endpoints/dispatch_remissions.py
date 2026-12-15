@@ -10,7 +10,8 @@ from datetime import date
 from typing import Literal, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -62,6 +63,7 @@ from app.schemas.dispatch_remission import (
 )
 from app.schemas.double_entry import DoubleEntryCreate
 from app.services.dispatch_remission import (
+    LOGO_MAX_BYTES,
     _plate as plate_key,
     charged_third_party,
     double_entry_mismatch,
@@ -413,6 +415,40 @@ def update_billing_company(
     context=Depends(require_permission(CONFIGURE)),
 ):
     return service.update_company(db, context["organization_id"], company_id, payload)
+
+
+@router.put("/billing-companies/{company_id}/logo", response_model=BillingCompanyResponse)
+def upload_billing_company_logo(
+    company_id: UUID,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(CONFIGURE)),
+):
+    """Sube o reemplaza el logo (PNG o JPG, hasta 1 MB). Entrega C."""
+    # Se lee un byte de mas que el tope: alcanza para saber si se paso, sin cargar archivos enormes.
+    content = file.file.read(LOGO_MAX_BYTES + 1)
+    return service.upload_logo(db, context["organization_id"], company_id, file.filename, content)
+
+
+@router.delete("/billing-companies/{company_id}/logo", response_model=BillingCompanyResponse)
+def delete_billing_company_logo(
+    company_id: UUID,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(CONFIGURE)),
+):
+    return service.delete_logo(db, context["organization_id"], company_id)
+
+
+@router.get("/billing-companies/{company_id}/logo")
+def get_billing_company_logo(
+    company_id: UUID,
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(VIEW)),
+):
+    """El archivo del logo, para el impreso. 404 si no hay o si falta en disco."""
+    path = service.logo_file(db, context["organization_id"], company_id)
+    media_type = "image/png" if path.lower().endswith(".png") else "image/jpeg"
+    return FileResponse(path, media_type=media_type)
 
 
 @router.get("/destinations", response_model=None)

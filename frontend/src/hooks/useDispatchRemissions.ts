@@ -361,6 +361,50 @@ export function useSavePrintProduct() {
   });
 }
 
+// ------------------------------------------------ logo de la empresa (entrega C)
+
+export function useCompanyLogoMutations() {
+  const qc = useQueryClient();
+  const done = (message: string) => () => {
+    toast.success(message);
+    qc.invalidateQueries({ queryKey: [KEY] });
+  };
+  const fail = (e: unknown) => toast.error(getApiErrorMessage(e, "No se pudo guardar el logo"));
+  const upload = useMutation({
+    mutationFn: ({ id, file }: { id: string; file: File }) => dispatchRemissionService.uploadCompanyLogo(id, file),
+    onSuccess: done("Logo guardado"),
+    onError: fail,
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => dispatchRemissionService.deleteCompanyLogo(id),
+    onSuccess: done("Logo quitado"),
+    onError: fail,
+  });
+  return { upload, remove };
+}
+
+/** URL local (object URL) del logo para la vista previa; cambia cuando cambia el logo. */
+export function useCompanyLogoUrl(id: string | null, version: string | null) {
+  const query = useQuery({
+    queryKey: [KEY, "logo", id, version],
+    queryFn: () => dispatchRemissionService.getCompanyLogo(id!),
+    enabled: !!id && !!version,
+    staleTime: Infinity,
+    retry: false,
+  });
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!query.data) {
+      setUrl(null);
+      return;
+    }
+    const u = URL.createObjectURL(query.data);
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [query.data]);
+  return url;
+}
+
 export function useSaveDestination() {
   return useCatalogMutation(
     ({ id, data }: { id: string | null; data: Partial<DeliveryDestinationInput> }) =>

@@ -145,6 +145,21 @@ export const dispatchRemissionService = {
   printSuggestions: async () =>
     (await apiClient.get<PrintSuggestionsResponse>(`${BASE}/print-suggestions`)).data,
 
+  uploadCompanyLogo: async (id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return (await apiClient.put<BillingCompany>(`${BASE}/billing-companies/${id}/logo`, form, {
+      headers: { "Content-Type": "multipart/form-data" },
+    })).data;
+  },
+
+  deleteCompanyLogo: async (id: string) =>
+    (await apiClient.delete<BillingCompany>(`${BASE}/billing-companies/${id}/logo`)).data,
+
+  /** El archivo del logo (con el token del usuario, por eso no va como <img src> directo). */
+  getCompanyLogo: async (id: string) =>
+    (await apiClient.get<Blob>(`${BASE}/billing-companies/${id}/logo`, { responseType: "blob" })).data,
+
   getCompanies: async (includeInactive = false) =>
     (await apiClient.get<BillingCompany[]>(`${BASE}/billing-companies`, {
       params: { include_inactive: includeInactive },

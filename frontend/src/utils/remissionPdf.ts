@@ -4,6 +4,8 @@
  * lleva el conductor.
  */
 import { jsPDF } from "jspdf";
+import { toast } from "sonner";
+import { dispatchRemissionService } from "@/services/dispatchRemissions";
 import type { Remission } from "@/types/dispatch-remission";
 import { formatDate } from "@/utils/formatters";
 import { savePdf } from "@/utils/pdfShare";
@@ -39,20 +41,51 @@ function boxes(doc: jsPDF, y: number, row: Box[]): number {
   return height;
 }
 
-export function buildRemissionPDF(r: Remission, orgName: string): jsPDF {
+/** Logo ya bajado, listo para jsPDF (entrega C). */
+export interface PdfLogo {
+  data: string;
+  format: "PNG" | "JPEG";
+  width: number;
+  height: number;
+}
+
+// Caja del logo arriba a la izquierda: 28 x 18 mm, conservando la proporcion.
+const LOGO_W = 28;
+const LOGO_H = 18;
+const LOGO_TOP = 6;
+
+export function buildRemissionPDF(r: Remission, orgName: string, logo?: PdfLogo | null): jsPDF {
   const doc = new jsPDF();
   const company = r.billing_company;
   let y = 14;
 
+  if (logo) {
+    const scale = Math.min(LOGO_W / logo.width, LOGO_H / logo.height);
+    doc.addImage(logo.data, logo.format, LEFT, LOGO_TOP, logo.width * scale, logo.height * scale);
+  }
+  // Con logo, el nombre se corre a la derecha de la caja. Sin logo ni direccion, el
+  // encabezado sale exactamente como antes (mismas posiciones).
+  const textX = logo ? LEFT + LOGO_W + 3 : LEFT;
+  const textW = logo ? 120 - LOGO_W - 3 : 120;
   doc.setFont("helvetica", "bold").setFontSize(13);
-  const title = doc.splitTextToSize(company?.name ?? orgName, 120) as string[];
-  doc.text(title, LEFT, y);
+  const title = doc.splitTextToSize(company?.name ?? orgName, textW) as string[];
+  doc.text(title, textX, y);
   doc.setFont("helvetica", "normal").setFontSize(9);
-  if (company?.nit) doc.text(`NIT: ${company.nit}`, LEFT, y + title.length * 5.5);
+  let line = y + title.length * 5.5;
+  if (company?.nit) {
+    doc.text(`NIT: ${company.nit}`, textX, line);
+    line += 4.5;
+  }
+  if (company?.address) {
+    const address = doc.splitTextToSize(`DIRECCIÓN: ${company.address}`, textW) as string[];
+    doc.text(address, textX, line);
+    line += address.length * 4;
+  }
   doc.setFont("helvetica", "bold").setFontSize(13);
   doc.text("REMISIÓN", LEFT + WIDTH, y, { align: "right" });
   doc.text(`No. ${r.doc_type} ${r.number}`, LEFT + WIDTH, y + 6, { align: "right" });
-  y += Math.max(title.length * 5.5 + 6, 14);
+  const before = y + Math.max(title.length * 5.5 + 6, 14);
+  y = Math.max(before, company?.address ? line + 2 : 0, logo ? LOGO_TOP + LOGO_H + 4 : 0);
 
   const d = r.destination;
   y += boxes(doc, y, [
@@ -166,7 +199,34 @@ export function buildRemissionPDF(r: Remission, orgName: string): jsPDF {
   return doc;
 }
 
+/** Baja el logo de la empresa y lo deja listo para jsPDF. Lanza si no se puede. */
+async function loadLogo(companyId: string): Promise<PdfLogo> {
+  const blob = await dispatchRemissionService.getCompanyLogo(companyId);
+  const data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  const size = await new Promise<{ width: number; height: number }>((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
+    img.onerror = () => reject(new Error("logo ilegible"));
+    img.src = data;
+  });
+  return { data, format: data.startsWith("data:image/png") ? "PNG" : "JPEG", ...size };
+}
+
 export async function exportRemissionPDF(r: Remission, orgName: string): Promise<void> {
   const safe = `${r.doc_type}_${r.number}`.replace(/[^\p{L}\p{N}_-]+/gu, "_");
-  await savePdf(buildRemissionPDF(r, orgName), `remision_${safe}.pdf`);
+  // El impreso nunca falla por el logo: si no se puede bajar, sale sin logo y avisa.
+  let logo: PdfLogo | null = null;
+  if (r.billing_company?.has_logo) {
+    try {
+      logo = await loadLogo(r.billing_company.id);
+    } catch {
+      toast.warning("La remisión sale sin logo: no se pudo bajar el logo de la empresa.");
+    }
+  }
+  await savePdf(buildRemissionPDF(r, orgName, logo), `remision_${safe}.pdf`);
 }
