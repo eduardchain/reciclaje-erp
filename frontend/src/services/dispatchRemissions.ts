@@ -13,6 +13,9 @@ import type {
   PairPricesResponse,
   PendingSalesResponse,
   PlatesResponse,
+  PrintProduct,
+  PrintProductInput,
+  PrintSuggestionsResponse,
   Remission,
   RemissionCreate,
   RemissionDoubleEntryResult,
@@ -127,6 +130,20 @@ export const dispatchRemissionService = {
 
   plates: async (q: string) =>
     (await apiClient.get<PlatesResponse>(`${BASE}/plates`, { params: { q } })).data,
+
+  getPrintProducts: async (includeInactive = false) =>
+    (await apiClient.get<PrintProduct[]>(`${BASE}/print-products`, {
+      params: includeInactive ? { include_inactive: true } : undefined,
+    })).data,
+
+  createPrintProduct: async (payload: PrintProductInput) =>
+    (await apiClient.post<PrintProduct>(`${BASE}/print-products`, payload)).data,
+
+  updatePrintProduct: async (id: string, payload: PrintProductInput) =>
+    (await apiClient.patch<PrintProduct>(`${BASE}/print-products/${id}`, payload)).data,
+
+  printSuggestions: async () =>
+    (await apiClient.get<PrintSuggestionsResponse>(`${BASE}/print-suggestions`)).data,
 
   getCompanies: async (includeInactive = false) =>
     (await apiClient.get<BillingCompany[]>(`${BASE}/billing-companies`, {

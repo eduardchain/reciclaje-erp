@@ -34,6 +34,23 @@ export interface BillingCompanyInput {
   is_active?: boolean;
 }
 
+/** Producto del impreso (entrega B): sugerencia de como se escribe un material en la remision. */
+export interface PrintProduct {
+  id: string;
+  name: string;
+  is_active: boolean;
+}
+
+export interface PrintProductInput {
+  name?: string;
+  is_active?: boolean;
+}
+
+/** Material -> el ultimo texto impreso con ese material (puede no estar en el catalogo). */
+export interface PrintSuggestionsResponse {
+  items: Record<string, string>;
+}
+
 export interface DeliveryDestination {
   id: string;
   short_name: string;

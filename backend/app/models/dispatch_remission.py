@@ -50,6 +50,21 @@ class BillingCompany(Base, OrganizationMixin, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
 
 
+class RemissionPrintProduct(Base, OrganizationMixin, TimestampMixin):
+    """Como se escribe un material en el impreso (entrega B, punto 1 de Gustavo).
+
+    Es solo un catalogo de sugerencias: el renglon guarda la COPIA del texto en
+    `print_description`, asi que renombrar o desactivar un producto no cambia ninguna
+    remision ya impresa, y un texto libre fuera del catalogo se guarda igual.
+    """
+
+    __tablename__ = "remission_print_products"
+
+    id: Mapped[UUID] = mapped_column(GUID(), primary_key=True, default=uuid4)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+
+
 class DeliveryDestination(Base, OrganizationMixin, TimestampMixin):
     """Cliente y punto de entrega, con la regla de flete muerto si la tiene."""
 

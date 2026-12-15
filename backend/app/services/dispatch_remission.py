@@ -26,6 +26,7 @@ from app.models.dispatch_remission import (
     DispatchRemissionExemptSale,
     DispatchRemissionLine,
     EXEMPT_REASON_LABELS,
+    RemissionPrintProduct,
 )
 from app.models.double_entry import DoubleEntry, DoubleEntryLine
 from app.models.fleet import Driver
@@ -39,6 +40,8 @@ from app.schemas.dispatch_remission import (
     BillingCompanyUpdate,
     DestinationCreate,
     DestinationUpdate,
+    PrintProductCreate,
+    PrintProductUpdate,
     RemissionCreate,
     RemissionLineIn,
     RemissionUpdate,
@@ -270,13 +273,89 @@ class DispatchRemissionService:
             raise _err(f"{label} no encontrado", status.HTTP_404_NOT_FOUND)
         return row
 
-    def _unique_name(self, db, model, column, name, organization_id, exclude_id=None) -> None:
+    def _unique_name(self, db, model, column, name, organization_id, exclude_id=None, with_id=False) -> None:
         wanted = normalize_entity_name(name)
         rows = db.execute(
             select(model.id, column).where(model.organization_id == organization_id, model.is_active.is_(True))
         ).all()
-        if any(row_id != exclude_id and normalize_entity_name(other) == wanted for row_id, other in rows):
-            raise _err(f"Ya existe «{name}»", status.HTTP_409_CONFLICT)
+        for row_id, other in rows:
+            if row_id != exclude_id and normalize_entity_name(other) == wanted:
+                # `with_id`: el detalle lleva el id del existente (precedente #79), para editarlo en vez de crear.
+                suffix = f" [id={row_id}]" if with_id else ""
+                raise _err(f"Ya existe «{name}»{suffix}", status.HTTP_409_CONFLICT)
+
+    # ------------------------------------------------- productos del impreso (entrega B)
+
+    def list_print_products(self, db: Session, organization_id: UUID, include_inactive: bool):
+        q = select(RemissionPrintProduct).where(RemissionPrintProduct.organization_id == organization_id)
+        if not include_inactive:
+            q = q.where(RemissionPrintProduct.is_active.is_(True))
+        return list(db.execute(q.order_by(func.lower(RemissionPrintProduct.name))).scalars())
+
+    def create_print_product(
+        self, db: Session, organization_id: UUID, data: PrintProductCreate
+    ) -> RemissionPrintProduct:
+        self._unique_name(
+            db, RemissionPrintProduct, RemissionPrintProduct.name, data.name, organization_id, with_id=True
+        )
+        row = RemissionPrintProduct(organization_id=organization_id, name=data.name)
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return row
+
+    def update_print_product(
+        self, db: Session, organization_id: UUID, product_id: UUID, data: PrintProductUpdate
+    ) -> RemissionPrintProduct:
+        row = self._catalog_row(db, RemissionPrintProduct, product_id, organization_id, "Producto")
+        fields = data.model_dump(exclude_unset=True)
+        for required in ("name", "is_active"):
+            if required in fields and fields[required] is None:
+                raise _err(f"El campo {required} no se puede borrar")
+        if fields.get("is_active", row.is_active):
+            self._unique_name(
+                db, RemissionPrintProduct, RemissionPrintProduct.name,
+                fields.get("name", row.name), organization_id, row.id, with_id=True,
+            )
+        for key, value in fields.items():
+            setattr(row, key, value)
+        db.commit()
+        db.refresh(row)
+        return row
+
+    def print_suggestions(self, db: Session, organization_id: UUID) -> dict[UUID, str]:
+        """Material -> el ultimo texto impreso con ese material.
+
+        Sale de los renglones de remisiones NO anuladas con `print_description` no vacio;
+        el mas reciente por `date`, despues `created_at` y despues `position` (dos renglones
+        de una misma remision). Puede ser un texto libre que no esta en el catalogo: es «el
+        ultimo usado». Una sola consulta con `row_number()`.
+        """
+        text_value = func.trim(DispatchRemissionLine.print_description)
+        ranked = (
+            select(
+                DispatchRemissionLine.material_id.label("material_id"),
+                text_value.label("text"),
+                func.row_number().over(
+                    partition_by=DispatchRemissionLine.material_id,
+                    order_by=(
+                        DispatchRemission.date.desc(),
+                        DispatchRemission.created_at.desc(),
+                        DispatchRemissionLine.position.desc(),
+                    ),
+                ).label("rn"),
+            )
+            .join(DispatchRemission, DispatchRemission.id == DispatchRemissionLine.remission_id)
+            .where(
+                DispatchRemission.organization_id == organization_id,
+                DispatchRemission.status != "anulada",
+                DispatchRemissionLine.print_description.is_not(None),
+                text_value != "",
+            )
+            .subquery()
+        )
+        rows = db.execute(select(ranked.c.material_id, ranked.c.text).where(ranked.c.rn == 1)).all()
+        return {material_id: text for material_id, text in rows}
 
     # ------------------------------------------------------------ remisiones
 

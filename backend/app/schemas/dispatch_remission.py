@@ -65,6 +65,35 @@ class BillingCompanyResponse(BaseModel):
     is_active: bool
 
 
+class PrintProductCreate(BaseModel):
+    """Producto del impreso (entrega B): como se escribe un material en la remision."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: _text(150, 1)
+
+
+class PrintProductUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Optional[_text(150, 1)] = None
+    is_active: Optional[bool] = None
+
+
+class PrintProductResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    is_active: bool
+
+
+class PrintSuggestionsResponse(BaseModel):
+    """Material -> el ultimo texto impreso con ese material (puede no estar en el catalogo)."""
+
+    items: dict[UUID, str]
+
+
 class DestinationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

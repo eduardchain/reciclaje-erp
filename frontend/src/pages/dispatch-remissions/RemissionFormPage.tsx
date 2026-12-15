@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/select";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { EntitySelect } from "@/components/shared/EntitySelect";
+import { TextSuggestInput } from "@/components/shared/TextSuggestInput";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useCreateDriver, useDrivers, useUpdateDriver } from "@/hooks/useSacConfig";
@@ -23,6 +24,8 @@ import {
   useNextRemissionNumber,
   usePendingRemissionSales,
   usePlateSuggestions,
+  usePrintProducts,
+  usePrintSuggestions,
   useRemission,
   useRemissionOptions,
   useUpdateRemission,
@@ -45,6 +48,9 @@ interface DraftLine {
   supplier_id: string;
   material_id: string;
   print_description: string;
+  // Lo que se propuso solo en «En el impreso» (entrega B). null: lo que hay lo escribio el
+  // usuario o venia guardado, y cambiar el material no lo pisa (salvo que este vacio).
+  _proposed: string | null;
   bales: number;
   tare_kg: number;
   gross_kg: number;
@@ -59,6 +65,7 @@ const newLine = (over: Partial<DraftLine> = {}): DraftLine => ({
   supplier_id: "",
   material_id: "",
   print_description: "",
+  _proposed: null,
   bales: 0,
   tare_kg: 0,
   gross_kg: 0,
@@ -148,6 +155,25 @@ export default function RemissionFormPage() {
   const set = (patch: Partial<Header>) => setHeader((prev) => ({ ...prev, ...patch }));
   const setLine = (key: number, patch: Partial<DraftLine>) =>
     setLines((prev) => prev.map((l) => (l._key === key ? { ...l, ...patch } : l)));
+
+  // ------------------------------------------------ productos del impreso (entrega B)
+  const { data: printProductsData } = usePrintProducts();
+  const { data: printSuggestionsData } = usePrintSuggestions();
+  const printProducts = useMemo(() => (printProductsData ?? []).map((p) => p.name), [printProductsData]);
+
+  // Al elegir el material: si «En el impreso» esta vacio o todavia tiene lo que se propuso
+  // solo, se reemplaza por el ultimo texto usado con ese material (o se vacia si no hay).
+  // Lo que escribio el usuario, o lo guardado al editar, no se pisa.
+  const chooseMaterial = (line: DraftLine, materialId: string) => {
+    const text = line.print_description;
+    const replaceable = !text.trim() || (line._proposed !== null && text === line._proposed);
+    if (!replaceable) {
+      setLine(line._key, { material_id: materialId });
+      return;
+    }
+    const proposal = (materialId && printSuggestionsData?.items[materialId]) || "";
+    setLine(line._key, { material_id: materialId, print_description: proposal, _proposed: proposal });
+  };
 
   useEffect(() => {
     if (loaded) return;
@@ -438,7 +464,7 @@ export default function RemissionFormPage() {
               placeholder="Seleccionar destino…"
             />
             {destinations && destinations.length === 0 && (
-              <p className="text-xs text-amber-600">No hay destinos creados. Se crean en «Destinos y empresas».</p>
+              <p className="text-xs text-amber-600">No hay destinos creados. Se crean en «Configuración de remisiones».</p>
             )}
           </div>
           <div className="space-y-1">
@@ -607,18 +633,20 @@ export default function RemissionFormPage() {
                     <Label>Material *</Label>
                     <EntitySelect
                       value={line.material_id}
-                      onChange={(v) => setLine(line._key, { material_id: v })}
+                      onChange={(v) => chooseMaterial(line, v)}
                       options={materialOptions(line.material_id)}
                       placeholder="Seleccionar material…"
                     />
                   </div>
                   <div className="space-y-1">
                     <Label>En el impreso</Label>
-                    <Input
+                    <TextSuggestInput
                       value={line.print_description}
-                      onChange={(e) => setLine(line._key, { print_description: e.target.value })}
+                      onChange={(v) => setLine(line._key, { print_description: v })}
+                      suggestions={printProducts}
                       placeholder={materialName(line.material_id) || "Descripción"}
                       maxLength={150}
+                      listTestId="print-options"
                     />
                   </div>
                 </div>

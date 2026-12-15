@@ -11,6 +11,7 @@ import {
 } from "@/services/dispatchRemissions";
 import type {
   BillingCompanyInput,
+  PrintProductInput,
   DeadFreightApproveInput,
   DeliveryDestinationInput,
   NoRemissionReason,
@@ -107,6 +108,24 @@ export function usePlateSuggestions(q: string) {
     queryKey: [KEY, "plates", term],
     queryFn: () => dispatchRemissionService.plates(term),
     enabled: term.length > 0,
+    staleTime: 30_000,
+  });
+}
+
+// ------------------------------------------------ productos del impreso (entrega B)
+
+export function usePrintProducts(includeInactive = false) {
+  return useQuery({
+    queryKey: [KEY, "print-products", includeInactive],
+    queryFn: () => dispatchRemissionService.getPrintProducts(includeInactive),
+  });
+}
+
+/** Material -> el ultimo texto impreso con ese material (lo propone el formulario). */
+export function usePrintSuggestions() {
+  return useQuery({
+    queryKey: [KEY, "print-suggestions"],
+    queryFn: () => dispatchRemissionService.printSuggestions(),
     staleTime: 30_000,
   });
 }
@@ -323,6 +342,23 @@ export function useSaveCompany() {
         : dispatchRemissionService.createCompany(data as BillingCompanyInput),
     "Empresa guardada",
   );
+}
+
+export function useSavePrintProduct() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, data }: { id: string | null; data: PrintProductInput }) =>
+      id
+        ? dispatchRemissionService.updatePrintProduct(id, data)
+        : dispatchRemissionService.createPrintProduct(data),
+    onSuccess: () => {
+      toast.success("Producto guardado");
+      qc.invalidateQueries({ queryKey: [KEY] });
+    },
+    // El 409 trae «[id=…]» para quien llama por API (#79); en pantalla basta el nombre.
+    onError: (e: unknown) =>
+      toast.error(getApiErrorMessage(e, "No se pudo guardar").replace(/\s*\[id=[^\]]*\]/, "")),
+  });
 }
 
 export function useSaveDestination() {
