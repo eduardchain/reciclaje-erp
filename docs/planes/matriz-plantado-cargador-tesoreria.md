@@ -78,3 +78,12 @@ P33 se planta partido, como pidió QA 1: **P33a** (saldo vivo) y **P33b** (as-of
 |---|---|---|
 | P43 | Una fila de tipo «Activos Fijos» detiene la corrida (o se intenta cargar) en vez de quedar fuera con su motivo | `test_activo_fijo_no_se_carga_y_tiene_motivo` |
 | P44 | G4 trata un movimiento del módulo de Activos Fijos (`asset_revaluation_payment`, sin `source_type`; o `asset_payment`) como ajeno sin origen | `test_g4_pago_de_activo_se_declara` |
+
+## Adenda 4 (16-dic, antes del ensayo): §3.3 que faltaba en el script
+
+Al armar el ensayo encontré que el script no hacía dos cosas de §3.3: consultar `GET /third-parties/similar` antes de crear un tercero, y mostrar en `--plan` la categoría propuesta según el uso. Se agregan antes de plantar.
+
+| Fila | Defecto plantado | Cae |
+|---|---|---|
+| P45 | `/similar` no se consulta: un tercero nuevo con un parecido `exact` se crea igual | `test_similar_exacto_detiene_y_parecido_se_lista` |
+| P46 | `--plan` no muestra la categoría propuesta ni avisa si la decidida es otra | `test_plan_muestra_propuesta_de_categoria` |
