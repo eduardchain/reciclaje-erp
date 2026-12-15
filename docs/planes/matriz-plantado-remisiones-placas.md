@@ -1,0 +1,60 @@
+# Matriz de plantado: entrega A, la placa propone su conductor (v1.0)
+
+Compromiso previo: **este archivo se commitea antes de plantar un solo defecto** y no se reescribe.
+
+La columna «cae» es la predicción de hoy:
+- «=»: cae exactamente eso;
+- «≥»: cae eso y puede caer más, porque el defecto vive en una vía compartida.
+
+Lo que difiera del resultado se explica en la entrega, no aquí.
+
+- Plan: `plan-remisiones-cierre-gustavo.md`, §2. La entrega A tiene GO de QA 2 sobre la v1.0 (`plan_remisiones_cierre_v1_veredicto.md` e8642c7d…0ebb30), con C5 y C8, y está autorizada por Daniel.
+- Base: develop `7127130`.
+- Archivo de pruebas: `backend/tests/test_dispatch_remissions_plates.py`.
+- e2e: `e2e_placas.mjs`, en la evidencia.
+
+## 1. Pruebas
+
+Backend:
+
+| ID | Qué afirma |
+|---|---|
+| T1 | La última remisión gana por `date` desc: con dos fechas, sale el conductor y el tipo de la más nueva |
+| T1b | Con la misma `date`, gana el `created_at` más nuevo. Se fija por ORM al revés del orden de inserción, para que no pase por casualidad |
+| T2 | «SWN 565» y «SWN-565» son UNA fila (`_plate`). `plate` trae la forma escrita en la última |
+| T3 | Las anuladas no cuentan: si la última está anulada, sale la anterior viva; una placa que solo está en anuladas no sale |
+| T4 | Un conductor inactivo sale con `driver_id` null y sus copias de texto (nombre, documento, celular). Uno activo sale con su `driver_id` |
+| T5 | `q` = «swn 5» encuentra «SWN-565» (C5); `q` = «xyz» da vacío; el tope de 20 filas, ordenadas por fecha de la última remisión |
+| T6 | Otra organización no aparece |
+| T7 | Permisos: un rol sin `dispatch_remissions.view` da 403; uno con `view` da 200 (control positivo); sin la bandera `remissions_enabled` da 403 |
+| T8 | (C8) `GET /plates` da 200, no 422 por un UUID inválido: la ruta está antes de `/{remission_id}` |
+| T9 | Una remisión sin placa (null o vacía) no aparece |
+
+Frontend (e2e a 1440 y 390, con el backend y Vite locales):
+
+| ID | Qué afirma |
+|---|---|
+| E1 | Remisión nueva con conductor y tipo vacíos: al escribir una placa conocida, se llenan los cinco campos (conductor del catálogo si está activo, nombre, documento, celular y tipo) |
+| E2 | Remisión nueva con el conductor ya escrito: no se pisa nada, y aparece la pista «La última vez salió con …» con «Usar». «Usar» llena los cinco campos |
+| E3 | Al editar una remisión existente, cambiar la placa a una conocida no llena nada; solo sale la pista |
+| E4 | Las sugerencias aparecen al escribir parte de la placa con otra grafía («swn 5») |
+
+## 2. Plantado
+
+| P | Defecto plantado | Cae |
+|---|---|---|
+| P1 | Ordenar solo por `created_at`, sin `date` | = T1 |
+| P2 | Ordenar por `date` sin desempatar por `created_at` | = T1b |
+| P3 | Agrupar por la placa cruda, sin `_plate` | ≥ T2, T5 |
+| P4 | No excluir las anuladas | = T3 |
+| P5 | Devolver el `driver_id` de un conductor inactivo | = T4 |
+| P6 | Filtrar `q` con una normalización distinta (`upper()` sin quitar espacios ni guiones) (C5) | = T5 |
+| P7 | Sin el filtro de organización | = T6 |
+| P8 | La ruta sin `require_permission(VIEW)` | = T7 |
+| P9 | La ruta declarada después de `/{remission_id}` (C8) | ≥ T8, y las demás que llaman `/plates` |
+| P10 | Sin el tope de 20 | = T5 |
+| P11 | No excluir placas vacías o null | = T9 |
+| PF1 | La pantalla pisa los campos ya escritos | = E2 |
+| PF2 | La pantalla llena sola al editar | = E3 |
+| PF3 | La pantalla no llena en una nueva vacía | = E1 |
+| PF4 | «Usar» llena solo el nombre del conductor | = E2 |
