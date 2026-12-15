@@ -44,6 +44,7 @@ class BillingCompanyCreate(BaseModel):
     name: _text(200, 1)
     nit: Optional[_text(30)] = None
     site: Optional[_text(100)] = None
+    address: Optional[_text(300)] = None
 
 
 class BillingCompanyUpdate(BaseModel):
@@ -52,6 +53,7 @@ class BillingCompanyUpdate(BaseModel):
     name: Optional[_text(200, 1)] = None
     nit: Optional[_text(30)] = None
     site: Optional[_text(100)] = None
+    address: Optional[_text(300)] = None
     is_active: Optional[bool] = None
 
 
@@ -63,6 +65,10 @@ class BillingCompanyResponse(BaseModel):
     nit: Optional[str] = None
     site: Optional[str] = None
     is_active: bool
+    # Entrega C: la direccion y si hay logo. La ruta en disco (`logo_path`) no sale nunca.
+    address: Optional[str] = None
+    has_logo: bool = False
+    logo_updated_at: Optional[datetime] = None
 
 
 class PrintProductCreate(BaseModel):

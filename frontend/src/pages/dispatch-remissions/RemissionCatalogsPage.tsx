@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, Pencil, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,8 @@ import { MoneyInput } from "@/components/shared/MoneyInput";
 import { SearchInput } from "@/components/shared/SearchInput";
 import {
   useBillingCompanies,
+  useCompanyLogoMutations,
+  useCompanyLogoUrl,
   useDestinations,
   usePrintProducts,
   useSaveCompany,
@@ -30,7 +32,7 @@ const EMPTY_DESTINATION = {
   short_name: "", legal_name: "", nit: "", dv: "", address: "", city: "",
   df_base_kg: 0, df_threshold_kg: 0, df_rate_per_kg: 0, is_active: true,
 };
-const EMPTY_COMPANY = { name: "", nit: "", site: "", is_active: true };
+const EMPTY_COMPANY = { name: "", nit: "", site: "", address: "", is_active: true };
 
 // `rateHidden`: el servidor no mando la tarifa (quien no tiene `configure` no la
 // recibe). No se vuelve 0: al guardar se omite la clave y la tarifa guardada no se
@@ -54,7 +56,7 @@ const editDestination = (d: DeliveryDestination): DestinationDraft => ({
 });
 
 const editCompany = (c: BillingCompany): CompanyDraft => ({
-  id: c.id, name: c.name, nit: c.nit ?? "", site: c.site ?? "", is_active: c.is_active,
+  id: c.id, name: c.name, nit: c.nit ?? "", site: c.site ?? "", address: c.address ?? "", is_active: c.is_active,
 });
 
 const text = (v: string) => v.trim() || null;
@@ -113,7 +115,10 @@ export default function RemissionCatalogsPage() {
     saveCompany.mutate(
       {
         id,
-        data: { name: c.name.trim(), nit: text(c.nit), site: text(c.site), ...(id ? { is_active: c.is_active } : {}) },
+        data: {
+          name: c.name.trim(), nit: text(c.nit), site: text(c.site), address: text(c.address),
+          ...(id ? { is_active: c.is_active } : {}),
+        },
       },
       { onSuccess: () => setCompany(null) },
     );
@@ -159,9 +164,13 @@ export default function RemissionCatalogsPage() {
           )}
           {companies?.map((c) => (
             <div key={c.id} className="flex items-center justify-between gap-2 rounded-md border border-slate-200 p-2 text-sm">
-              <div className="min-w-0">
-                <p className="font-medium break-words">{c.name}</p>
-                <p className="text-slate-500">{[c.nit && `NIT ${c.nit}`, c.site && `Sede ${c.site}`].filter(Boolean).join(" · ")}</p>
+              <div className="flex items-center gap-3 min-w-0">
+                <CompanyLogo id={c.id} version={c.has_logo ? c.logo_updated_at : null} className="h-10 w-14 shrink-0" />
+                <div className="min-w-0">
+                  <p className="font-medium break-words">{c.name}</p>
+                  <p className="text-slate-500">{[c.nit && `NIT ${c.nit}`, c.site && `Sede ${c.site}`].filter(Boolean).join(" · ")}</p>
+                  {c.address && <p className="text-slate-500 break-words">{c.address}</p>}
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 {!c.is_active && <Badge variant="secondary">Inactiva</Badge>}
@@ -299,6 +308,16 @@ export default function RemissionCatalogsPage() {
                   <Input value={company.site} onChange={(e) => setCompany({ ...company, site: e.target.value })} />
                 </div>
               </div>
+              <div className="space-y-1">
+                <Label htmlFor="company-address">Dirección (en el impreso)</Label>
+                <Input
+                  id="company-address"
+                  value={company.address}
+                  maxLength={300}
+                  onChange={(e) => setCompany({ ...company, address: e.target.value })}
+                />
+              </div>
+              {company.id && <CompanyLogoEditor company={companies?.find((c) => c.id === company.id) ?? null} />}
               {company.id && (
                 <label className="flex items-center gap-2 text-sm">
                   <Switch checked={company.is_active} onCheckedChange={(v) => setCompany({ ...company, is_active: v })} />
@@ -387,6 +406,59 @@ export default function RemissionCatalogsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+
+/** Miniatura del logo (o un recuadro vacío si no hay). */
+function CompanyLogo({ id, version, className }: { id: string; version: string | null; className?: string }) {
+  const url = useCompanyLogoUrl(id, version);
+  return (
+    <div className={`flex items-center justify-center rounded border border-slate-200 bg-white ${className ?? ""}`}>
+      {url ? (
+        <img src={url} alt="Logo" className="max-h-full max-w-full object-contain" data-testid="company-logo-preview" />
+      ) : (
+        <span className="text-[10px] text-slate-400">Sin logo</span>
+      )}
+    </div>
+  );
+}
+
+/** Subir o quitar el logo de una empresa ya creada (PNG o JPG, hasta 1 MB). */
+function CompanyLogoEditor({ company }: { company: BillingCompany | null }) {
+  const { upload, remove } = useCompanyLogoMutations();
+  const input = useRef<HTMLInputElement>(null);
+  if (!company) return null;
+  return (
+    <div className="space-y-1">
+      <Label>Logo (en el impreso)</Label>
+      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+        <CompanyLogo id={company.id} version={company.has_logo ? company.logo_updated_at : null} className="h-16 w-24" />
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            ref={input}
+            type="file"
+            accept=".png,.jpg,.jpeg"
+            className="hidden"
+            data-testid="company-logo-input"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) upload.mutate({ id: company.id, file });
+              e.target.value = "";
+            }}
+          />
+          <Button type="button" variant="outline" size="sm" disabled={upload.isPending} onClick={() => input.current?.click()}>
+            {company.has_logo ? "Cambiar logo" : "Subir logo"}
+          </Button>
+          {company.has_logo && (
+            <Button type="button" variant="outline" size="sm" disabled={remove.isPending} onClick={() => remove.mutate(company.id)}>
+              Quitar logo
+            </Button>
+          )}
+        </div>
+      </div>
+      <p className="text-xs text-slate-500">PNG o JPG, hasta 1 MB.</p>
     </div>
   );
 }

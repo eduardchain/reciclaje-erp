@@ -8,6 +8,8 @@ que no mueve plata hasta liquidar) y la doble partida que se registra desde ella
 (`double_entry.create`, con sus reglas). Amarrar una que ya existe solo crea el
 vinculo.
 """
+import os
+import uuid as uuid_module
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
@@ -18,6 +20,7 @@ from sqlalchemy import String, and_, case, cast, exists, func, literal, or_, sel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.config import settings
 from app.models.dispatch_remission import (
     BillingCompany,
     DeliveryDestination,
@@ -189,6 +192,21 @@ def _plate(value: Optional[str]) -> str:
     return "".join(ch for ch in (value or "").upper() if ch not in " -")
 
 
+# Logo de la empresa que factura (entrega C): tope propio, porque cada PDF embebe el logo
+# (MAX_UPLOAD_SIZE de los adjuntos es 5 MB). Extension y primeros bytes tienen que coincidir.
+LOGO_MAX_BYTES = 1024 * 1024
+_PNG, _JPG = b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"
+LOGO_MAGIC = {"png": _PNG, "jpg": _JPG, "jpeg": _JPG}
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        if os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
 class DispatchRemissionService:
 
     # ------------------------------------------------------------ catalogos
@@ -224,6 +242,69 @@ class DispatchRemissionService:
         db.commit()
         db.refresh(row)
         return row
+
+    # ------------------------------------------------ logo de la empresa (entrega C)
+
+    def upload_logo(
+        self, db: Session, organization_id: UUID, company_id: UUID, filename: Optional[str], content: bytes
+    ) -> BillingCompany:
+        """Sube o reemplaza el logo. Valida la extension Y los primeros bytes, con tope propio.
+
+        Orden del reemplazo (C6 de QA 2): se escribe el archivo nuevo, se apunta la fila a el,
+        commit, y RECIEN entonces se borra el anterior. Si falla la escritura o el commit, se
+        borra el archivo nuevo y la fila sigue apuntando al anterior, que sigue en disco.
+        """
+        row = self._catalog_row(db, BillingCompany, company_id, organization_id, "Empresa")
+        ext = (filename or "").rsplit(".", 1)[-1].lower() if "." in (filename or "") else ""
+        magic = LOGO_MAGIC.get(ext)
+        if magic is None or not content.startswith(magic):
+            raise _err("El logo tiene que ser una imagen PNG o JPG", status.HTTP_422_UNPROCESSABLE_ENTITY)
+        if len(content) > LOGO_MAX_BYTES:
+            raise _err(
+                f"El logo pasa de {LOGO_MAX_BYTES // (1024 * 1024)} MB: va en cada impreso",
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+            )
+        # El nombre en disco lo pone el servidor (#102 D5): el del usuario nunca toca la ruta.
+        rel = f"remission-logos/{organization_id}/{uuid_module.uuid4()}.{ext}"
+        path = os.path.join(settings.UPLOAD_DIR, rel)
+        old = row.logo_path
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(content)
+            row.logo_path = rel
+            row.logo_updated_at = datetime.now(timezone.utc)
+            db.commit()
+        except Exception:
+            db.rollback()
+            _remove_quietly(path)
+            raise _err("No se pudo guardar el logo", status.HTTP_500_INTERNAL_SERVER_ERROR)
+        if old and old != rel:
+            _remove_quietly(os.path.join(settings.UPLOAD_DIR, old))
+        db.refresh(row)
+        return row
+
+    def delete_logo(self, db: Session, organization_id: UUID, company_id: UUID) -> BillingCompany:
+        """Quita el logo: primero la fila (commit) y despues el archivo."""
+        row = self._catalog_row(db, BillingCompany, company_id, organization_id, "Empresa")
+        old = row.logo_path
+        row.logo_path = None
+        row.logo_updated_at = None
+        db.commit()
+        if old:
+            _remove_quietly(os.path.join(settings.UPLOAD_DIR, old))
+        db.refresh(row)
+        return row
+
+    def logo_file(self, db: Session, organization_id: UUID, company_id: UUID) -> str:
+        """Ruta del archivo del logo, o 404 si no hay o si falta en disco (L2: no 500)."""
+        row = self._catalog_row(db, BillingCompany, company_id, organization_id, "Empresa")
+        if not row.logo_path:
+            raise _err("La empresa no tiene logo", status.HTTP_404_NOT_FOUND)
+        path = os.path.join(settings.UPLOAD_DIR, row.logo_path)
+        if not os.path.isfile(path):
+            raise _err("El archivo del logo no esta en disco", status.HTTP_404_NOT_FOUND)
+        return path
 
     def list_destinations(self, db: Session, organization_id: UUID, include_inactive: bool):
         q = select(DeliveryDestination).where(DeliveryDestination.organization_id == organization_id)

@@ -25,12 +25,17 @@ export interface BillingCompany {
   nit: string | null;
   site: string | null;
   is_active: boolean;
+  /** Entrega C: direccion del encabezado y si hay logo (la ruta en disco nunca llega). */
+  address: string | null;
+  has_logo: boolean;
+  logo_updated_at: string | null;
 }
 
 export interface BillingCompanyInput {
   name: string;
   nit: string | null;
   site: string | null;
+  address?: string | null;
   is_active?: boolean;
 }
 

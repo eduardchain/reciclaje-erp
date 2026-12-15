@@ -48,6 +48,15 @@ class BillingCompany(Base, OrganizationMixin, TimestampMixin):
     nit: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     site: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    # Entrega C (punto 2 de Gustavo): direccion y logo del encabezado del impreso. `logo_path`
+    # es relativo a UPLOAD_DIR y NUNCA sale en una respuesta: se expone `has_logo`.
+    address: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    logo_path: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    logo_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def has_logo(self) -> bool:
+        return bool(self.logo_path)
 
 
 class RemissionPrintProduct(Base, OrganizationMixin, TimestampMixin):
