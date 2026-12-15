@@ -32,6 +32,7 @@ import {
 import { useCurrentFormulas, useKgProfiles } from "@/hooks/useSacConfig";
 import { useScopeSupplierIds } from "@/hooks/useMasterData";
 import { formOrderMap, sortByFormOrder } from "@/utils/formOrder";
+import { lineChargeCents } from "@/utils/shortageCharge";
 import {
   countsAsLiquidated,
   liquidatedTotals,
@@ -424,6 +425,13 @@ export default function InboundDetailPage() {
   // Q-84 D8: cobros del faltante del último lote (vivos o anulados). Vacío
   // para un usuario con alcance (lo decide el servidor).
   const shortageCharges = order.shortage_charges ?? [];
+  // Cobro v2 (C3): lo cobrado por material de la última liquidación. Solo se
+  // pinta como vivo con "live"; con "annulled", en gris y «Revertido»; con
+  // null (sin cobro v2, o un cobro de #174) no hay tabla.
+  const chargeStatus = order.shortage_charge_status ?? null;
+  const chargedLines = chargeStatus
+    ? order.lines.filter((l) => l.shortage_charge_quantity != null)
+    : [];
 
   const goLiquidateEntrada = () => {
     navigate(buildRoute(ROUTES.INBOUND_LIQUIDATE, { id: order.id }));
@@ -999,6 +1007,60 @@ export default function InboundDetailPage() {
             </CardTitle>
           </CardHeader>
           <CardContent>
+            {chargedLines.length > 0 && (
+              <div
+                className={cn("mb-3", chargeStatus === "annulled" && "opacity-60")}
+                data-testid="shortage-material-table"
+                data-status={chargeStatus ?? ""}
+              >
+                {chargeStatus === "annulled" && (
+                  <p className="text-xs font-medium text-slate-500 mb-1" data-testid="shortage-reverted">
+                    Revertido, sin cobro vivo
+                  </p>
+                )}
+                <div className="hidden sm:grid grid-cols-5 gap-2 text-[11px] uppercase tracking-wider text-slate-400 pb-1 border-b border-slate-100">
+                  <span>Material</span>
+                  <span className="text-right">Faltante</span>
+                  <span className="text-right">Cobrado</span>
+                  <span className="text-right">Precio</span>
+                  <span className="text-right">Valor</span>
+                </div>
+                {chargedLines.map((l) => {
+                  const unit = l.material_unit || "kg";
+                  const qty = num(l.shortage_charge_quantity);
+                  const price = num(l.shortage_charge_unit_price);
+                  const value = Number(lineChargeCents(qty, price)) / 100; // HALF_UP, como el servidor
+                  const avg = l.average_unit_price != null ? num(l.average_unit_price) : null;
+                  return (
+                    <div
+                      key={l.id}
+                      className={cn(
+                        "grid grid-cols-2 sm:grid-cols-5 gap-x-2 gap-y-0.5 text-sm py-1 border-b border-slate-50 last:border-0",
+                        chargeStatus === "annulled" && "line-through decoration-slate-300",
+                      )}
+                    >
+                      <span className="col-span-2 sm:col-span-1 font-medium text-slate-700">{l.material_code}</span>
+                      <span className="sm:text-right tabular-nums text-slate-500">
+                        <span className="sm:hidden">Faltante: </span>
+                        {l.discrepancy != null ? formatWeight(-num(l.discrepancy), unit) : "—"}
+                      </span>
+                      <span className="text-right tabular-nums">
+                        <span className="sm:hidden">Cobrado: </span>
+                        {formatWeight(qty, unit)}
+                      </span>
+                      <span className="sm:text-right tabular-nums">
+                        <span className="sm:hidden">Precio: </span>
+                        {fmtMoney(price)}
+                        {avg !== null && (
+                          <span className="block text-[11px] text-slate-400">promedio {fmtMoney(avg)}</span>
+                        )}
+                      </span>
+                      <span className="text-right tabular-nums font-semibold">{fmtMoney(value)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             <div className="space-y-2">
               {shortageCharges.map((c) => (
                 <div
@@ -1033,7 +1095,7 @@ export default function InboundDetailPage() {
                       c.status === "annulled" ? "text-slate-400 line-through" : "text-slate-800"
                     )}
                   >
-                    {formatCurrency(num(c.amount))}
+                    {fmtMoney(num(c.amount))}
                   </span>
                 </div>
               ))}
