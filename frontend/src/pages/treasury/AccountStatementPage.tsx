@@ -378,6 +378,9 @@ export default function AccountStatementPage() {
       {/* En camino (fase 3a): solo con la bandera de remisiones y `dispatch_remissions.view`; sin eso no pide nada */}
       {thirdPartyId && <InTransitCard supplierId={thirdPartyId} />}
 
+      {/* Saldo proyectado del proveedor (Daniel, 15-dic: arriba, bajo «En camino»): solo con la bandera, el permiso propio y view_values */}
+      {thirdPartyId && <ProjectedBalanceCard thirdPartyId={thirdPartyId} />}
+
       {/* Tabla de movimientos */}
       {thirdPartyId && (
         <Card className="shadow-sm">
@@ -643,9 +646,6 @@ export default function AccountStatementPage() {
           </CardContent>
         </Card>
       )}
-
-      {/* Saldo proyectado del proveedor: solo con la bandera, el permiso propio y view_values */}
-      {thirdPartyId && <ProjectedBalanceCard thirdPartyId={thirdPartyId} />}
 
       {!thirdPartyId && (
         <Card className="shadow-sm">
