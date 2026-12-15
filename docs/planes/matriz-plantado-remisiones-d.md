@@ -77,3 +77,21 @@ Los checks de red por permiso (liquidador sin precios de pasa mano; logística s
 | # | Defecto plantado (pantalla) | Debe caer (check del e2e) |
 |---|---|---|
 | PF7 | Sin la nota de N2 bajo los totales | «la nota dice registrados y liquidados» |
+
+## Adenda 2 (pasada 1 de QA 1, fd66ead8…c9; antes de plantar)
+
+**C1 de QA 1:** test nuevo t7d. Un material «unidad» amarrado a una venta con precio: la fila trae `sale_unit_price` y `price_source`, y NO trae `value`.
+
+**Ajuste de pantalla pedido por el Coordinador** (revisión a 1440):
+- el rótulo del pactado va en un renglón propio, en una sola línea bajo los precios; dentro de la columna «Precio venta» se partía en tres;
+- el Excel pasa a la tarjeta de totales.
+
+| # | Defecto plantado | Debe caer (al menos) |
+|---|---|---|
+| P20 | Quitar la guarda `unit == "kg"` del valor de la fila | t7d |
+| P16 (reescrita) | Quitar los DOS filtros de organización: el de `filters` y el de `self._query(organization_id)`. Con uno solo es equivalente, porque el otro ya filtra | t11 |
+| P7 (regla escrita) | Reemplazar el filtro de estado en Python por uno SQL: `EXISTS` vínculo remisión → pasa mano con `DoubleEntry.status == document_status`, de cualquier proveedor, y no filtrar por estado en Python. En T9B, el renglón de Osleido (pasa mano cancelado) entra en «registered» porque el de Jorge está registrado | t9 |
+
+| # | Defecto plantado (pantalla) | Debe caer (check del e2e) |
+|---|---|---|
+| PF8 | El rótulo del pactado vuelve a la celda de «Precio venta» (se parte) | «el rótulo del pactado va en una sola línea» |
