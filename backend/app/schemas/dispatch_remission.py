@@ -535,6 +535,91 @@ class InTransitResponse(BaseModel):
     totals: InTransitTotals
 
 
+# ----------------------------------------------------------------------------- entrega D: Seguimiento
+
+class TrackingKgDifference(BaseModel):
+    """Kilos del material en la remision contra la cantidad del documento (`sale_mismatch` /
+    `double_entry_mismatch`): solo viene si difieren."""
+    remission_kg: float
+    document_quantity: float
+
+
+class TrackingLastAgreed(BaseModel):
+    """El ultimo precio pactado del par (proveedor, cliente, material): sin pasa mano vivo. NO trae total,
+    para que nadie lo sume como facturado."""
+    purchase_unit_price: Optional[Decimal] = None
+    sale_unit_price: Optional[Decimal] = None
+    double_entry_id: UUID
+    double_entry_number: int
+    date: CalendarDate
+
+    @field_serializer("purchase_unit_price", "sale_unit_price")
+    def _number(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class TrackingItem(BaseModel):
+    """Un renglon de remision en Seguimiento.
+
+    Las claves de precio (`price_source`, `sale_unit_price`, `purchase_unit_price`, `value`,
+    `last_agreed`) solo se ponen con su permiso; la ruta usa `response_model_exclude_unset`, asi que
+    sin el permiso NO existen en el JSON (no viajan como null).
+    """
+    remission_id: UUID
+    remission_label: str
+    remission_status: str
+    date: datetime
+    destination_name: Optional[str] = None
+    client_id: Optional[UUID] = None
+    client_name: Optional[str] = None
+    line_id: UUID
+    position: int
+    source: Literal["bodega", "proveedor"]
+    supplier_id: Optional[UUID] = None
+    supplier_name: Optional[str] = None
+    material_id: UUID
+    material_code: Optional[str] = None
+    material_name: Optional[str] = None
+    material_unit: str
+    kg: Optional[Decimal] = None
+    document_type: Literal["sale", "double_entry"]
+    document_id: Optional[UUID] = None
+    document_number: Optional[int] = None
+    document_status: Literal["none", "registered", "liquidated"]
+    material_in_document: Optional[bool] = None
+    document_kg_difference: Optional[TrackingKgDifference] = None
+    price_source: Optional[Literal["document_liquidated", "document_registered", "last_agreed", "none"]] = None
+    sale_unit_price: Optional[Decimal] = None
+    purchase_unit_price: Optional[Decimal] = None
+    value: Optional[Decimal] = None
+    last_agreed: Optional[TrackingLastAgreed] = None
+
+    @field_serializer("kg", "sale_unit_price", "purchase_unit_price", "value")
+    def _number(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class TrackingTotals(BaseModel):
+    """`billed_sales` («Facturado bodega») solo con `sales.view_prices`; `billed_double_entries`
+    («Facturado pasa mano») solo con `double_entries.view_values`. Cada (documento, material) cuenta
+    una vez; incluyen documentos registrados y liquidados; el ultimo pactado no entra."""
+    rows: int
+    kg: Decimal
+    lines_no_weight: int
+    billed_sales: Optional[Decimal] = None
+    billed_double_entries: Optional[Decimal] = None
+
+    @field_serializer("kg", "billed_sales", "billed_double_entries")
+    def _number(self, value: Optional[Decimal]) -> Optional[float]:
+        return None if value is None else float(value)
+
+
+class TrackingResponse(BaseModel):
+    items: list[TrackingItem]
+    total: int
+    totals: TrackingTotals
+
+
 # ----------------------------------------------------------------------------- fase 3a entrega B: precios del par
 
 class PairPrice(BaseModel):

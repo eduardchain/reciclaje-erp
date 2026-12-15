@@ -28,6 +28,7 @@ import type { PendingSaleItem, Remission, RemissionStatus, SaleSummary } from "@
 import { NoRemissionDialog } from "./NoRemissionDialog";
 import { RemissionStatusBadge } from "./RemissionStatusBadge";
 import { InTransitCard } from "@/components/dispatch-remissions/InTransitCard";
+import { TrackingView } from "./TrackingView";
 
 const STATUS_TABS = [
   { value: "all", label: "Todas" },
@@ -69,7 +70,8 @@ export default function RemissionsPage() {
   const { hasPermission } = usePermissions();
   const canManage = hasPermission("dispatch_remissions.manage");
 
-  const view = searchParams.get("view") === "pending" ? "pending" : "list";
+  const rawView = searchParams.get("view");
+  const view = rawView === "pending" ? "pending" : rawView === "tracking" ? "tracking" : "list";
   const status = searchParams.get("status") ?? "all";
   const search = searchParams.get("q") ?? "";
   // «Ventas sin remisión» tiene su propio buscador: lo que se escribe en una pestaña no filtra la otra
@@ -145,14 +147,18 @@ export default function RemissionsPage() {
         </div>
       </PageHeader>
 
+      {/* Tres pestañas no caben a 390: la fila se desplaza sola, sin mover la página */}
+      <div className="overflow-x-auto -mx-3 px-3 sm:mx-0 sm:px-0">
       <Tabs value={view} onValueChange={(v) => setParam("view", v)}>
-        <TabsList>
+        <TabsList className="inline-flex w-max sm:w-auto">
           <TabsTrigger value="list">Remisiones</TabsTrigger>
           <TabsTrigger value="pending">
             Ventas sin remisión{pendingCount.data ? ` (${pendingCount.data.total})` : ""}
           </TabsTrigger>
+          <TabsTrigger value="tracking">Seguimiento</TabsTrigger>
         </TabsList>
       </Tabs>
+      </div>
 
       {view === "list" && <InTransitCard />}
 
@@ -179,6 +185,9 @@ export default function RemissionsPage() {
         </div>
       )}
 
+      {view === "tracking" && <TrackingView />}
+
+      {view !== "tracking" && (
       <ResponsiveFilterBar>
         <div className="w-full sm:w-72">
           <SearchInput
@@ -215,8 +224,9 @@ export default function RemissionsPage() {
           </>
         )}
       </ResponsiveFilterBar>
+      )}
 
-      {view === "list" ? (
+      {view === "tracking" ? null : view === "list" ? (
         <>
           <div className="overflow-x-auto -mx-3 px-3 sm:mx-0 sm:px-0">
             <Tabs value={status} onValueChange={(v) => setParam("status", v)}>
