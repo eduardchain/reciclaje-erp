@@ -71,3 +71,10 @@ P33 se planta partido, como pidió QA 1: **P33a** (saldo vivo) y **P33b** (as-of
 | P40 | **H4:** la ventana de falla de G4 es desde S0, no la de cada corrida | `test_g4_dos_corridas_manual_en_medio` |
 | P41 | **H5:** con la corrida detenida no se escribe el informe para Johana | `test_informe_con_corrida_detenida` |
 | P42 | **H7:** `url_local` por prefijo de texto («127.algo.com» pasa) | `test_eco_token_local_solo_url_local` |
+
+## Adenda 3 (pedido de Johana vía el Coordinador, 16-dic: tipo «Activos Fijos»), antes de plantar
+
+| Fila | Defecto plantado | Cae |
+|---|---|---|
+| P43 | Una fila de tipo «Activos Fijos» detiene la corrida (o se intenta cargar) en vez de quedar fuera con su motivo | `test_activo_fijo_no_se_carga_y_tiene_motivo` |
+| P44 | G4 trata un movimiento del módulo de Activos Fijos (`asset_payment`) como ajeno sin origen | `test_g4_pago_de_activo_se_declara` |

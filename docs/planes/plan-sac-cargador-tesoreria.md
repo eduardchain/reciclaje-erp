@@ -473,3 +473,15 @@ El saldo de Caja Green Loop al 11-dic se le pide cuando el detector de §4.6 est
 - Las filas pendientes no se inventan: se cargan en una segunda corrida del mismo lote, que la huella hace segura.
 - Lo de la hoja de Johana desde el 12-dic va con la plantilla nueva y otra corrida con lote nuevo.
 - Las obligaciones del módulo F y la retención en cruces (#144) quedan fuera.
+
+
+## Adenda 1 (16-dic): filas de tipo «Activos Fijos» (pedido de Johana vía el Coordinador)
+
+Johana agregó el tipo «Activos Fijos» a la lista de la hoja: un pago de 5.230.000 de Caja Circunvalar para un activo que todavía no registra (Q-97 (6), los 5,3 M). Un activo fijo no va por la hoja: va por el módulo de Activos Fijos, que crea su movimiento (`asset_payment` desde una cuenta o `asset_purchase` a crédito, #21).
+
+- **Una fila de tipo «Activos Fijos» no se carga nunca.** No detiene la corrida: queda fuera como una excluida, con el motivo propio «va por el módulo de Activos Fijos» en `--plan` y en el informe de §7.1. G1 no la exige, y G2b no le suma efecto (el script no la tipa).
+  - Antes de esta adenda, un tipo fuera de los 5 detenía la corrida entera (`tipo_desconocido`, exit 2), salvo que `decisiones.json` lo excluyera por huella. Eso sigue igual para cualquier otro tipo.
+- **G4 y el pago del activo.** Si Johana crea el activo pagado desde una cuenta del lote, su `asset_payment` es un movimiento ajeno. G4 lo trata **con origen: el módulo de Activos Fijos**, por su tipo, y lo declara en vez de fallar. Los tipos `asset_*` solo los crea ese módulo: Tesorería no los registra ni los anula (`money_movement.py`, `ASSET_MOVEMENT_TYPES`). Su efecto en la cuenta sí entra a G2a (vivo y as-of), como todo ajeno.
+- **G2b.** Si el activo queda registrado con fecha entre el 1 y el 11-dic, el sistema ya trae el pago y no hay diferencia que declarar. Si no, la diferencia de la caja va en `control_11dic.json` como declarada.
+
+Matriz: adenda 3 (P43, P44).
