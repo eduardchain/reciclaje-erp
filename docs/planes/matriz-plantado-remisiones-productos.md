@@ -80,3 +80,18 @@ Un defecto en una vía compartida (por ejemplo, el filtro de organización) pued
 - Dirigidas por grep de la superficie (`dispatch_remission`, `print_description`, `RemissionFormPage`, `RemissionCatalogsPage`, `entitySearchScore`), más las tres guardas. La predicción se escribe antes.
 - Golden no aplica, y se mide contra `CAPTURES`.
 - Lint, `tsc`, `build`; capturas a 1440 y 390.
+
+## Adenda 1 (QA 2, `matriz_productos_veredicto.md` 5a2e07f9…c94d; antes del código que mide)
+
+- **B1.** Al editar una remisión, el `print_description` guardado cuenta como escrito a mano: cambiar el material no lo pisa.
+- **B2.** El campo «En el impreso» limita a 150 caracteres, y un nombre de producto de más de 150 da 422 en el POST.
+
+| ID | Qué afirma |
+|---|---|
+| E8 | Al editar una remisión con texto guardado en «En el impreso», cambiar el material del renglón no pisa el texto |
+| T1b | `POST /print-products` con un nombre de 151 caracteres da 422 y uno de 150 da 201; el campo «En el impreso» tiene `maxLength` 150 (lo afirma E5) |
+
+| P | Defecto plantado | Cae |
+|---|---|---|
+| PF9 | Al editar, el marcador de «lo propuesto» arranca con el texto cargado, así que cambiar el material lo pisa | = E8 |
+| P12 | El schema del producto sin `max_length=150` | = T1b |
