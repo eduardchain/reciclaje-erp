@@ -5,7 +5,7 @@ No se asigna a ningun rol de sistema (politica D4 de E1); el Coordinador lo agre
 Costa en produccion, con el OK de Daniel.
 
 Revision ID: b5d7f9a1c3e6
-Revises: f2c4e6a8b0d3
+Revises: a3c5e7f9b1d4
 """
 from typing import Union
 from uuid import uuid4
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "b5d7f9a1c3e6"
-down_revision: Union[str, None] = "f2c4e6a8b0d3"
+down_revision: Union[str, None] = "a3c5e7f9b1d4"
 branch_labels: Union[str, None] = None
 depends_on: Union[str, None] = None
 
