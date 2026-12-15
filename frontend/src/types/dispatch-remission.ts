@@ -316,6 +316,29 @@ export interface RemissionOptions {
   customers: NamedOption[];
 }
 
+// ---------------------------------------------------------------- entrega A: placas por historial
+
+/** Lo de la ULTIMA remision no anulada con esa placa. `key` es la placa normalizada por el servidor. */
+export interface PlateSuggestion {
+  plate: string;
+  key: string;
+  /** null si el conductor ya no esta activo: las copias de texto salen igual. */
+  driver_id: string | null;
+  driver_name: string | null;
+  driver_document: string | null;
+  driver_phone: string | null;
+  vehicle_type: string | null;
+  remission_label: string;
+  /** Fecha de negocio de la remision: se pinta con `formatDate`, sin hora. */
+  date: string;
+}
+
+/** `query_key` es la placa buscada normalizada por el servidor: la pantalla compara contra `key`. */
+export interface PlatesResponse {
+  query_key: string;
+  items: PlateSuggestion[];
+}
+
 // ---------------------------------------------------------------- fase 3a: «en camino»
 
 /** Lo que un proveedor tiene en camino. `value` NO existe sin `double_entries.view_values` (ausente, no null). */

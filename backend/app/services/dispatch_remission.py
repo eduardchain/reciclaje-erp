@@ -1115,6 +1115,52 @@ class DispatchRemissionService:
         }
         return {"suppliers": suppliers, "totals": totals}
 
+    PLATES_LIMIT = 20
+
+    def plates(self, db: Session, organization_id: UUID, q: Optional[str] = None) -> list[dict]:
+        """Las placas ya usadas, una por placa, con lo de su ULTIMA remision no anulada.
+
+        La placa se compara con `_plate`, la UNICA normalizacion del modulo (C5): las
+        candidatas se agrupan y se filtran en Python, no con una segunda regla en SQL.
+        La ultima es la de `date` mas reciente y, con la misma fecha, la de `created_at`
+        mas reciente. El `driver_id` sale solo si ese conductor sigue activo; las copias
+        de texto salen siempre. Tope de PLATES_LIMIT, por fecha de la ultima remision.
+        """
+        rows = db.execute(
+            select(DispatchRemission, Driver.is_active)
+            .outerjoin(Driver, Driver.id == DispatchRemission.driver_id)
+            .where(
+                DispatchRemission.organization_id == organization_id,
+                DispatchRemission.status != "anulada",
+                DispatchRemission.plate.is_not(None),
+            )
+            .order_by(DispatchRemission.date.desc(), DispatchRemission.created_at.desc())
+        ).all()
+        prefix = _plate(q)
+        seen: set[str] = set()
+        items: list[dict] = []
+        for r, driver_active in rows:
+            key = _plate(r.plate)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            if prefix and not key.startswith(prefix):
+                continue
+            items.append({
+                "plate": r.plate,
+                "key": key,
+                "driver_id": r.driver_id if r.driver_id is not None and driver_active else None,
+                "driver_name": r.driver_name,
+                "driver_document": r.driver_document,
+                "driver_phone": r.driver_phone,
+                "vehicle_type": r.vehicle_type,
+                "remission_label": _label(r),
+                "date": r.date,
+            })
+            if len(items) >= self.PLATES_LIMIT:
+                break
+        return items
+
     def next_number(self, db: Session, organization_id: UUID) -> Optional[str]:
         """El mayor numero usado + 1 (propuesta editable; los anulados cuentan)."""
         highest = db.execute(

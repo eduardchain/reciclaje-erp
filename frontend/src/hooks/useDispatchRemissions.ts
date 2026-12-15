@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useOrgSettings } from "@/hooks/useOrgSettings";
@@ -88,6 +88,26 @@ export function useNextRemissionNumber(enabled: boolean) {
     queryFn: dispatchRemissionService.nextNumber,
     enabled,
     staleTime: 0,
+  });
+}
+
+function useDebouncedText(value: string, ms: number): string {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return debounced;
+}
+
+/** Placas ya usadas que empiezan como `q` (entrega A), con 300 ms de espera al escribir. */
+export function usePlateSuggestions(q: string) {
+  const term = useDebouncedText(q.trim(), 300);
+  return useQuery({
+    queryKey: [KEY, "plates", term],
+    queryFn: () => dispatchRemissionService.plates(term),
+    enabled: term.length > 0,
+    staleTime: 30_000,
   });
 }
 

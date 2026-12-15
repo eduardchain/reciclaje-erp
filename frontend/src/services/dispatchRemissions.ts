@@ -12,6 +12,7 @@ import type {
   NoRemissionReason,
   PairPricesResponse,
   PendingSalesResponse,
+  PlatesResponse,
   Remission,
   RemissionCreate,
   RemissionDoubleEntryResult,
@@ -123,6 +124,9 @@ export const dispatchRemissionService = {
 
   nextNumber: async () =>
     (await apiClient.get<{ next_number: string | null }>(`${BASE}/next-number`)).data.next_number,
+
+  plates: async (q: string) =>
+    (await apiClient.get<PlatesResponse>(`${BASE}/plates`, { params: { q } })).data,
 
   getCompanies: async (includeInactive = false) =>
     (await apiClient.get<BillingCompany[]>(`${BASE}/billing-companies`, {
