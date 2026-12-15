@@ -58,3 +58,20 @@ Frontend (e2e a 1440 y 390, con el backend y Vite locales):
 | PF2 | La pantalla llena sola al editar | = E3 |
 | PF3 | La pantalla no llena en una nueva vacía | = E1 |
 | PF4 | «Usar» llena solo el nombre del conductor | = E2 |
+
+## Adenda 1 (QA 2, `matriz_placas_veredicto.md` 918beff9…734f; antes del código que mide)
+
+- **A1.** T5 crea al menos 21 placas vivas y afirma las 20 más recientes, en orden. Sin eso, P10 no puede caer.
+- **A2.** P8 se planta cambiando `require_permission(VIEW)` por `get_required_org_context`. Si solo se quita, el test cae por falta de contexto y no mide el permiso.
+- **A5.** La fecha de la pista sale de `date` con `formatDate`, sin hora (#87, #159). E2 la afirma con una fecha conocida.
+
+| ID | Qué afirma |
+|---|---|
+| E5 | Conductor del historial inactivo: se llenan los textos (nombre, documento, celular) y el tipo, y el selector del catálogo queda vacío (A3) |
+| E6 | Una placa sin historial no llena nada y no muestra pista (A4) |
+
+| P | Defecto plantado | Cae |
+|---|---|---|
+| PF5 | La pantalla pone el `driver_id` aunque la respuesta lo traiga null (usa el nombre para buscarlo en el catálogo) | = E5 |
+| PF6 | La pantalla muestra la pista con cualquier sugerencia de prefijo, sin coincidencia exacta | = E6 |
+| PF7 | La pista pinta la fecha con `formatDateTime` | = E2 |
