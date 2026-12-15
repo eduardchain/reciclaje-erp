@@ -63,3 +63,26 @@ El cableado de `correr_gate` → `Gate.g7` (las listas que se le pasan y el inst
 | P14 | los eximidos se agregan a `g.fallas` en vez de a `g.declaradas` | t1 y t11 |
 
 Las rutas de compra (P5), ajuste (P7) y movimiento (P6) ya tienen su fila.
+
+## Adenda 2 (H-G7-1 de QA 2, pasada 1 sobre 3eb52c6; antes de construir)
+
+`Lector.leer()` estampa `leido_en` al FINAL de la lectura, de 4 a 7 minutos después de leer la lista de Entradas. Si un hijo de un documento copiado se crea en ese intervalo, después de que se leyó su lista, queda con `created_at < leido_en` y G7 lo exime aunque no esté en el volcado. El arreglo:
+
+- `leer()` estampa `leido_desde` al COMIENZO, antes del primer GET; `leido_en` no se toca;
+- G7 corta por `leido_desde`;
+- un volcado viejo, sin `leido_desde`, corta por `leido_en` y lo dice en el log: «volcado sin leido_desde: corte por leido_en».
+
+| Test | Caso | Esperado |
+|---|---|---|
+| t12 | hijo de una Entrada copiada con `leido_desde < created_at < leido_en` | FALLA, y el texto dice «después del inicio de la lectura del volcado» |
+| t13 | volcado sin `leido_desde`: un hijo de copiado creado antes de `leido_en` | eximido, y el log dice «volcado sin leido_desde: corte por leido_en» |
+| t14 | `Lector.leer()` con una API fingida que anota el instante de cada GET | `leido_desde <= primer GET` y `último GET <= leido_en` |
+
+| P | Defecto plantado | Cae (predicción) |
+|---|---|---|
+| P15 | G7 corta por `leido_en` aunque el volcado traiga `leido_desde` | t12 |
+| P16 | `leido_desde` se estampa al final de `leer()`, junto a `leido_en` | t14 |
+| P17 | sin el respaldo: un volcado sin `leido_desde` revienta (KeyError) | t13, y además todos los de G7 cuyo volcado no trae `leido_desde` (t1–t11 usan el fixture viejo, ver abajo) |
+| P18 | el respaldo corta por `leido_en` sin escribirlo en el log | t13 |
+
+Fixture: `_volcado_g7` pasa a traer `leido_desde` (19:20) y `leido_en` (19:30); `ANTES_LEER` (19:13:51) cae antes de los dos, así que t1–t11 no cambian de resultado. t13 usa un volcado sin `leido_desde`. Con ese fixture, P17 tumba t13 y solo t13; la línea de P17 de arriba queda escrita así para no reescribirla, y la predicción efectiva es **t13**.
