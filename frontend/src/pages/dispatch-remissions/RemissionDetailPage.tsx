@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { AlertTriangle, ArrowLeft, FileDown, Link2, Pencil, Plus, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CheckCircle2, FileDown, Link2, Pencil, Plus, Undo2, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -24,6 +24,7 @@ import {
   usePendingRemissionSales,
   useRemission,
   useRemissionOptions,
+  useSetRemissionStatus,
   useSetRemissionThirdParty,
 } from "@/hooks/useDispatchRemissions";
 import { useAuthStore } from "@/stores/authStore";
@@ -98,6 +99,7 @@ export default function RemissionDetailPage() {
   const detach = useDetachRemissionSale();
   const setThirdParty = useSetRemissionThirdParty();
   const detachEntry = useDetachRemissionDoubleEntry();
+  const setStatus = useSetRemissionStatus();
 
   const [annulOpen, setAnnulOpen] = useState(false);
   const [reason, setReason] = useState("");
@@ -157,6 +159,28 @@ export default function RemissionDetailPage() {
 
       <div className="flex flex-wrap items-center gap-2">
         <RemissionStatusBadge status={remission.status} />
+        {/* Gustavo: marcar facturada sin entrar a Editar. Facturada no bloquea nada (10-dic),
+            así que también se puede devolver a «En viaje». Mismo permiso que Editar. */}
+        {canManage && remission.status !== "facturada" && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={setStatus.isPending}
+            onClick={() => setStatus.mutate({ id: remission.id, status: "facturada" })}
+          >
+            <CheckCircle2 className="h-4 w-4 mr-1" /> Marcar como facturada
+          </Button>
+        )}
+        {canManage && remission.status === "facturada" && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={setStatus.isPending}
+            onClick={() => setStatus.mutate({ id: remission.id, status: "viaje" })}
+          >
+            <Undo2 className="h-4 w-4 mr-1" /> Volver a «En viaje»
+          </Button>
+        )}
         {remission.status === "anulada" && (
           <span className="text-sm text-red-700">
             {remission.annulled_reason}
