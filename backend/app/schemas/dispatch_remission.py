@@ -600,16 +600,24 @@ class TrackingItem(BaseModel):
 
 
 class TrackingTotals(BaseModel):
-    """`billed_sales` («Facturado bodega») solo con `sales.view_prices`; `billed_double_entries`
+    """`billed_sales*` («Facturado bodega») solo con `sales.view_prices`; `billed_double_entries*`
     («Facturado pasa mano») solo con `double_entries.view_values`. Cada (documento, material) cuenta
-    una vez; incluyen documentos registrados y liquidados; el ultimo pactado no entra."""
+    una vez; el ultimo pactado no entra. `*_registered` es el pre-liquidado (documento registrado),
+    `*_liquidated` el liquidado, y el total sin sufijo es exactamente su suma."""
     rows: int
     kg: Decimal
     lines_no_weight: int
     billed_sales: Optional[Decimal] = None
+    billed_sales_registered: Optional[Decimal] = None
+    billed_sales_liquidated: Optional[Decimal] = None
     billed_double_entries: Optional[Decimal] = None
+    billed_double_entries_registered: Optional[Decimal] = None
+    billed_double_entries_liquidated: Optional[Decimal] = None
 
-    @field_serializer("kg", "billed_sales", "billed_double_entries")
+    @field_serializer(
+        "kg", "billed_sales", "billed_sales_registered", "billed_sales_liquidated",
+        "billed_double_entries", "billed_double_entries_registered", "billed_double_entries_liquidated",
+    )
     def _number(self, value: Optional[Decimal]) -> Optional[float]:
         return None if value is None else float(value)
 

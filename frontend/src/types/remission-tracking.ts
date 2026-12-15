@@ -51,10 +51,16 @@ export interface TrackingTotals {
   rows: number;
   kg: number;
   lines_no_weight: number;
-  /** «Facturado bodega»: solo con `sales.view_prices`. */
+  /** «Facturado bodega»: solo con `sales.view_prices`. Es la suma exacta de sus dos partes. */
   billed_sales?: number;
-  /** «Facturado pasa mano»: solo con `double_entries.view_values`. */
+  /** Pre-liquidado de bodega (ventas registradas) y liquidado (ventas liquidadas). */
+  billed_sales_registered?: number;
+  billed_sales_liquidated?: number;
+  /** «Facturado pasa mano»: solo con `double_entries.view_values`. Es la suma exacta de sus dos partes. */
   billed_double_entries?: number;
+  /** Pre-liquidado de pasa mano (registrados) y liquidado (liquidados). */
+  billed_double_entries_registered?: number;
+  billed_double_entries_liquidated?: number;
 }
 
 export interface TrackingResponse {

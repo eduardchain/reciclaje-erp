@@ -3,7 +3,16 @@ import type { TrackingDocumentStatus, TrackingItem, TrackingLastAgreed } from "@
 
 /** N2: lo que suman los dos facturados, dicho bajo los totales (pantalla y Excel). */
 export const BILLED_NOTE =
-  "Incluye ventas y pasa manos registrados y liquidados. La suma de la columna Valor puede no coincidir con lo facturado: los kilos de la remisión no son los del documento.";
+  "Pre-liquidado: ventas y pasa manos registrados (con precio, sin liquidar). Liquidado: los ya liquidados. La suma de la columna Valor puede no coincidir con lo facturado: los kilos de la remisión no son los del documento.";
+
+/** «Pre-liquidado $X · Liquidado $Y» de un facturado; lo usan la pantalla y el Excel. */
+export function billedPartsLabel(
+  registered: number | undefined,
+  liquidated: number | undefined,
+  money: (n: number) => string,
+): string {
+  return `Pre-liquidado ${money(registered ?? 0)} · Liquidado ${money(liquidated ?? 0)}`;
+}
 
 export const DOCUMENT_STATUS_LABELS: Record<TrackingDocumentStatus, string> = {
   none: "Sin documento",
