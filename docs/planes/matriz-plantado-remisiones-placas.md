@@ -75,3 +75,17 @@ Frontend (e2e a 1440 y 390, con el backend y Vite locales):
 | PF5 | La pantalla pone el `driver_id` aunque la respuesta lo traiga null (usa el nombre para buscarlo en el catálogo) | = E5 |
 | PF6 | La pantalla muestra la pista con cualquier sugerencia de prefijo, sin coincidencia exacta | = E6 |
 | PF7 | La pista pinta la fecha con `formatDateTime` | = E2 |
+
+## Adenda 2 (QA 2, pasada 1: `remisiones_a_pasada1.md` 2d50f33c…606e; antes del plantado)
+
+- **H-A1.** E4 elige la opción como un usuario: `.click()` real a 1440, y a 390 con `hasTouch: true` e `isMobile: true` y `.tap()`. Así pasa por el blur del campo, que desmonta la lista. Re-corrido el 14-dic sobre `adb4ff8` sin tocar la pantalla: 21/21 a 1440 y 21/21 a 390 (`e2e_1440.log`, `e2e_390.log`; los de `dispatchEvent` quedan como `*_v1_dispatchEvent.log`).
+
+| P | Defecto plantado | Cae |
+|---|---|---|
+| PF8 | La opción de la lista elige con `onClick` en vez de `onMouseDown` con `preventDefault` (el blur desmonta la lista antes del clic) | = E4 con clic o toque real |
+
+Se declaran, sin cambio de código:
+- **N1.** Durante los 300 ms de espera, la pista y «Usar» pueden ser de la placa anterior.
+- **N2.** El formulario se llena cuando lo escrito coincide con una placa del historial, mientras se escribe, y no solo al elegir o al salir del campo como dice el plan.
+- **N3.** Al editar la última remisión de una placa, la pista se nombra a sí misma.
+- **N4.** Cada búsqueda lee todas las remisiones vivas de la organización; con el volumen de hoy no pesa.
