@@ -1,6 +1,6 @@
 # Plan: cierre de remisiones con lo que pidió Gustavo (puntos 1, 2, 4 y 5)
 
-Coder 2 · 14-dic · v1.0 · solo plan, sin código. Base: develop `7127130`.
+Coder 2 · 14-dic · v1.1 (§7 decidido por Daniel y §8 nuevo) · solo plan, sin código. Base: develop `7127130`.
 Se construye recién con el GO de QA 2 y la autorización de Daniel. No entra al deploy de esta noche.
 
 ## 0. De dónde sale
@@ -13,6 +13,7 @@ Se construye recién con el GO de QA 2 y la autorización de Daniel. No entra al
 - Decisiones de Daniel (ventanita, 14-dic 20:1x COL, las dos la recomendada):
   - **placas por historial**, sin catálogo;
   - **el producto del impreso propone el último usado** con ese material.
+- Más decisiones de Daniel (ventanita, 14-dic), las tres la recomendada: las preguntas del §7.
 - El punto 3 (precio pactado del par al crear el pasa mano) ya existe en develop: es una demo. El punto 6 (precios de directos por destino) queda fuera.
 
 Las remisiones (fases 1, 2, 3a, 4 y «No lleva remisión») están en develop y **todavía no en producción**. No hay datos que migrar. Todo va detrás de la bandera `remissions_enabled` (el router ya la exige), así que Meta, SAC y las demo no ven nada.
@@ -106,8 +107,7 @@ Cada una es una entrega de nivel **lógica** con su propia pasada de QA, su matr
 - El impreso no cambia: usa `print_description` o, si está vacío, el nombre del material.
 
 **Carga inicial.** La lista que mandó Gustavo (`01_lista_productos_excel.png`) trae 31 productos. Está transcrita en el anexo A. Dos se parecen: «CHATARRA-PAQUITAS» y «CHATARRA PAQUITA». Se cargan los dos tal cual, porque el catálogo los distingue por el guion, y Costa desactiva el que sobre.
-- **Recomendado:** después del deploy, el Coordinador los carga por la API, con el OK de Daniel y la lista del anexo.
-- **Alternativa:** que los cargue Costa desde Catálogos.
+**Decidido por Daniel:** después del deploy, el Coordinador los carga por la API, tal como están en el anexo A, con un OK de Daniel en ese momento. Ver el §8.
 
 **Tests (backend):**
 - t1: crear, listar, renombrar y desactivar;
@@ -237,8 +237,8 @@ Sigue sin respuesta si Reciclajes Nacionales despacha con su propio encabezado. 
 | John | bascula | no | no | no |
 
 - **Ningún usuario real tiene hoy `dispatch_remissions.view`.** El módulo no está en producción y sus permisos no se asignan a roles de sistema. Así que hoy solo Gustavo, por admin, vería la vista.
-- **Quien manda a facturar:** Gustavo escribe «somos», así que se incluye. Es admin y ve todo. **Pregunta para Daniel:** confirmar que «quien manda a facturar» es Gustavo y no otra persona.
-- **El liquidador (Nixon)** vería el precio de las ventas de bodega, pero **no los del pasa mano ni el último pactado**: no tiene `double_entries.view_values`. Para que vea la vista completa le faltan `dispatch_remissions.view` y `double_entries.view_values`. **No se le asigna nada sin Daniel.**
+- **Quien manda a facturar es Gustavo** (decidido por Daniel). Es admin y ve todo, así que no se le asigna nada.
+- **El liquidador (Nixon)** vería hoy el precio de las ventas de bodega, pero **no los del pasa mano ni el último pactado**: no tiene `double_entries.view_values`. **Decidido por Daniel:** se le dan `dispatch_remissions.view` y `double_entries.view_values` en producción, después del deploy, con un OK de Daniel en ese momento. Antes se revisa por GET quién más tiene su rol. Ver el §8.
 - Gabriel y Hender (viewer) tienen los dos permisos de precio, pero no `dispatch_remissions.view`. Si algún día se les da, verían precios, y Gustavo pidió que solo los vean el liquidador y él. Queda escrito para cuando se asigne.
 - Antes del deploy, el Coordinador reconfirma estos permisos en producción por GET: la copia es del 10-dic.
 
@@ -276,15 +276,41 @@ Sigue sin respuesta si Reciclajes Nacionales despacha con su propio encabezado. 
 - El detalle de la remisión sigue sin precios. La vista con precios es Seguimiento.
 - Ninguna tabla compartida cambia. La flota de SAC (`drivers`, `vehicles`) no se toca: A lee las copias de texto de las remisiones.
 
-## 7. Preguntas que quedan
+## 7. Decisiones de Daniel y lo que queda
 
-Para Daniel:
-1. ¿«Quien manda a facturar» es Gustavo?
-2. ¿Se le dan a Nixon (liquidador) `dispatch_remissions.view` y `double_entries.view_values` para que vea Seguimiento completo? Sin eso, ve solo el precio de bodega.
-3. La carga de los 31 productos: ¿por la API, por el Coordinador después del deploy (recomendado), o por Costa?
+Decidido por Daniel (ventanita, 14-dic, las tres con la recomendada):
+1. «Quien manda a facturar» es **Gustavo**. Es admin y no se le asigna nada.
+2. A **Nixon** (liquidador) se le dan `dispatch_remissions.view` y `double_entries.view_values`. Se hace en producción después del deploy, con la lectura previa del §8.1 y un OK de Daniel en ese momento.
+3. Los **31 productos** los carga el Coordinador por la API después del deploy, tal como están en el anexo A, con un OK de Daniel en ese momento (§8.2).
 
 Para Gustavo (no bloquea):
-4. ¿Reciclajes Nacionales despacha con su propio encabezado?
+4. ¿Reciclajes Nacionales despacha con su propio encabezado? Si lo tiene, se configura en Catálogos → Empresas como las otras dos.
+
+## 8. Runbook de las escrituras en producción después del deploy
+
+Las corre solo el Coordinador, cada una con un OK de Daniel en ese momento. Se hacen después del deploy que lleve las entregas, porque `dispatch_remissions.view` y la tabla de productos nacen con esas migraciones. Cada lectura y cada escritura va a un log con `EXIT=` en `~/sac-evidencia/<fecha>/`.
+
+### 8.1 Permisos de Nixon (Costa)
+
+`PATCH /roles/{id}` con `permission_codes` **reemplaza la lista entera**, y un código que no existe se ignora en silencio (`role.py`, `update_role`: filtra `Permission.code.in_(…)` sin avisar). Por eso se lee antes y se compara después.
+
+1. **Lectura, solo GET:**
+   - `GET /organizations/{costa}/members`: el rol de Nixon y **todos los miembros que tienen ese mismo rol**.
+   - `GET /roles/{rol}`: la lista actual de códigos, que se guarda en el log tal cual.
+   - `GET /roles/permissions`: que existan `dispatch_remissions.view` y `double_entries.view_values`.
+2. **Detención:** si el rol lo tiene otro usuario además de Nixon, **va a Daniel antes de asignar**, con la lista. Si no se quiere ampliar a los otros, la salida es un rol propio para Nixon, decidido por Daniel. También se para si falta alguno de los dos permisos.
+3. **Escritura, con el OK de Daniel:** `PATCH /roles/{rol}` con `permission_codes` = los códigos leídos en el paso 1 **más** los dos nuevos.
+4. **Comprobación:** `GET /roles/{rol}` otra vez. El conjunto tiene que ser exactamente el leído más los dos, ni uno más ni uno menos.
+   - Si falta uno de los leídos, se repone con otro `PATCH` con la lista del paso 1 más los dos, y se avisa a Daniel.
+   - Con Nixon ya entrando: Remisiones → Seguimiento le muestra los precios de bodega y de pasa mano, y el último pactado en gris.
+
+### 8.2 Carga de los 31 productos (Costa)
+
+1. **Lectura:** `GET /dispatch-remissions/print-products?include_inactive=true` debe dar 0 filas. Si ya hay productos, se para y se le muestra a Daniel: alguien empezó a cargarlos desde la pantalla.
+2. **Escritura, con el OK de Daniel:** un `POST /dispatch-remissions/print-products` por cada nombre del anexo A, en el orden de la hoja.
+   - Un 409 (nombre repetido) se anota y se sigue; no se reintenta con otro nombre.
+   - «CHATARRA-PAQUITAS» y «CHATARRA PAQUITA» no chocan, porque `normalize_entity_name` conserva el guion.
+3. **Comprobación:** `GET` otra vez. Tienen que ser 31 activos, con los nombres exactos del anexo, comparados como conjunto. Cualquier diferencia va a Daniel.
 
 ## Anexo A: los 31 productos de la lista de Gustavo
 
