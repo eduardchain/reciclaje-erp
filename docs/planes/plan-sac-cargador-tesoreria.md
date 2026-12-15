@@ -276,7 +276,7 @@ Una fila de pago (a proveedor, a genérico o devolución de capital) se marca **
   - El total y el neto salen de `GET /purchases/{id}` y de su Entrada.
 - **(b)** El tercero es material_supplier y con la hoja su saldo **pasa de deuda a saldo a favor**. El script dice además cuál de estas causas aplica:
   - **(b1)** tuvo contados de Entradas en diciembre;
-  - **(b2)** tuvo compras de noviembre liquidadas en diciembre que el corte no pasó (#173 D-P), según `excluidos.json` y los manifiestos del corte (id viejo → id nuevo);
+  - **(b2)** tuvo compras de noviembre liquidadas en diciembre que el corte no pasó (#173 D-P). **El script no la calcula** (H6 de QA 1, pasada 1): `--plan` distingue solo b1 de b3, y la causa b2 queda en la tabla medida `coder1/09_b2_tabla.md`, que es de donde sale la decisión D9. La función del detector acepta la marca b2 por tercero para cuando se cablee;
   - **(b3)** ninguna de las dos.
 - **(c)** Otra fila de la hoja tiene la misma huella (§4.3).
 - **(d)** Una marca del lote con esa huella ya existe (§4.3).
