@@ -1,4 +1,4 @@
-# Plan: cobro del faltante v2 — el precio promedio de las compras y la cantidad a cobrar (Q-84) (v1.0)
+# Plan: cobro del faltante v2 — el precio promedio de las compras y la cantidad a cobrar (Q-84) (v1.1)
 
 Pedido de Johana el 15-dic, en la reunión con Daniel de las 10:19, sobre #174 ya en producción (deploy-2026-12-15-1004). Transcripción: `~/sac-evidencia/2026-12-15/reunion-johana/transcripcion_1019.txt`.
 
@@ -22,7 +22,9 @@ El 1-dic ya había dicho que el valor iba «de acuerdo al precio que… se compr
 
 Nivel: **lógica**. Lleva una migración aditiva en una tabla exclusiva de SAC (D5).
 
-Hay dos decisiones que no están entre las cuatro (§7, O5 y O6). Van al Coordinador para Daniel, cada una con su recomendación, y el plan está escrito con la recomendada.
+Hay dos decisiones que no estaban entre las cuatro (§7, O5 y O6).
+
+**v1.1:** Daniel decidió O5 y O6 el 15-dic por ventanita (vía Coordinador), las dos con la recomendada: la suma de los cobros a las personas tiene que ser exacta, y el precio base se precarga solo si ninguna compra de la fila depende de él (O6-B). El plan ya estaba escrito así: solo cambian este encabezado y §7.
 
 ## 1. Lo que se leyó y se midió
 
@@ -98,7 +100,7 @@ Hay dos decisiones que no están entre las cuatro (§7, O5 y O6). Van al Coordin
 - **La regla**, una función pura `rowBaseForShortage(line, cols)` en `utils/shortageCharge.ts`. Corre al cambiar las celdas o los proveedores. Se aplica a una fila que cumple TODO esto:
   - tiene faltante;
   - Johana no escribió el base (`!rowTouched`);
-  - **ninguna celda con cantidad toma el precio base** (O6, recomendada B), es decir, no hay ninguna celda sin precio propio y sin precio de lista.
+  - **ninguna celda con cantidad toma el precio base** (O6-B, decidida), es decir, no hay ninguna celda sin precio propio y sin precio de lista.
 
   En esa fila, `rowPrice` = el promedio de las celdas con cantidad.
 - **Sin circularidad, por construcción:** con O6-B ninguna celda de la fila depende del base cuando se precarga, así que el promedio no lee el valor que escribe.
@@ -259,17 +261,19 @@ Arnés U por node (§6).
 
 Las vías compartidas (la normalización y la respuesta de la línea) se predicen «≥ estos».
 
-## 7. Decisiones que no están en las cuatro (van al Coordinador para Daniel)
+## 7. Decididas por Daniel (15-dic, ventanita, vía Coordinador): las dos con la recomendada
 
 **O5. ¿La suma de las personas tiene que dar el total del cobro?**
 - **Recomendada A: tiene que ser IGUAL** (422 si no). Con la decisión 3, la tolerancia se expresa en kilos. Si además se pudiera cobrar menos plata, la cantidad y el precio guardados dirían una cosa y los movimientos otra. El reparto automático lo deja exacto solo.
 - B: menor o igual, como el «menos sí» de O2 en #174.
+- ✅ **Decidido: A.** La suma de los cobros a las personas tiene que ser exacta; si no cuadra, se rechaza (422).
 
 **O6. El precio base también es el precio de las compras sin lista ni precio propio. ¿Se precarga igual con el promedio?**
 - Hoy el base de una fila virgen toma el primer precio de lista o el primer precio propio que aparece, y las celdas sin lista y sin precio propio pagan ese base.
 - En los datos, 26 de las 64 líneas con faltante tienen asignaciones al precio base junto a otras con otro precio (83 asignaciones). No se puede saber cuántas eran celdas sin lista.
 - **A, literal:** el base sigue al promedio, y esas compras pagan el promedio. Lo que se le paga a un proveedor cambia cuando aparece el faltante; la celda lo muestra.
 - **Recomendada B:** se precarga solo si ninguna celda con cantidad toma el base. Si alguna lo toma, el base no se mueve y sale «Promedio de las compras: $X — usar». En el caso de Johana (todos los proveedores de la ruta con lista) B precarga igual, y nunca cambia en silencio lo que se le paga a un proveedor.
+- ✅ **Decidido: B.** El promedio se precarga solo si ninguna compra de la fila depende del precio base; si alguna depende, el base no cambia y debajo sale «Promedio de las compras: $X — usar».
 
 ## 8. Gates (al construir)
 
