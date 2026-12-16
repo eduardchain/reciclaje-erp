@@ -1,4 +1,4 @@
-# Plan: liquidar una Entrada a $0 — material «Sin proveedor» que entra sin costo (v1.1)
+# Plan: liquidar una Entrada a $0 — material «Sin proveedor» que entra sin costo (v1.2)
 
 Pedido de Daniel (ventanita, vía el Coordinador, 16-dic). Johana va a tener que liquidar seguido Entradas a $0, como el polvoducto del horno de la 16600: hoy no puede, porque el precio base tiene que ser mayor que 0, y la 16600 la está liquidando a $0,01.
 
@@ -12,6 +12,12 @@ Nivel: **lógica**. Toca el servicio compartido de ajustes (`inventory_adjustmen
 La 16600 queda como está, a $0,01: no se rehace (D8).
 
 **v1.1:** Daniel decidió O1 y O2 (vía el Coordinador, 16-dic), las dos con la opción recomendada. El plan ya estaba escrito así, y solo cambian este encabezado y el §7.
+
+**v1.2:** condiciones C1–C3 del GO de QA 1 sobre la v1.1 (`~/sac-evidencia/2026-12-16/qa-1-entrada-a-cero/plan_v1_1_veredicto.md`, sha256 6953d9d6…58b8), más las notas N1–N3:
+- C1: el aviso D4 (b) con un texto cierto en las tres ramas, T3c para el faltante y P12 que lo predice;
+- C2: las dos citas de la copia de la 16600 dicen a qué precio se midieron ($0,01, no $0);
+- C3: la consecuencia de revertir después de consumir, en el §3, con el ejemplo de POL-DUC;
+- N1: la precarga coerciona el texto «0.00» (D6); N2: T4b; N3: el grep del «promedio en 0» escrito en el §1.
 
 ## 1. Lo que se leyó y se midió
 
@@ -33,14 +39,16 @@ La 16600 queda como está, a $0,01: no se rehace (D8).
   - pool en 0: el promedio pasa a ser el costo de lo que entra;
   - pool positivo: promedio ponderado;
   - pool negativo: rellena el hueco al promedio previo y devuelve `cost_adjustment = rellenado × (promedio − costo)`, que va al P&L como «Ajuste Costo por Sobreventa» (#65; reports.py l.838–855, suma `InventoryAdjustment.cost_adjustment` tal cual).
-- **Anular un aumento** (`annul`, l.500–510) saca del pool `unit_cost + cost_adjustment/qty` con `remove_from_pool` (#66 H1). Con costo 0 y pool positivo, el round-trip es exacto: lo verificó la copia de la 16600, escenario A.
+- **Anular un aumento** (`annul`, l.500–510) saca del pool `unit_cost + cost_adjustment/qty` con `remove_from_pool` (#66 H1). Con pool positivo el round-trip fue exacto en la copia de la 16600, escenario A, **liquidada a $0,01** (`coder-1-entrada-16600/00_prediccion.txt`). A $0 no se midió todavía: lo mide T4.
 - **Quién liquidó.** El response (endpoints/inbound_orders.py l.254–268) toma `liquidated_by_name` y `liquidated_at` de la primera compra liquidada de la puente. Sin compras, los dos salen None.
   - `inbound_orders` tiene `liquidated_ts` (instante del clic) y NO tiene `liquidated_by` ni la fecha de negocio.
   - `unliquidate` limpia `liquidated_ts` (l.1516). `annul` de una liquidada no lo limpia.
-- **El promedio en 0 aguas abajo:**
-  - la venta cae a `_get_last_known_cost` = último `new_cost` del MCH (sale.py l.58), que después de una entrada a $0 en pool vacío también es 0: COGS 0, coherente;
+- **El promedio en 0 aguas abajo.** La lista sale de `grep -rnE "if not .*(average_cost|avg)|(average_cost|avg_cost) (==|<=|>|<) 0|_get_last_known_cost|average_cost or Decimal|avg > 0" app/services` (`03_grep_promedio_cero.log`; QA 1 corrió uno equivalente y le dio lo mismo). El respaldo as-of de reportes sale de un grep aparte, de `unit_cost > 0` en reports.py:
+  - la venta, en 3 sitios (sale.py l.271, l.472 y l.935), cae a `_get_last_known_cost` = último `new_cost` del MCH (l.58), que después de una entrada a $0 en pool vacío también es 0: COGS 0, coherente;
   - el sobrante de un traslado entra a `avg if avg > 0 else (costo de la línea if > 0 else 0,01)` (transfer.py l.865): placeholder previo, no se toca (§6);
-  - el respaldo 2 del inventario as-of (reports.py l.3241, `unit_cost > 0`) solo corre para materiales SIN MCH, y una entrada a $0 escribe MCH.
+  - el respaldo 2 del inventario as-of (reports.py l.3241, `unit_cost > 0`) solo corre para materiales SIN MCH, y una entrada a $0 escribe MCH;
+  - el destino de una transformación toma `current_average_cost or Decimal("0")` (material_transformation.py l.181): con promedio 0 da 0, inocuo.
+  - QA 1 midió en mi copia 0 materiales activos de SAC con stock > 0 y promedio 0: «stock positivo a $0» es un estado nuevo.
 - **En la pantalla** (InboundLiquidatePage.tsx):
   - el payload manda `reference_unit_price: l.rowPrice > 0 ? l.rowPrice : null` (l.1464);
   - `MoneyInput` pinta 0 como campo vacío (`value ? formatter.format(value) : ""`);
@@ -91,8 +99,11 @@ Un valor POSITIVO que se cuantiza a 0 (0,004) sigue dando el 422 de hoy, «demas
 
 **D4 — Avisos en la respuesta HTTP.** Se suman a los de hoy, en la lista `warnings` que ya entrega la liquidación.
 - **(a) Cada sobrante a $0:** «{code}: entran {qty} {unit} sin costo ($0). El costo promedio pasa de ${A} a ${B}». A y B van con 2 decimales y se leen del material antes y después del `increase`. Con pool positivo el promedio baja; Johana lo tiene que ver en el momento.
-- **(b) Todo ajuste de descuadre con `cost_adjustment ≠ 0`,** a $0 o con precio, sobrante o faltante: «{code}: el inventario estaba en negativo ({stock} {unit}). El descuadre deja {ganancia|pérdida} por sobreventa de ${|monto|} (Estado de Resultados, «Ajuste Costo por Sobreventa»)». El signo sale del monto: > 0 es ganancia, como lo suma el P&L.
-- Hoy el pool negativo pasa en silencio también con precio > 0. Es el mismo fenómeno y una sola línea de código después de crear el ajuste. Lo único que cambia en el camino > 0 es que aparece este aviso, y solo con el pool en negativo.
+- **(b) Todo ajuste de descuadre con `cost_adjustment ≠ 0`,** a $0 o con precio, sobrante o faltante: «{code}: el descuadre deja un ajuste de costo de {+|−}${|monto|}, {ganancia|pérdida} (stock {antes} → {después} {unit}). Va al Estado de Resultados en «Ajuste Costo por Sobreventa y Reversiones»». El signo sale del monto: > 0 es ganancia, como lo suma el P&L. «antes» y «después» son el stock liquidado del material antes y después del ajuste.
+- **El texto es cierto en las tres ramas** (C1 de QA 1). No dice «el inventario estaba en negativo», porque eso solo es cierto en el sobrante que rellena un hueco. En el faltante el ajuste sale de `remove_from_pool` en dos ramas donde no lo estaba:
+  - rama 2, valor insuficiente: el stock queda positivo;
+  - rama 3, la salida cruza a hueco desde un stock positivo o lo profundiza.
+- Hoy este ajuste pasa en silencio también con precio > 0. Es el mismo fenómeno y una sola línea de código después de crear el ajuste. Lo único que cambia en el camino > 0 es que aparece este aviso, y solo cuando el ajuste es ≠ 0.
 
 **D5 — Quién y cuándo se liquidó: dos columnas en `inbound_orders`.**
 - **Columnas:**
@@ -133,7 +144,7 @@ Un valor POSITIVO que se cuantiza a 0 (0,004) sigue dando el 422 de hoy, «demas
   - el título del descuadre: «Sobrante: entra al inventario sin costo».
 - El `rowPrice` guardado no se pisa: si se desmarca, vuelve el precio que había.
 - **Limpieza:** desmarcar «Sin proveedor», o darle cantidad a una celda (que ya pone `unallocated: false`, l.1034), pone `zeroCost: false`. Si se vuelve a marcar, la casilla arranca desmarcada.
-- **Precarga** al re-liquidar (D20 de #93 conserva el reparto): `zeroCost = reference_unit_price == 0 && unallocated_intentional`.
+- **Precarga** al re-liquidar (D20 de #93 conserva el reparto): `zeroCost = l.reference_unit_price != null && num(l.reference_unit_price) === 0 && l.unallocated_intentional`. El response trae el Decimal como texto («0.00»), así que se coerciona en la frontera (N1 de QA 1).
 - **Borrador:** `zeroCost` es opcional en `assertDraftShape` (`undefined` → false). Un borrador de antes del cambio revive igual.
 - **Por qué una casilla y no escribir 0 en el precio base** (la otra forma de leer el pedido, O1):
   - `MoneyInput` pinta el 0 como vacío, así que un 0 escrito desaparece al salir del campo y no se distingue de un precio que falta;
@@ -147,9 +158,9 @@ Un valor POSITIVO que se cuantiza a 0 (0,004) sigue dando el 422 de hoy, «demas
 - **Tarjeta «Descuadre a Resultados»:**
   - un `total_value` en 0 se pinta neutro (gris, sin signo), no rojo;
   - `InboundDiscrepancyAdjustment` gana `cost_adjustment: Decimal = 0`, que se lee del ajuste en `discrepancy_adjustments` (servicio, armado campo por campo);
-  - si es ≠ 0, la fila suma un renglón «Sobreventa: ±$X»;
+  - si es ≠ 0, la fila suma un renglón «Ajuste de costo: ±$X»; no dice «sobreventa» porque en un faltante puede no serlo (C1);
   - el **«Neto» pasa a ser Σ(`total_value` + `cost_adjustment`)**, lo que la Entrada mandó de verdad a resultados (O2);
-  - el texto de la tarjeta suma «Si el inventario estaba en negativo, la parte que lo rellena va como ajuste por sobreventa».
+  - el texto de la tarjeta suma «Si el inventario estaba en negativo o no alcanzaba para el faltante, la diferencia va como ajuste de costo».
   - En mi copia ninguna Entrada tiene `cost_adjustment ≠ 0` (§1); en prod lo mide G-prod 3.
 
 **D8 — La 16600 queda a $0,01.** No se rehace.
@@ -160,7 +171,13 @@ Un valor POSITIVO que se cuantiza a 0 (0,004) sigue dando el 422 de hoy, «demas
 
 - **Pool positivo:** el promedio baja y el valor del inventario no cambia. Ejemplo: POL-DUC pasaría de 1.050 a 252,15. El balance no se mueve el día de la entrada.
 - **Pool en 0:** el promedio queda en 0, y lo que se venda de ese material sale con COGS 0 (el respaldo de la venta lee el último MCH, que es 0).
-- **Pool negativo:** el rellenado da ganancia por sobreventa en el día de la liquidación (#65; en la copia de la 16600, escenario B, +26.249.750 con un hueco de 25.000 kg). Lo avisa D4 (b) y lo muestra D7.
+- **Pool negativo:** el rellenado da ganancia por sobreventa en el día de la liquidación (#65). En la copia de la 16600, escenario B, **a $0,01**, fueron +26.249.750 con un hueco de 25.000 kg (= 25.000 × (1.050 − 0,01)); a $0 serían +26.250.000. Lo avisa D4 (b) y lo muestra D7.
+- **Revertir después de consumir** (C3 de QA 1). Desliquidar o anular una Entrada a $0 **después** de vender o consumir el material (el polvoducto entra al horno) saca del pool las Q unidades a $0, con la remoción ponderada de #66:
+  - si todavía queda stock (rama 1), el valor se reparte entre menos unidades y el promedio **sube**;
+  - si no queda (rama 3), el promedio no cambia y el P&L recibe `Q × (0 − promedio)` el día de la reversa.
+  - La rama 2 no ocurre a $0: con costo 0 el valor a sacar es 0 y nunca excede el del pool.
+  - Ejemplo con POL-DUC (§1): 7.901 kg a $1.050, entran 25.000 a $0 (promedio 252,1519) y se consumen 20.000. Quedan 12.901 kg. Desliquidar saca 25.000: el stock queda en −12.099, el promedio sigue en 252,1519 y el P&L recibe 25.000 × (0 − 252,1519) = **−6.303.797,50** ese día. Si se hubieran consumido solo 5.000, quedarían 2.901 kg y el promedio subiría a ≈ 2.425.
+  - Es la doctrina de #66 (la reversa conserva valor y nunca bloquea), no un defecto. Johana y Daniel lo tienen que saber antes de desliquidar una de estas por una corrección de captura. T4b lo mide.
 - **Sobrante de un traslado de un material con promedio 0:** entra a $0,01, el placeholder previo de transfer.py l.866. No se toca: con promedio 0 la diferencia es de centavos por kg. Si molesta, va en otro ciclo.
 - **P&L:** el ajuste de $0 suma 0 a `adjustment_net` (por sede ya es $0, #84). Solo mueve resultados la sobreventa.
 - **El listado de Entradas no cambia:** una liquidada sin compras ya dice «Sin proveedor», y su «Total $» es la referencia capturada (#130).
@@ -183,7 +200,9 @@ El servicio de ajustes es compartido, así que no se supone: se mide con estos c
 | T2 | Pool en 0 | El promedio queda en 0 y el MCH `new_cost` en 0. |
 | T3 | Pool negativo | Hueco −100 a $1.050 → `cost_adjustment` 105.000. Aviso (b) con «ganancia» y el monto. P&L del día: sobreventa +105.000. Promedio 0. |
 | T3b | Pool negativo, precio > 0 | Mismo hueco con precio base $2.000 → aviso (b) con «pérdida» y −95.000. |
-| T4 | Round-trip | Desliquidar devuelve promedio y stock exactos y deja las tres columnas de la liquidación en NULL (leído en la base). Re-liquidar con el mismo payload da el mismo ajuste. |
+| T3c | Faltante con ajuste de costo (C1) | Dos casos, el aviso (b) leído del response. **Rama 2:** pool en 0, una compra reparte 100 kg a $10, pesado 40, precio base $30 → faltante 60, ajuste +1.200, «ganancia», «stock 100 → 40». **Rama 3:** hueco previo −200 a $1.050, la misma compra (100 a $10) y el mismo faltante → ajuste 60 × (30 − 1.050) = −61.200, «pérdida», «stock −100 → −160». En los dos el aviso NO dice «estaba en negativo». |
+| T4 | Round-trip a $0 | Desliquidar devuelve promedio y stock exactos y deja las tres columnas de la liquidación en NULL (leído en la base). Re-liquidar con el mismo payload da el mismo ajuste. |
+| T4b | Revertir después de consumir (C3, N2) | Pool 7.901 a $1.050, liquidar 25.000 a $0, sacar 20.000 con un ajuste de disminución y desliquidar. Afirma el `annul_cost_adjustment` calculado a mano (−6.303.797,50, con el promedio guardado de 4 decimales), el stock −12.099, el promedio sin cambio y la ecuación de conservación de #66. |
 | T5 | Guardas (422 sin escribir nada: sigue Revisada, 0 ajustes, 0 compras) | (a) 0 con asignaciones y cuadre; (b) 0 con asignaciones y faltante (el mensaje nombra el faltante); (c) 0 con asignaciones y sobrante; (d) 0 sin la marca (cae en D8); (e) negativo; (f) 0,004 → «demasiado bajo», como hoy; (g) 0 en una línea pesada 0 marcada sin proveedor. |
 | T6 | Endpoint manual | `POST /inventory/adjustments/increase` con `unit_cost` 0 → 422 en SAC y en una organización sin la bandera. |
 | T7 | Servicio | `IncreaseInternal` sin override → `ValueError`; override negativo → `ValueError`; `IncreaseCreate` + override → `ValueError`. |
@@ -217,7 +236,8 @@ Dirigidas: las de hoy sobre la superficie, sacadas de un grep escrito en el log 
   - P9: sin la guarda de override negativo → T7.
   - P10: sin la guarda de dos fuentes → T7.
   - P11: sin el aviso (a) → T1.
-  - P12: sin el aviso (b) → T3, T3b.
+  - P12: sin el aviso (b) → T3, T3b, T3c (los dos casos).
+  - P12b: el aviso (b) vuelve a decir «estaba en negativo» → T3c (rama 2, donde el stock no lo estaba).
   - P13: el response lee las columnas sin mirar el estado → T9 (anulada).
   - P14: `unliquidate` no limpia las columnas → T4.
   - P15: `liquidate` no escribe `liquidated_by` → T9.
