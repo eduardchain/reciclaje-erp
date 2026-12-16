@@ -136,6 +136,13 @@ class WillardDeliveryLiquidate(BaseModel):
             "al cliente de la venta. Ausente = camino de siempre, byte a byte"
         ),
     )
+    liquidation_date: Optional[BusinessDate] = Field(
+        None,
+        description=(
+            "Fecha de liquidacion elegida (plan-sac-fecha-liquidacion R1): fecha "
+            "de la Salida <= fecha <= hoy. Ausente = HOY, el camino de siempre"
+        ),
+    )
 
 
 class WillardDeliveryAnnul(BaseModel):

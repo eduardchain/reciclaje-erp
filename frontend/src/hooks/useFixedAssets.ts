@@ -202,8 +202,8 @@ export function useAnnulAssetSale() {
 export function useDisposeAsset() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, reason }: { id: string; reason: string }) =>
-      fixedAssetService.dispose(id, reason),
+    mutationFn: ({ id, reason, eventDate }: { id: string; reason: string; eventDate: string }) =>
+      fixedAssetService.dispose(id, reason, eventDate),
     onSuccess: () => {
       invalidateAfterFixedAsset(queryClient);
       toast.success("Activo dado de baja exitosamente");

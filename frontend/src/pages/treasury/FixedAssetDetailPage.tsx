@@ -11,8 +11,10 @@ import { PageHeader } from "@/components/shared/PageHeader";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { RevalueAssetModal } from "@/components/treasury/RevalueAssetModal";
 import { SellAssetModal } from "@/components/treasury/SellAssetModal";
+import { AssetEventDateField } from "@/components/treasury/AssetEventDateField";
 import { useFixedAsset, useDepreciateAsset, useDisposeAsset, useCancelFixedAsset, useAnnulRevaluation, useAnnulAssetSale } from "@/hooks/useFixedAssets";
-import { formatCurrency } from "@/utils/formatters";
+import { formatCurrency, formatDate, formatDateTime, toLocalDateInput } from "@/utils/formatters";
+import { isEventDateInRange, monthLabelOf } from "@/utils/assetEventDate";
 import { ROUTES } from "@/utils/constants";
 import { MoneyMovementLink } from "@/components/shared/EntityLink";
 import type { AssetRevaluation } from "@/types/fixed-asset";
@@ -48,6 +50,8 @@ export default function FixedAssetDetailPage() {
   const [showAnnulSale, setShowAnnulSale] = useState(false);
   const [annulSaleReason, setAnnulSaleReason] = useState("");
   const [disposeReason, setDisposeReason] = useState("");
+  // Fecha de la baja: arranca vacía cada vez que se abre (plan-activos-fecha-evento DT8)
+  const [disposeDate, setDisposeDate] = useState("");
   const [annulTarget, setAnnulTarget] = useState<AssetRevaluation | null>(null);
   const [annulReason, setAnnulReason] = useState("");
 
@@ -65,6 +69,12 @@ export default function FixedAssetDetailPage() {
   const progress = Math.min(asset.depreciation_progress, 100);
   const remaining = asset.current_value - asset.salvage_value;
   const nextDepreciationAmount = remaining <= asset.monthly_depreciation ? remaining : asset.monthly_depreciation;
+  const disposeDateOk = isEventDateInRange(disposeDate, asset.event_min_date, toLocalDateInput());
+  const disposeMonth = monthLabelOf(disposeDate);
+  /** Fecha del evento de una revalorización (su movimiento); el instante de
+   *  registro va aparte (DT7). Sin `event_date`, como antes. */
+  const revDate = (rev: AssetRevaluation) =>
+    rev.event_date ? formatDate(rev.event_date) : new Date(rev.applied_at).toLocaleDateString("es-CO");
 
   return (
     <div className="space-y-6">
@@ -218,7 +228,7 @@ export default function FixedAssetDetailPage() {
             </Button>
           )}
           {canDispose && (
-            <Button variant="outline" onClick={() => setShowDispose(true)} className="text-red-600 hover:text-red-700">
+            <Button variant="outline" onClick={() => { setDisposeDate(""); setShowDispose(true); }} className="text-red-600 hover:text-red-700">
               <XCircle className="h-4 w-4 mr-2" />Dar de Baja
             </Button>
           )}
@@ -365,8 +375,11 @@ export default function FixedAssetDetailPage() {
                       <TableCell className="text-right tabular-nums">{formatCurrency(rev.value_after)}</TableCell>
                       <TableCell className="text-right tabular-nums">{formatCurrency(rev.monthly_after)}</TableCell>
                       <TableCell className="tabular-nums">{rev.months_extended || "—"}</TableCell>
-                      <TableCell className="text-sm text-slate-500">
-                        {new Date(rev.applied_at).toLocaleDateString("es-CO")}
+                      <TableCell className="text-sm" data-testid="rev-date">
+                        <div>{revDate(rev)}</div>
+                        <div className="text-xs text-slate-400 whitespace-nowrap">
+                          registrada {formatDateTime(rev.applied_at)}
+                        </div>
                       </TableCell>
                       <TableCell className="text-sm max-w-[160px] truncate" title={rev.reason ?? undefined}>
                         {rev.reason || "—"}
@@ -410,7 +423,10 @@ export default function FixedAssetDetailPage() {
                   </div>
                   <div className="flex justify-between gap-3 text-slate-500">
                     <span>Valor → {formatCurrency(rev.value_after)}</span>
-                    <span>{new Date(rev.applied_at).toLocaleDateString("es-CO")}</span>
+                    <span className="text-right" data-testid="rev-date-mobile">
+                      {revDate(rev)}
+                      <span className="block text-xs text-slate-400">registrada {formatDateTime(rev.applied_at)}</span>
+                    </span>
                   </div>
                   <div className="flex justify-between gap-3 items-center">
                     <MoneyMovementLink id={rev.money_movement_id}>Ver movimiento</MoneyMovementLink>
@@ -512,18 +528,36 @@ export default function FixedAssetDetailPage() {
         confirmLabel="Dar de Baja"
         variant="destructive"
         loading={dispose.isPending}
+        disabled={!disposeReason.trim() || !disposeDateOk}
         onConfirm={() => {
-          if (!disposeReason.trim()) return;
-          dispose.mutate({ id: asset.id, reason: disposeReason }, { onSuccess: () => setShowDispose(false) });
+          if (!disposeReason.trim() || !disposeDateOk) return;
+          dispose.mutate(
+            { id: asset.id, reason: disposeReason, eventDate: disposeDate },
+            { onSuccess: () => setShowDispose(false) },
+          );
         }}
       >
-        <div className="mt-3">
-          <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Razon de Baja *</Label>
-          <Input
-            value={disposeReason}
-            onChange={(e) => setDisposeReason(e.target.value)}
-            placeholder="Ej: Equipo obsoleto, venta, daño irreparable"
+        <div className="mt-3 space-y-3">
+          <AssetEventDateField
+            label="Fecha de la baja"
+            value={disposeDate}
+            onChange={setDisposeDate}
+            minDate={asset.event_min_date}
+            minReason={asset.event_min_reason}
           />
+          {asset.current_value > asset.salvage_value && (
+            <p className="text-xs text-slate-500" data-testid="dispose-month">
+              La depreciación pendiente se registra en {disposeMonth ?? "el mes de la baja"}.
+            </p>
+          )}
+          <div>
+            <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Razon de Baja *</Label>
+            <Input
+              value={disposeReason}
+              onChange={(e) => setDisposeReason(e.target.value)}
+              placeholder="Ej: Equipo obsoleto, venta, daño irreparable"
+            />
+          </div>
         </div>
       </ConfirmDialog>
       <ConfirmDialog

@@ -15,7 +15,7 @@ from sqlalchemy import cast, or_, select, String
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import ensure_can_auto_liquidate, get_db, require_permission
+from app.api.deps import ensure_can_auto_liquidate, get_db, require_org_flag, require_permission
 from app.models.sale import Sale
 from app.models.user import User
 from app.schemas.sale import (
@@ -23,6 +23,7 @@ from app.schemas.sale import (
     SaleCreate,
     SaleFullUpdate,
     SaleLiquidateRequest,
+    SaleRemissionUpdate,
     SaleResponse,
     SaleUpdate,
 )
@@ -99,6 +100,8 @@ def _enrich_sale_response(sale: Sale, db: Session = None, warnings: list[str] | 
         # Explicito, no solo por `__dict__`: un atributo expirado no esta en el dict
         # y se veria null («no tiene Salida») aunque la tenga (C4 de QA 1).
         "willard_delivery_id": sale.willard_delivery_id,
+        # Q-98: explicito por la misma razon (un atributo expirado no esta en __dict__).
+        "remission_number": sale.remission_number,
         "customer_name": sale.customer.name if sale.customer else None,
         "warehouse_name": sale.warehouse.name if sale.warehouse else None,
         "payment_account_name": sale.payment_account.name if sale.payment_account else None,
@@ -609,6 +612,48 @@ async def update_sale(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Internal server error. Please contact support.",
         )
+
+
+@router.patch(
+    "/{sale_id}/remission",
+    response_model=SaleResponse,
+    summary="Corregir la remision del talonario (SAC)",
+    description="""
+    Corrige SOLO la remision del talonario de una venta registrada o liquidada
+    (Q-98). No cambia inventario, costo, saldos, comisiones, impuestos ni la
+    factura. Cancelada: 400. Derivada de una Salida de Plomo o de un pasa mano: 400.
+    `null` borra la remision. Una remision repetida AVISA en `warnings`.
+    """,
+    dependencies=[Depends(require_org_flag("kg_ledger_enabled"))],
+)
+async def update_sale_remission(
+    sale_id: UUID,
+    body: SaleRemissionUpdate,
+    db: Session = Depends(get_db),
+    org_context: dict = Depends(require_permission("sales.edit")),
+) -> SaleResponse:
+    """PATCH de la remision (plan-sac-remision-ventas D-f)."""
+    try:
+        sale, warnings, changed, old = crud_sale.update_remission(
+            db=db,
+            sale_id=sale_id,
+            organization_id=org_context["organization_id"],
+            remission=body.remission_number,
+            user_id=org_context["user_id"],
+        )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    if changed:
+        # Una linea por correccion guardada (estilo #85 D5): actor, venta,
+        # remision anterior y nueva. NUNCA el cuerpo del request.
+        logger.info(
+            "Remision de venta corregida: actor=%s venta=%s anterior=%s nueva=%s",
+            org_context["user_id"], sale.sale_number, old, sale.remission_number,
+        )
+    sale = crud_sale.get(db=db, sale_id=sale.id, organization_id=org_context["organization_id"])
+    return SaleResponse(**_enrich_sale_response(sale, db=db, warnings=warnings))
 
 
 @router.patch(

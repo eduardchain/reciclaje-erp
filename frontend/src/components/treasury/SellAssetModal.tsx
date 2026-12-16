@@ -8,6 +8,13 @@ import { MoneyInput } from "@/components/shared/MoneyInput";
 import { useThirdParties, useMoneyAccounts } from "@/hooks/useMasterData";
 import { useSellAsset } from "@/hooks/useFixedAssets";
 import { formatCurrency, toLocalDateInput } from "@/utils/formatters";
+import {
+  hasPendingDepreciationUntil,
+  isEventDateInRange,
+  monthLabelOf,
+  pendingPeriodOf,
+} from "@/utils/assetEventDate";
+import { AssetEventDateField } from "@/components/treasury/AssetEventDateField";
 import type { FixedAsset } from "@/types/fixed-asset";
 
 interface Props {
@@ -38,9 +45,12 @@ export function SellAssetModal({ open, onOpenChange, asset }: Props) {
   const [accountId, setAccountId] = useState("");
   const [thirdPartyId, setThirdPartyId] = useState("");
   const [notes, setNotes] = useState("");
+  // Arranca vacía siempre: la elige el usuario (plan-activos-fecha-evento DT8)
+  const [eventDate, setEventDate] = useState("");
 
   useEffect(() => {
     if (open) {
+      setEventDate("");
       setSalePrice(0);
       setCounterpart(null);
       setAccountId("");
@@ -53,21 +63,16 @@ export function SellAssetModal({ open, onOpenChange, asset }: Props) {
 
   // Warning informativo de depreciaciones pendientes (mismo criterio de RevalueAssetModal)
   const hasPendingDepreciation = useMemo(() => {
-    if (asset.status !== "active") return false;
-    // El periodo se deriva del dia LOCAL, no del UTC: con `toISOString()` el
-    // ultimo dia del mes despues de las 19:00 hora Colombia ya reporta el mes
-    // siguiente y el aviso de depreciaciones pendientes se invertia.
-    const currentPeriod = toLocalDateInput().slice(0, 7);
-    const startPeriod = asset.depreciation_start_date.slice(0, 7);
-    if (startPeriod > currentPeriod) return false;
-    const lastPeriod = (asset.depreciations ?? [])
-      .map((d) => d.period.replace("B", ""))
-      .sort()
-      .pop();
-    return !lastPeriod || lastPeriod < currentPeriod;
-  }, [asset]);
+    // Hasta el mes de la fecha elegida, o el de hoy con el campo vacío (DT6).
+    // `pendingPeriodOf` deriva el mes del dia LOCAL, no del UTC.
+    return hasPendingDepreciationUntil(asset, pendingPeriodOf(eventDate));
+  }, [asset, eventDate]);
+
+  const dateOk = isEventDateInRange(eventDate, asset.event_min_date, toLocalDateInput());
+  const saleMonth = monthLabelOf(eventDate);
 
   const canSubmit =
+    dateOk &&
     salePrice > 0 &&
     counterpart !== null &&
     (counterpart === "account" ? !!accountId : !!thirdPartyId);
@@ -81,6 +86,8 @@ export function SellAssetModal({ open, onOpenChange, asset }: Props) {
           account_id: counterpart === "account" ? accountId : null,
           third_party_id: counterpart === "third_party" ? thirdPartyId : null,
           notes: notes.trim() || null,
+          // Propiedad directa, nunca en un spread (DT11)
+          event_date: eventDate,
         },
       },
       { onSuccess: () => onOpenChange(false) },
@@ -100,6 +107,14 @@ export function SellAssetModal({ open, onOpenChange, asset }: Props) {
         </DialogHeader>
 
         <div className="space-y-4">
+          <AssetEventDateField
+            label="Fecha de la venta"
+            value={eventDate}
+            onChange={setEventDate}
+            minDate={asset.event_min_date}
+            minReason={asset.event_min_reason}
+          />
+
           <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-sm flex justify-between gap-3">
             <span className="text-slate-500">Valor en libros</span>
             <span className="font-medium tabular-nums">{formatCurrency(asset.current_value)}</span>
@@ -157,7 +172,7 @@ export function SellAssetModal({ open, onOpenChange, asset }: Props) {
                 )}
                 <p className="text-xs mt-1 text-slate-400">
                   {counterpart === "account"
-                    ? "El precio entra a la cuenta hoy"
+                    ? "El precio entra a la cuenta en la fecha de la venta"
                     : "El comprador te queda debiendo el precio → aparece en ACTIVOS (cuentas por cobrar) y se cobra por el flujo normal de recaudos. Si el tercero tenía saldo en contra, la cuenta por cobrar primero lo consume."}
                 </p>
               </div>
@@ -189,7 +204,8 @@ export function SellAssetModal({ open, onOpenChange, asset }: Props) {
                 </span>
               </div>
               <p className="text-xs text-indigo-600 pt-1">
-                Fecha del evento: hoy. La diferencia va al Estado de Resultados como
+                La diferencia va al Estado de Resultados
+                {saleMonth ? ` de ${saleMonth}` : " del mes de la venta"} como
                 "Ganancia/Pérdida por Venta de Activos"; el activo sale del balance.
               </p>
             </div>

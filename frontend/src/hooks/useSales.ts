@@ -76,6 +76,28 @@ export function useUpdateSale() {
   });
 }
 
+/** Corregir la remisión del talonario (SAC, Q-98). No mueve inventario ni
+ *  plata: invalida solo la venta y el talonario. Los avisos de «repetida»
+ *  salen como toast ámbar. */
+export function useUpdateSaleRemission() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, remissionNumber }: { id: string; remissionNumber: string | null }) =>
+      saleService.updateRemission(id, remissionNumber),
+    onSuccess: (sale) => {
+      queryClient.invalidateQueries({ queryKey: ["sales"] });
+      queryClient.invalidateQueries({ queryKey: ["remissions"] });
+      toast.success("Remisión corregida");
+      if (sale.warnings && sale.warnings.length > 0) {
+        sale.warnings.forEach((w: string) => toast.warning(w));
+      }
+    },
+    onError: (error: unknown) => {
+      toast.error(getApiErrorMessage(error, "Error al corregir la remisión"));
+    },
+  });
+}
+
 export function useLiquidateSale() {
   const queryClient = useQueryClient();
   return useMutation({

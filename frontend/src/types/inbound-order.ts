@@ -164,6 +164,9 @@ export interface InboundLiquidateRequest {
   purchase_taxes?: InboundPurchaseTaxes[] | null;
   /** Q-84: cobro del faltante a una o varias personas. Ausente = sin cobro */
   shortage_charges?: InboundShortageCharge[] | null;
+  /** Fecha de liquidación elegida "YYYY-MM-DD" (plan-sac-fecha-liquidacion.md
+   *  §1.1). La pantalla siempre la manda; ausente = hoy en el servidor. */
+  liquidation_date?: string;
 }
 
 /** Q-84 D1/D2: a quién se le cobra parte del faltante, y cuánto. */

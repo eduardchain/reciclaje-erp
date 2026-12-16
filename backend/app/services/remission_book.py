@@ -4,6 +4,9 @@ Q-75 (Daniel, 24-nov): las Salidas de control usan el MISMO talonario de
 remisiones que las Entradas, Willard incluidas (D11, confirmado por Daniel).
 Desde el 25-nov los TRASLADOS (dos pasos e intra-sede) salen del mismo
 talonario: decision de Daniel, no respuesta de Johana (lectura nuestra).
+Desde el 15-dic las VENTAS de SAC tambien (Q-98, decision de Daniel): la venta
+de patio lleva la remision del talonario. Las ventas DERIVADAS (de una Salida
+de Plomo o de un pasa mano) quedan fuera: la Salida tiene su propia serie (#105).
 Los documentos solo comparten la remision, asi que lo comun es una LECTURA,
 no un modelo.
 
@@ -31,7 +34,21 @@ from sqlalchemy.orm import Session
 from app.models.control_dispatch import ControlDispatch, ControlDispatchLine
 from app.models.inbound_order import InboundOrder, InboundOrderLine
 from app.models.material import Material
+from app.models.sale import Sale, SaleLine
 from app.models.transfer import Transfer, TransferLine
+
+
+# Estados que NO cuentan para el aviso ni para «Repetida» (siguen cubriendo su
+# numero). Las tres primeras fuentes anulan con `annulled`; la venta cancela con
+# `cancelled` (plan remision-ventas D-d). UN solo predicado para las cuatro cosas
+# que lo usan: el aviso, `dup_keys`, la marca `duplicated` y el color en pantalla.
+VOID_STATUSES = ("annulled", "cancelled")
+
+
+def _sale_not_derived():
+    """La venta derivada de una Salida de Plomo o de un pasa mano no es del
+    talonario (D-e): filtro ademas de las guardas que impiden darle remision."""
+    return (Sale.willard_delivery_id.is_(None), Sale.double_entry_id.is_(None))
 
 
 @dataclass(frozen=True)
@@ -95,6 +112,7 @@ def duplicate_remission_warning(
     exclude_inbound_id: Optional[UUID] = None,
     exclude_dispatch_id: Optional[UUID] = None,
     exclude_transfer_id: Optional[UUID] = None,
+    exclude_sale_id: Optional[UUID] = None,
 ) -> Optional[str]:
     """Si otro documento del talonario NO anulado tiene la misma llave,
     devuelve el aviso que lo NOMBRA. La remision nueva se normaliza EN SQL
@@ -110,7 +128,7 @@ def duplicate_remission_warning(
     io_key = remission_key(InboundOrder.remission_number).llave
     q_io = select(InboundOrder.order_number).where(
         InboundOrder.organization_id == organization_id,
-        InboundOrder.status != "annulled",
+        InboundOrder.status.notin_(VOID_STATUSES),
         io_key == key_new,
     )
     if exclude_inbound_id is not None:
@@ -122,7 +140,7 @@ def duplicate_remission_warning(
     cd_key = remission_key(ControlDispatch.remission_number).llave
     q_cd = select(ControlDispatch.dispatch_number).where(
         ControlDispatch.organization_id == organization_id,
-        ControlDispatch.status != "annulled",
+        ControlDispatch.status.notin_(VOID_STATUSES),
         cd_key == key_new,
     )
     if exclude_dispatch_id is not None:
@@ -135,7 +153,7 @@ def duplicate_remission_warning(
     tr_key = remission_key(Transfer.remission_number).llave
     q_tr = select(Transfer.transfer_number).where(
         Transfer.organization_id == organization_id,
-        Transfer.status != "annulled",
+        Transfer.status.notin_(VOID_STATUSES),
         tr_key == key_new,
     )
     if exclude_transfer_id is not None:
@@ -143,6 +161,22 @@ def duplicate_remission_warning(
     hit = db.execute(q_tr.order_by(Transfer.transfer_number).limit(1)).scalar_one_or_none()
     if hit is not None:
         return f"La remision {remission.strip()} ya esta en el Traslado #{hit}"
+
+    # Ventas (Q-98): la misma llave. Una cancelada no cuenta; las derivadas no
+    # son del talonario (D-e).
+    sa_key = remission_key(Sale.remission_number).llave
+    q_sa = select(Sale.sale_number).where(
+        Sale.organization_id == organization_id,
+        # `sale_status` es un ENUM de Postgres sin 'annulled': se compara como texto.
+        cast(Sale.status, String).notin_(VOID_STATUSES),
+        *_sale_not_derived(),
+        sa_key == key_new,
+    )
+    if exclude_sale_id is not None:
+        q_sa = q_sa.where(Sale.id != exclude_sale_id)
+    hit = db.execute(q_sa.order_by(Sale.sale_number).limit(1)).scalar_one_or_none()
+    if hit is not None:
+        return f"La remision {remission.strip()} ya esta en la Venta #{hit}"
     return None
 
 
@@ -151,10 +185,11 @@ def duplicate_remission_warning(
 # ---------------------------------------------------------------------------
 
 def _union(organization_id: UUID):
-    """UNION ALL de los tres documentos del talonario, con columnas minimas.
-    Entradas de los dos tipos (D11), Salidas de control y Traslados; Salidas de
-    Plomo fuera (O3). Siempre trae los tres: QUE SE VE lo decide `remission_book`
-    (permiso y flag), pero los huecos y las marcas se miden sobre todo."""
+    """UNION ALL de los cuatro documentos del talonario, con columnas minimas.
+    Entradas de los dos tipos (D11), Salidas de control, Traslados y Ventas no
+    derivadas (Q-98); Salidas de Plomo fuera (O3). Siempre trae los cuatro: QUE SE
+    VE lo decide `remission_book` (permiso y flag), pero los huecos y las marcas
+    se miden sobre todo."""
     io = select(
         literal("inbound", String).label("doc_type"),
         InboundOrder.id.label("doc_id"),
@@ -182,7 +217,16 @@ def _union(organization_id: UUID):
         Transfer.status.label("status"),
         literal(None, String).label("inbound_type"),
     ).where(Transfer.organization_id == organization_id)
-    return union_all(io, cd, tr).subquery("talonario")
+    sa = select(
+        literal("sale", String).label("doc_type"),
+        Sale.id.label("doc_id"),
+        Sale.sale_number.label("doc_number"),
+        Sale.remission_number.label("remission"),
+        Sale.date.label("date"),
+        cast(Sale.status, String).label("status"),
+        literal(None, String).label("inbound_type"),
+    ).where(Sale.organization_id == organization_id, *_sale_not_derived())
+    return union_all(io, cd, tr, sa).subquery("talonario")
 
 
 def remission_book(
@@ -227,7 +271,7 @@ def remission_book(
     dup_keys = {
         llave for (llave,) in db.execute(
             select(k.llave).select_from(t)
-            .where(k.vacia.is_(False), t.c.status != "annulled")
+            .where(k.vacia.is_(False), t.c.status.notin_(VOID_STATUSES))
             .group_by(k.llave)
             .having(func.count() > 1)
         ).all()
@@ -254,7 +298,7 @@ def remission_book(
     # texto arriba en desc) y NO se toca: estas llaves son solo del talonario.
     # (La vacia no llega aca: `base` la excluye.)
     texto = k.texto.collate("C")
-    # Tres fuentes con contador PROPIO: Entrada #5 y Traslado #5 con la misma
+    # Cuatro fuentes con contador PROPIO: Entrada #5 y Traslado #5 con la misma
     # remision y fecha empatarian del todo y el orden quedaria al azar de
     # Postgres; `doc_type` cierra el orden TOTAL (C1 de QA 2, pasada 1).
     tiebreak = [t.c.date.desc(), t.c.doc_number.desc(), t.c.doc_type.desc()]
@@ -296,7 +340,7 @@ def remission_book(
             "date": row.date,
             "status": row.status,
             "inbound_type": row.inbound_type,
-            "duplicated": row.status != "annulled" and row.llave in dup_keys,
+            "duplicated": row.status not in VOID_STATUSES and row.llave in dup_keys,
         })
         if num is not None:
             prev_num = num
@@ -348,6 +392,7 @@ def _attach_materials(db: Session, organization_id: UUID, items: list[dict]) -> 
     io_ids = [i["doc_id"] for i in items if i["kind"] == "doc" and i["doc_type"] == "inbound"]
     cd_ids = [i["doc_id"] for i in items if i["kind"] == "doc" and i["doc_type"] == "control_dispatch"]
     tr_ids = [i["doc_id"] for i in items if i["kind"] == "doc" and i["doc_type"] == "transfer"]
+    sa_ids = [i["doc_id"] for i in items if i["kind"] == "doc" and i["doc_type"] == "sale"]
     by_doc: dict = {}
     if io_ids:
         for doc_id, code in db.execute(
@@ -373,6 +418,14 @@ def _attach_materials(db: Session, organization_id: UUID, items: list[dict]) -> 
             .order_by(Material.code)
         ).all():
             by_doc.setdefault(("transfer", doc_id), []).append(code)
+    if sa_ids:
+        for doc_id, code in db.execute(
+            select(SaleLine.sale_id, Material.code)
+            .join(Material, Material.id == SaleLine.material_id)
+            .where(SaleLine.sale_id.in_(sa_ids))
+            .order_by(Material.code)
+        ).all():
+            by_doc.setdefault(("sale", doc_id), []).append(code)
     for i in items:
         if i["kind"] == "doc":
             i["materials"] = ", ".join(by_doc.get((i["doc_type"], i["doc_id"]), []))

@@ -300,6 +300,10 @@ class InboundLiquidateRequest(BaseModel):
     purchase_taxes: Optional[list[InboundPurchaseTaxes]] = None
     # Q-84: ausente/vacio = sin cobro del faltante, camino de siempre byte a byte
     shortage_charges: Optional[list[InboundShortageCharge]] = None
+    # Fecha de liquidacion elegida (plan-sac-fecha-liquidacion.md §1.1, D1 de
+    # Daniel): todo el evento queda en ese dia. Ausente = HOY, el camino de
+    # siempre byte a byte. La valida `resolve_liquidation_date` (R1).
+    liquidation_date: Optional[BusinessDate] = None
 
 
 class InboundAllocationResponse(BaseModel):
