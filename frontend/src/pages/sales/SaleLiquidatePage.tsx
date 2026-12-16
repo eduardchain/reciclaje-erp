@@ -18,7 +18,7 @@ import { usePriceSuggestions } from "@/hooks/usePriceSuggestions";
 import { useMaterials, usePayableProviders, useMoneyAccounts, useRetentionRows } from "@/hooks/useMasterData";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { formatCurrency, formatCurrencyDecimals, formatDate, formatWeight } from "@/utils/formatters";
-import { derivedUnit, lineAmount, lineMode, linePricePayload, sameCents, toCents, type PriceMode } from "@/utils/saleLinePrice";
+import { derivedUnit, hasCents, lineAmount, lineMode, linePricePayload, sameCents, toCents, type PriceMode } from "@/utils/saleLinePrice";
 import { usePermissions } from "@/hooks/usePermissions";
 import type { SaleCommissionCreate } from "@/types/sale";
 import { useOrgSettings } from "@/hooks/useOrgSettings";
@@ -464,7 +464,7 @@ export default function SaleLiquidatePage() {
                     {mode === "total" ? (
                       line.total_price > 0 && line.received_quantity > 0 ? (
                         <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
-                          {formatCurrency(line.total_price)} ÷ {formatWeight(line.received_quantity, line.material_unit || "kg")} = {formatCurrencyDecimals(effUnit)} c/u
+                          {hasCents(line.total_price) ? formatCurrencyDecimals(line.total_price) : formatCurrency(line.total_price)} ÷ {formatWeight(line.received_quantity, line.material_unit || "kg")} = {formatCurrencyDecimals(effUnit)} c/u
                         </p>
                       ) : (
                         <p className="text-xs text-red-500 mt-0.5">El total debe ser mayor a 0</p>

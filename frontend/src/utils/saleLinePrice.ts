@@ -19,6 +19,9 @@ export const toCents = (v: number): number => Math.round(v * 100) / 100;
 export const sameCents = (a: number, b: number): boolean =>
   Math.round(a * 100) === Math.round(b * 100);
 
+/** La cifra tiene centavos (la pista del modo Total los muestra; O1 de QA 2). */
+export const hasCents = (v: number): boolean => Math.round(v * 100) % 100 !== 0;
+
 /** El unitario tiene más de 2 decimales (tolerancia de float). */
 export const hasMoreThanCents = (v: number): boolean => {
   const c = v * 100;
@@ -45,6 +48,30 @@ export function lineAmount(
   totalPrice: number,
 ): number {
   return mode === "total" ? toCents(totalPrice) : billedQuantity * unitPrice;
+}
+
+/**
+ * La línea «tiene precio» (C9 de QA 2). En modo unitario es el predicado de la
+ * base, `unitario > 0`, sin mirar la cantidad: Costa a mitad de captura (precio
+ * sugerido y cantidad en 0) ve lo mismo que antes. En modo Total, el total > 0.
+ */
+export function linePriceSet(mode: PriceMode, unitPrice: number, totalPrice: number): boolean {
+  return mode === "total" ? totalPrice > 0 : unitPrice > 0;
+}
+
+/**
+ * Utilidad bruta estimada de la línea. En modo unitario, la fórmula EXACTA de la
+ * base, `(unitario − costo) × cantidad` (C9): con `monto − costo × cantidad` el
+ * float puede dar un negativo diminuto y la pantalla pintaría «-$ 0».
+ */
+export function lineProfitOf(
+  mode: PriceMode,
+  quantity: number,
+  unitPrice: number,
+  totalPrice: number,
+  avgCost: number,
+): number {
+  return mode === "total" ? toCents(totalPrice) - avgCost * quantity : (unitPrice - avgCost) * quantity;
 }
 
 /** Unitario que resulta de un total (para la pista y la utilidad). */

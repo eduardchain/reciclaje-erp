@@ -22,7 +22,7 @@ import { useOrgSettings } from "@/hooks/useOrgSettings";
 import { useKgProfiles } from "@/hooks/useSacConfig";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { formatCurrency, formatCurrencyDecimals, formatWeight, utcToLocalDateInput, toLocalDateInput } from "@/utils/formatters";
-import { derivedUnit, lineAmount, lineMode, linePricePayload, sameCents, toCents, type PriceMode } from "@/utils/saleLinePrice";
+import { derivedUnit, hasCents, lineAmount, lineMode, linePricePayload, linePriceSet, lineProfitOf, sameCents, toCents, type PriceMode } from "@/utils/saleLinePrice";
 import { usePermissions } from "@/hooks/usePermissions";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { saleService } from "@/services/sales";
@@ -202,6 +202,8 @@ export default function SaleEditPage() {
   // Modo efectivo: sin la bandera, siempre por unitario (C2).
   const modeOf = (l: LineFormData): PriceMode => (kgEnabled ? l.price_mode : "unit");
   const amountOf = (l: LineFormData) => lineAmount(modeOf(l), l.quantity, l.unit_price, l.total_price);
+  // C9: «tiene precio» con el predicado de la base en modo unitario (sin mirar la cantidad).
+  const priceSet = (l: LineFormData) => linePriceSet(modeOf(l), l.unit_price, l.total_price);
   // Cambiar de modo no pierde el número (#101).
   const toggleMode = (key: number) => {
     setLines((prev) => prev.map((l) => {
@@ -378,7 +380,8 @@ export default function SaleEditPage() {
             const avgCost = mat?.current_average_cost ?? 0;
             const mode = modeOf(line);
             const amount = amountOf(line);
-            const lineProfit = amount > 0 && avgCost > 0 ? amount - avgCost * line.quantity : 0;
+            const hasProfit = priceSet(line) && avgCost > 0;
+            const lineProfit = hasProfit ? lineProfitOf(mode, line.quantity, line.unit_price, line.total_price, avgCost) : 0;
             const unitFromTotal = mode === "total" ? derivedUnit(line.total_price, line.quantity) : null;
             return (
             <FormLineGrid
@@ -444,7 +447,7 @@ export default function SaleEditPage() {
                   {mode === "total" ? (
                     unitFromTotal !== null && line.total_price > 0 && (
                       <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
-                        {formatCurrency(line.total_price)} ÷ {formatWeight(line.quantity, mat?.default_unit || "kg")} = {formatCurrencyDecimals(unitFromTotal)} c/u
+                        {hasCents(line.total_price) ? formatCurrencyDecimals(line.total_price) : formatCurrency(line.total_price)} ÷ {formatWeight(line.quantity, mat?.default_unit || "kg")} = {formatCurrencyDecimals(unitFromTotal)} c/u
                       </p>
                     )
                   ) : (
@@ -465,7 +468,7 @@ export default function SaleEditPage() {
               <div className="md:col-span-1 md:text-right flex md:block items-center justify-between">
                 <Label className={cn("text-xs font-semibold uppercase tracking-wider text-slate-500", lineLabelClass(idx))}>Utilidad</Label>
                 <p className={`md:h-10 flex items-center md:justify-end text-sm font-medium tabular-nums ${lineProfit >= 0 ? "text-emerald-600" : "text-red-600"}`}>
-                  {amount > 0 && avgCost > 0 ? formatCurrency(lineProfit) : "-"}
+                  {hasProfit ? formatCurrency(lineProfit) : "-"}
                 </p>
               </div>
               )}
@@ -477,8 +480,8 @@ export default function SaleEditPage() {
             const estProfit = lines.reduce((sum, l) => {
               const mat = materials.find((m) => m.id === l.material_id);
               const avgCost = mat?.current_average_cost ?? 0;
-              const amount = amountOf(l);
-              return sum + (amount > 0 && avgCost > 0 ? amount - avgCost * l.quantity : 0);
+              return sum + (priceSet(l) && avgCost > 0
+                ? lineProfitOf(modeOf(l), l.quantity, l.unit_price, l.total_price, avgCost) : 0);
             }, 0);
             const totalQuantity = lines.reduce((sum, l) => sum + (l.quantity || 0), 0);
             const totalComm = commissions.reduce((sum, c) => {

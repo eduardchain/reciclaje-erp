@@ -26,7 +26,7 @@ import { useOrgSettings } from "@/hooks/useOrgSettings";
 import { useKgProfiles } from "@/hooks/useSacConfig";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { formatCurrency, formatCurrencyDecimals, formatWeight, toLocalDateInput } from "@/utils/formatters";
-import { derivedUnit, lineAmount, linePricePayload, toCents, type PriceMode } from "@/utils/saleLinePrice";
+import { derivedUnit, hasCents, lineAmount, linePricePayload, linePriceSet, lineProfitOf, toCents, type PriceMode } from "@/utils/saleLinePrice";
 import { ROUTES } from "@/utils/constants";
 import { usePermissions } from "@/hooks/usePermissions";
 import type { SaleCommissionCreate } from "@/types/sale";
@@ -162,6 +162,8 @@ export default function SaleCreatePage() {
   // Modo efectivo: sin la bandera, siempre por unitario (C2).
   const modeOf = (l: LineFormData): PriceMode => (kgEnabled ? l.price_mode : "unit");
   const amountOf = (l: LineFormData) => lineAmount(modeOf(l), l.quantity, l.unit_price, l.total_price);
+  // C9: «tiene precio» con el predicado de la base en modo unitario (sin mirar la cantidad).
+  const priceSet = (l: LineFormData) => linePriceSet(modeOf(l), l.unit_price, l.total_price);
   // Cambiar de modo no pierde el número (#101): el total arranca en cantidad × unitario
   // y el unitario, en el total ÷ cantidad a 2 decimales (el campo del unitario tiene 2).
   const toggleMode = (key: number) => {
@@ -201,8 +203,9 @@ export default function SaleCreatePage() {
   const estProfit = useMemo(() => lines.reduce((sum, l) => {
     const mat = materials.find((m) => m.id === l.material_id);
     const avgCost = mat?.current_average_cost ?? 0;
-    const amount = lineAmount(kgEnabled ? l.price_mode : "unit", l.quantity, l.unit_price, l.total_price);
-    return sum + (amount > 0 && avgCost > 0 ? amount - avgCost * l.quantity : 0);
+    const m: PriceMode = kgEnabled ? l.price_mode : "unit";
+    return sum + (linePriceSet(m, l.unit_price, l.total_price) && avgCost > 0
+      ? lineProfitOf(m, l.quantity, l.unit_price, l.total_price, avgCost) : 0);
   }, 0), [lines, materials, kgEnabled]);
 
   const totalQuantity = lines.reduce((sum, l) => sum + (l.quantity || 0), 0);
@@ -222,7 +225,7 @@ export default function SaleCreatePage() {
     !isFutureDate &&
     lines.length > 0 &&
     lines.every((l) => l.material_id && l.quantity > 0 && (modeOf(l) === "total" ? l.total_price > 0 : l.unit_price >= 0)) &&
-    (!autoLiquidate || lines.every((l) => amountOf(l) > 0)) &&
+    (!autoLiquidate || lines.every((l) => priceSet(l))) &&
     (!immediateCollection || collectionAccountId !== "") &&
     commissions.every((c) => c.third_party_id && c.concept && c.commission_value > 0);
 
@@ -362,7 +365,8 @@ export default function SaleCreatePage() {
             const avgCost = mat?.current_average_cost ?? 0;
             const mode = modeOf(line);
             const amount = amountOf(line);
-            const lineProfit = amount > 0 && avgCost > 0 ? amount - avgCost * line.quantity : 0;
+            const hasProfit = priceSet(line) && avgCost > 0;
+            const lineProfit = hasProfit ? lineProfitOf(mode, line.quantity, line.unit_price, line.total_price, avgCost) : 0;
             const unitFromTotal = mode === "total" ? derivedUnit(line.total_price, line.quantity) : null;
             return (
             <FormLineGrid
@@ -412,7 +416,7 @@ export default function SaleCreatePage() {
                   {mode === "total" ? (
                     unitFromTotal !== null && line.total_price > 0 && (
                       <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
-                        {formatCurrency(line.total_price)} ÷ {formatWeight(line.quantity, unitOf(line.material_id) || "kg")} = {formatCurrencyDecimals(unitFromTotal)} c/u
+                        {hasCents(line.total_price) ? formatCurrencyDecimals(line.total_price) : formatCurrency(line.total_price)} ÷ {formatWeight(line.quantity, unitOf(line.material_id) || "kg")} = {formatCurrencyDecimals(unitFromTotal)} c/u
                       </p>
                     )
                   ) : (
@@ -432,7 +436,7 @@ export default function SaleCreatePage() {
               <div className="md:col-span-1 md:text-right flex md:block items-center justify-between">
                 <Label className={cn("text-xs font-semibold uppercase tracking-wider text-slate-500", lineLabelClass(idx))}>Util. Bruta</Label>
                 <p className={`md:h-10 flex items-center md:justify-end text-sm font-medium tabular-nums ${lineProfit >= 0 ? "text-emerald-600" : "text-red-600"}`}>
-                  {amount > 0 && avgCost > 0 ? formatCurrency(lineProfit) : "-"}
+                  {hasProfit ? formatCurrency(lineProfit) : "-"}
                 </p>
               </div>
               )}
@@ -577,7 +581,7 @@ export default function SaleCreatePage() {
             </div>
             <Switch checked={autoLiquidate} onCheckedChange={(v) => { setAutoLiquidate(v); if (!v) { setImmediateCollection(false); setCollectionAccountId(""); } }} />
           </div>
-          {autoLiquidate && lines.some((l) => amountOf(l) <= 0) && (
+          {autoLiquidate && lines.some((l) => !priceSet(l)) && (
             <p className="text-xs text-amber-600 mt-2">Todos los precios deben ser mayores a 0 para liquidar inmediatamente.</p>
           )}
           {autoLiquidate && (
