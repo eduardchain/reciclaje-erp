@@ -373,6 +373,22 @@ class TestVentaConFecha:
         maquila_on,
     ):
         d = _create(client, org_headers, wh_jm, willard, puro, "venta", _d(12))
+        # C1 de QA 2: una entrada de 100 kg a $3.000 fechada D−2 deja el promedio
+        # de HOY en 2.500, mientras que a D−5 seguía en 2.000. Si el costo
+        # siguiera a la fecha elegida, la venta saldría a 2.000.
+        r = client.post(
+            f"{ADJUST_URL}/increase",
+            headers=org_headers,
+            json={
+                "material_id": str(puro.id),
+                "warehouse_id": str(wh_jm.id),
+                "quantity": "100",
+                "unit_cost": "3000",
+                "date": _iso(_d(2)),
+                "reason": "Entrada posterior a D-5",
+            },
+        )
+        assert r.status_code == 201, r.text
         _liquidate(client, org_headers, d, "venta", liq=_d(5), taxes=IVA_RTE, pp=PP)
         objetivo = _noon(_d(5))
 
@@ -386,11 +402,11 @@ class TestVentaConFecha:
         ).scalars().all()
         assert movs and all(m.date == objetivo for m in movs), "movimientos de la venta"
 
-        # §1.5: el costo es el promedio de HOY (siembra a $2.000), no sigue a la fecha.
+        # §1.5: el costo es el promedio de HOY (2.500), no el de D−5 (2.000).
         lines = db_session.execute(
             select(SaleLine).where(SaleLine.sale_id == sale.id)
         ).scalars().all()
-        assert [ln.unit_cost for ln in lines] == [Decimal("2000.00")]
+        assert [ln.unit_cost for ln in lines] == [Decimal("2500.00")]
 
         kg = _kg_rows(db_session, delivery.id)
         assert kg and all(_day_of(m.transaction_date) == _d(5) for m in kg)
@@ -431,6 +447,9 @@ class TestAbonosConFecha:
     ):
         d = _create(client, org_headers, wh_jm, willard, crudo, dtype, _d(12))
         mch_antes = _mch_count(db_session, crudo.id)
+        # C2 de QA 2 (#110): la siembra escribió su MCH, así que la igualdad de
+        # abajo no es 0 == 0.
+        assert mch_antes >= 1
         body = _liquidate(client, org_headers, d, dtype, liq=_d(5))
         objetivo = _noon(_d(5))
 
