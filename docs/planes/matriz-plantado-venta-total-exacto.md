@@ -1,0 +1,103 @@
+# Matriz de plantado — Ventas por total exacto
+
+**Plan:** `docs/planes/plan-venta-total-exacto.md` v1.1.
+- GO de QA 2 sobre la v1.0 (`a54f383`) con C1–C8, veredicto 4953d938….
+- Decisiones de Daniel del 16-dic: O1 = A, O2 = R1, O3 = solo SAC, O4 = la DP queda fuera.
+
+Esta matriz se commitea **antes del código**. No se reescribe: lo que falte va en una adenda.
+
+## Método
+
+- **Cómo se planta.** Sobre el árbol del commit del código, un defecto por vez:
+  - respaldo por ruta;
+  - reemplazo exacto de un texto único, afirmando cuántas veces aparece;
+  - `PYTHONDONTWRITEBYTECODE=1` y un `PYTHONPYCACHEPREFIX` nuevo en cada fila;
+  - restauración comprobada con el sha256 de cada archivo;
+  - al cierre, `git status` y `git diff HEAD` vacíos.
+- **Backend.** Se corre `tests/test_venta_total_exacto.py` entero, así se ve también lo que cae de más.
+  - P2 cambia el modelo, y la base de test sale de `create_all`, así que no necesita migración.
+  - P12 corre además `tests/test_api_double_entries.py`, que tiene que seguir verde: los precios de 2 decimales no cambian.
+- **Frontend.**
+  - El e2e corre con Playwright, a 1440, contra el Vite que sirve el árbol (HMR). E5 corre también a 390.
+  - `U` es el script de node de los helpers.
+  - En las filas de frontend no se planta el backend.
+- **Notación.**
+  - «= {…}» es exacto dentro del archivo que se corre.
+  - «≥ {…}» es «al menos». Se usa en toda vía compartida: `_line_amounts` lo usan todos los caminos de venta, y la escala del modelo la lee todo GET.
+  - La **dirección peligrosa** es un test predicho que no cae.
+  - Cada fila se lee por el número de caídas.
+
+## Casos
+
+Son los T del plan §7, con estos sub-casos:
+- T2a: liquidar mandando `total_price`; afirma plata.
+- T2b: liquidar reenviando el unitario de 8 decimales que devolvió el GET.
+- T6a–T6e: unitario y total juntos; ninguno de los dos; total ≤ 0; total demasiado bajo; tope de la columna.
+- T11a: Salida por total. T11b: Salida por unitario.
+- T16a, T16b y T16c: doble partida al crear, al liquidar con `line_updates` y al editar.
+- T17a: unitario de 8 decimales. T17b: 12,345678905 con 9.999.999,999 kg.
+- T18: 100,005 y 0,125 por 1 kg.
+
+**Qué afirma cada uno, para que las predicciones se puedan verificar:**
+- **Afirman el unitario guardado** (leído por HTTP): T1, T4, T7, T11a, T13, T14, T15, T17a, T17b y T18.
+- **Afirman solo plata:** T2a, T3, T5, T9, T10 y T12.
+  - Plata es saldo, total, base del IVA, comisión, cobro y COGS.
+  - En T5, afirma los costos iguales y el ingreso por total = T.
+
+Cuentas que sostienen las predicciones (`Decimal`, `ROUND_HALF_UP`):
+
+| Caso | Unitario a 8 | `round(q × u8, 2)` | ¿Igual a T? |
+|---|---|---|---|
+| T1 y T7 (14.080.000 / 7.070) | 1991,51343706 | 14.080.000,00 | sí |
+| T4 (14.080.000 / 7.000 recibidos) | 2011,42857143 | 14.080.000,00 | sí |
+| T13 (8.134.000 / 5.830) | 1395,19725557 | 8.134.000,00 | sí |
+| T14 (14.080.000,01 / 7.070) | 1991,51343847 | 14.080.000,01 | sí |
+| T6e (123.456.789 / 9.999.999,999) | 12,34567890 | 123.456.788,99 | **no** |
+| T17b, unitario 12,345678905 por 9.999.999,999 kg | HALF_UP 12,34567891 → 123.456.789,09 · HALF_EVEN 12,34567890 → 123.456.788,99 · crudo → 123.456.789,04 | | |
+
+## Backend
+
+| P | Defecto (archivo · cambio) | Cae |
+|---|---|---|
+| P1 | `services/sale.py` · `PRICE_Q = Decimal("0.01")` | ≥ {T1, T2b, T4, T7, T11a, T13, T14, T15, T17a, T17b} |
+| P2 | `models/sale.py` · `SaleLine.unit_price` vuelve a `Numeric(15,2)` | ≥ {T1, T2b, T4, T7, T11a, T13, T14, T15, T17a, T17b} |
+| P3 | `services/sale.py` · `_line_amounts` con total devuelve `round(q × u, 2)` en vez de T (deshace D1) | = {T6e} |
+| P4 | `services/sale.py` · `liquidate` divide el total por la cantidad despachada aunque venga recibido (R2) | = {T4} |
+| P5 | `schemas/sale.py` · sin el validador XOR (con las dos claves gana el unitario) | = {T6a, T6b} |
+| P6 | `services/sale.py` · sin la guarda del unitario derivado en 0 | = {T6d} |
+| P7 | `services/willard_delivery.py` · `_create_derived_sale` vuelve a pasar `unit_price` cuantizado a 0,01 en vez de `total_price` | = {T11a} |
+| P8 | `services/sale.py` · `liquidate` con total actualiza `total_price` pero no `unit_price` | = {T4, T13} |
+| P9 | `schemas/sale.py` · el validador de `auto_liquidate` compara `line.unit_price <= 0` sin mirar `total_price` | = {T3} |
+| P10 | `services/sale.py` · `update` lee `line_data.unit_price` directo, sin `_line_amounts` | = {T7} |
+| P11 | `services/sale.py` · `_line_amounts` deriva el unitario del total sin cuantizar a centavos | = {T14, T18} |
+| P12a | `services/double_entry.py` · crear (l. 324) escribe `sell_price` sin `quantize` | = {T16a} |
+| P12b | `services/double_entry.py` · liquidar (l. 471) escribe `de_line.sale_unit_price` sin `quantize` | = {T16b} |
+| P12c | `services/double_entry.py` · editar (l. 661) escribe `sell_price` sin `quantize` | = {T16c} |
+| P13a | `services/sale.py` · el `quantize` del total a centavos sin `rounding` (HALF_EVEN) | = {T14, T18} |
+| P13b | `services/sale.py` · el `quantize` del unitario a 8 sin `rounding` (HALF_EVEN) | = {T17b} |
+| P14 | `services/sale.py` · con unitario, el total sale del unitario crudo y no del cuantizado a 8 | = {T17b} |
+
+**Lo que no cae, y por qué:**
+- **P1 y P2:** T2a, T3, T5, T9, T10 y T12 afirman plata, y la plata es T con cualquier escala del unitario. T6d no cae porque $0,01 / 9.999.999,999 da 0 con cualquier cuanto. T6e tampoco, porque el total es T por construcción. Lo mismo T18: 100,01 y 0,13 tienen 2 decimales.
+- **P13a:** T14 cae porque 14.080.000,005 da ,01 con HALF_UP y ,00 con HALF_EVEN (el cero es par).
+- **P14:** T17a no cae, porque un unitario de 8 decimales cuantizado a 8 es el mismo.
+
+## Frontend
+
+| PF | Defecto (archivo · cambio) | Cae |
+|---|---|---|
+| PF1 | `utils/saleLinePrice.ts` · `lineMode` devuelve siempre `"unit"`, también con la bandera | = {U (lineMode con bandera), E2, E3b} |
+| PF2 | `utils/saleLinePrice.ts` · en modo Total, el payload se arma con un spread y la clave mal escrita (`totl_price`) | ≥ {U (payload), E1, E2, E3, E3b} |
+| PF3 | Crear, Editar y Liquidar · el botón Unitario/Total se muestra sin la bandera | = {E5} |
+| PF4 | `SaleLiquidatePage` · en modo Total, `lineAmounts` usa `recibido × unit_price` del estado (el unitario que la línea tenía antes de pasar a Total) | = {E3} |
+| PF5 | Crear · el campo Total con `decimals={0}` | = {E1 (línea con centavos)} |
+| **PF6 (C1)** | Editar y Liquidar · las líneas se inicializan sin esperar `!settingsLoading` | = {E3b} |
+| PF7 | Editar y Liquidar · el campo del unitario escribe en el blur aunque la cifra no cambie a centavos | = {E3c} |
+| PF8 | `utils/saleLinePrice.ts` · `linePricePayload` redondea el unitario a 2 decimales | = {U (`Object.is` con 1991.51343706), E3c} |
+
+**Lo que no cae, y por qué:**
+- **PF3:** el botón no cambia el payload, solo la pantalla.
+- **PF4:** E3b no cae: la línea nace por total, y el unitario del estado es el de 8 decimales, cuyo producto por la cantidad ya da T a centavos.
+- **PF6:** E2 y E3 no cargan los settings con demora.
+- **PF7:** E3b no cae, porque la línea está en modo Total y el blur del total escribe la misma cifra. E5 tampoco: los unitarios de Costa tienen 2 decimales.
+- **PF8:** **E5 no cae, y se declara:** con unitarios de 2 decimales, redondear a 2 no cambia nada. Lo atrapan U y E3c.
