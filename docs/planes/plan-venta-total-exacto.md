@@ -1,13 +1,22 @@
 # Plan — Ventas: escribir el TOTAL de la línea y que la venta cierre en esa cifra exacta
 
-**Versión:** v1.0 · **Fecha:** 2026-12-16 · **Nivel:** lógica · **Base:** develop `e62b9a5` · **Autor:** Coder 2
+**Versión:** v1.1 · **Fecha:** 2026-12-16 · **Nivel:** lógica · **Base:** develop `e62b9a5` · **Autor:** Coder 2
+
+**v1.1:**
+- Se escriben las decisiones de Daniel (§2).
+- Se incorporan las condiciones C1–C8 del GO de QA 2 sobre la v1.0 (`a54f383`; veredicto `~/sac-evidencia/2026-12-16/qa-2-total-venta/plan_v1_0_veredicto.md`, 4953d938…). Cada cambio lleva su C entre paréntesis.
+- Daniel autorizó construir con el GO de QA 2, sin volver a preguntarle (16-dic, vía el Coordinador).
 
 **Pedido.** Johana, 16-dic, vía el Coordinador. Daniel lo autorizó el mismo día: «Hay que hacerlo».
 - Vendió 7.070 kg de PP MOLIDO por **$14.080.000** cerrados.
 - El precio de Ventas acepta 2 decimales: a $1.991,51 la venta da $14.079.975,70 y a $1.991,52 da $14.080.046,40.
 - Hoy se sale del paso con dos líneas del mismo material.
 
-**Flujo:** plan → GO de QA 2 → OK de Daniel (decisiones O1–O4 de §2) → construcción. No hay código hasta el GO.
+**Flujo:**
+1. Plan v1.0 → GO de QA 2 con C1–C8 y decisiones de Daniel.
+2. v1.1, que vuelve a QA 2 con su sha.
+3. Matriz de plantado commiteada.
+4. Construcción.
 
 ---
 
@@ -70,7 +79,18 @@ En producción no ha pasado (M5 = 0). Entra en este mismo arreglo: §4.4.
 
 ---
 
-## 2. Decisiones de producto (para Daniel; la recomendada va primero)
+## 2. Decisiones de producto
+
+**Tomadas por Daniel el 16-dic, en la ventanita del Coordinador. Eligió las cuatro recomendadas:**
+
+| | Decisión | Elegida |
+|---|---|---|
+| O1 | Cómo se guarda | **A**: `sale_lines.unit_price` a `Numeric(21,8)`, con migración y golden de dos bases |
+| O2 | Total con cantidad recibida | **R1**: el total es lo facturado; con recibido, unitario = total ÷ recibido |
+| O3 | Para quién es el modo Total | **Solo SAC en pantalla** (`kg_ledger_enabled`) |
+| O4 | Doble partida | **Fuera** |
+
+Abajo quedan las opciones tal como se le presentaron, para que se lea qué se descartó y por qué.
 
 **O1. Cómo se guarda.**
 - **A (recomendada): ensanchar `sale_lines.unit_price` a `Numeric(21,8)`**, como #120 en compras, y guardar el total digitado tal cual. «Total = cantidad × unitario» se sigue cumpliendo (dentro de `cantidad × $0,000000005`; menos de $0,0003 con la cantidad más grande de prod). Cuesta una migración en una tabla compartida y el golden con dos bases (§9).
@@ -101,30 +121,53 @@ En producción no ha pasado (M5 = 0). Entra en este mismo arreglo: §4.4.
 
 ---
 
-## 3. Decisiones técnicas del plan (las confirma QA 2)
+## 3. Decisiones técnicas del plan (con las condiciones de QA 2)
 
-- **D1. Con total digitado, `total_price = T`** (el total, a centavos), no `round(cantidad × unitario, 2)`. El unitario es `quantize(T / cantidad facturada, 1e-8)`. Así cierra exacto por construcción en cualquier cantidad, también en el tope de la columna, donde `cantidad × u8` pierde un centavo (§0). Con unitario, todo sigue como hoy: `total_price = cantidad facturada × unitario`.
-- **D2. El total se cuantiza a centavos en el servidor** (`ROUND_HALF_UP`), no con `decimal_places=2`. Un número calculado en JS puede llegar como `0.30000000000000004`, y un 422 por eso sería un defecto de la pantalla. Después de cuantizar:
+- **D1. Con total digitado, `total_price = T`** (el total, a centavos), no `round(cantidad × unitario, 2)`. El unitario es `quantize(T / cantidad facturada, PRICE_Q, ROUND_HALF_UP)`. Así cierra exacto por construcción en cualquier cantidad, también en el tope de la columna, donde `cantidad × u8` pierde un centavo (§0).
+  - **Con unitario (C4):** el unitario recibido se cuantiza a 8 con la misma constante y el mismo redondeo, y `total_price = cantidad facturada × unitario` como hoy.
+  - Un unitario de 2 decimales queda igual. Uno de 8, como el que devuelve el GET y reenvía Liquidar (T2 b), también.
+  - Uno mandado por API con más de 8 decimales se recorta a 8. Hoy la columna lo recorta a 2.
+- **D2. El total se cuantiza a centavos en el servidor** (`CENT_Q`, `ROUND_HALF_UP` escrito, C5), no con `decimal_places=2`. Un número calculado en JS puede llegar como `0.30000000000000004`, y un 422 por eso sería un defecto de la pantalla. Después de cuantizar:
   - `T > 0`, o 422;
   - el unitario derivado tiene que ser `> 0`, o 422 «El total es demasiado bajo para esa cantidad». $0,01 entre 9.999.999,999 da 0 a 8 decimales.
+- **D2b (C5). Una sola definición del redondeo.** `PRICE_Q`, `CENT_Q` y el helper `_line_amounts` viven en `services/sale.py`, y la Salida de Plomo (D4) los importa de ahí. El contexto por defecto de `Decimal` es HALF_EVEN; por eso cada `quantize` lleva `rounding=ROUND_HALF_UP` escrito.
 - **D3. XOR en el payload, y sin columna nueva para el modo.**
   - En `SaleLineCreate` y `SaleLiquidateLineUpdate` va `unit_price` o `total_price`; los dos o ninguno → 422. `SaleLineBase` no se toca, porque la respuesta lo hereda.
-  - **La pantalla deduce el modo:** un unitario con más de 2 decimales solo puede haber nacido de un total (la pantalla por unitario redondea a 2 y M3 = 0 en todo prod). Por eso la línea abre en modo Total, con `total_price`.
+  - **La pantalla deduce el modo** (C4, dicho tal cual): la pantalla por unitario redondea a 2, y M3 = 0 en todo prod, así que en las pantallas un unitario con más de 2 decimales solo nace de un total. Es un hecho de las pantallas, **no un invariante del dato**: por API se puede guardar un unitario de 8 decimales sin total (D1, T17).
+  - Una línea así abre en modo Total con su `total_price` guardado. No cambia plata: el total mostrado es el guardado y, si no se toca, se reenvía igual.
   - Si `T / cantidad` da justo 2 decimales (14.000.000 / 7.000 = 2.000), la línea abre por unitario y el total es el mismo. Esa ambigüedad no cambia ningún número.
+- **D3b (C1). La carrera con la carga de los settings.** `flagEnabled` da `false` mientras `useOrgSettings` carga. Si Editar o Liquidar inicializan las líneas antes, una línea por total abre en unitario con 1991,51343706 en un `MoneyInput decimals={2}`: el blur la redondea a 1991,51 y la venta vuelve a 14.079.975,70. Dos defensas:
+  - **(a)** Editar y Liquidar inicializan las líneas solo con los settings resueltos: `!settingsLoading`, que es lo que expone el hook (`isLoading`). Con error, el hook deja de cargar y la bandera da `false`: Costa sigue igual.
+  - **(b)** Patrón #124: el campo del unitario en Editar y Liquidar no escribe en un blur que no cambia la cifra a centavos. Un unitario de 8 decimales sobrevive a un Tab aunque los settings fallen y la línea quede por unitario. Así reenvía los 8 decimales y el servidor cierra en T para cantidades menores que 1.000.000 (§0).
+  - Para Costa, (b) no cambia nada: sus unitarios tienen 2 decimales, así que el número que queda en el estado es el mismo. C2 lo mide comparando cuerpos.
+- **D3c (C2). Sin la bandera, el modo es siempre «unitario»** y `lineMode` ni se consulta. `linePricePayload` devuelve el mismo objeto de hoy: mismas claves, mismo orden y mismo número, sin `toFixed` ni redondeos nuevos.
 - **D4. La Salida de Plomo pasa el total a la venta** (`total_price=p.total_price` en el `SaleLineCreate`), y el IVA queda sobre T.
   - `willard_delivery_lines.unit_price` sigue en 2 decimales. Es informativo: ningún lector hace plata con él (grep de §5), y la plata está en la venta derivada.
   - La Salida por unitario queda igual.
-- **D5. El backend no se gatea por bandera.** Es aritmética sobre la línea, sin entidades ni saldos nuevos. Quien no manda `total_price` sigue por el camino de hoy, que es el mismo código. El PAR con y sin la clave es la red (T8). La pantalla sí se gatea según O3.
+- **D5. El backend no se gatea por bandera.** Es aritmética sobre la línea, sin entidades ni saldos nuevos. Quien no manda `total_price` sigue por el camino de hoy, que es el mismo código. El PAR con y sin la clave es la red (T8). La pantalla sí se gatea: solo SAC (O3).
 - **D6. COGS y costo promedio no cambian** (punto 3 del brief). `unit_cost` se toma del promedio al registrar ([sale.py:269-271](../../backend/app/services/sale.py#L269-L271)) y se finaliza al liquidar ([:447-478](../../backend/app/services/sale.py#L447-L478), Modelo L #64). El `InventoryMovement` de la venta guarda `unit_cost`, nunca el precio ([:286-297](../../backend/app/services/sale.py#L286-L297)). El modo total solo toca el ingreso. T5 lo afirma comparando la misma venta por unitario y por total.
 - **D7. Comisiones e impuestos usan el total.** La comisión porcentual sale de `sale.total_amount`; la `per_kg`, de la cantidad (#70). Los impuestos de Ventas se calculan en la pantalla sobre los montos de línea y en el servidor sobre `sale.total_amount`. En modo total, el monto de línea es T.
 - **D8. La sugerencia de precio** (#10, #98) se muestra solo en modo unitario. Aplicar un precio por kg sobre una línea por total daría otro número.
-- **D9. La doble partida no cambia** (O4). `double_entry.py:318-325` y `:471` escriben `sale_lines.unit_price` con 2 decimales en una columna de 8. Se guardan igual.
+- **D9 (C3). La doble partida queda byte a byte igual** (O4), y no basta con no tocarla.
+  - Son **tres** los escritores de `sale_lines.unit_price` en la DP:
+    - `double_entry.py:324`, al crear;
+    - `:471`, al liquidar;
+    - `:661`, al editar.
+  - Su schema acepta cualquier cantidad de decimales, y hoy la columna (15,2) los redondea. Con (21,8), una DP por API con 1991,513 guardaría 1991,513 en `sale_lines` y 1991,51 en `double_entry_lines`: dos copias del mismo precio que ya no coinciden. Además Ventas deduciría «Total» en una venta que nunca se escribió así.
+  - Por eso los tres escriben `sell_price.quantize(CENT_Q, rounding=ROUND_HALF_UP)`, que es lo que hace hoy la columna. `total_price` queda como hoy: `cantidad × sell_price` sin redondear, que redondea la columna de 2. Va con T16 y P12.
+  - **Fuera, y es previo (#120):** el lado de compra de la DP ya escribe `purchase_lines.unit_price` (21,8) con el precio crudo. No se toca aquí (§11).
+- **D10 (C8). Un solo camino en `sale.py`.** Toda lectura de `line_data.unit_price` y `lu.unit_price` pasa por `_line_amounts`:
+  - `:261` y `:278`, al crear;
+  - `:306` y `:309`, los `print` que con total imprimirían `None`;
+  - `:406-412`, al liquidar;
+  - `:930`, al editar.
+  La entrega pega el grep que lo muestra: `grep -n "line_data\.unit_price\|lu\.unit_price" backend/app/services/sale.py`. Cada línea que salga tiene que ser un argumento de una llamada a `_line_amounts`.
 
 ---
 
 ## 4. Backend
 
-1. **Migración** (si O1 = A), nueva sobre la cabeza que tenga develop al construir:
+1. **Migración** (O1 = A), nueva sobre la cabeza que tenga develop al construir:
    - `ALTER COLUMN sale_lines.unit_price TYPE NUMERIC(21,8)`. Son 2.835 filas en la copia: segundos.
    - Ensanchar la escala no cambia ningún valor (1991.51 queda 1991.51000000).
    - El `downgrade` vuelve a (15,2) y redondea los unitarios de 8 decimales. `total_price` conserva T, así que la plata no se pierde, pero esas líneas quedan como en la opción B. Se escribe en el docstring.
@@ -135,13 +178,16 @@ En producción no ha pasado (M5 = 0). Entra en este mismo arreglo: §4.4.
    - `SaleCreate.validate_auto_liquidate_and_collection` ([:143-149](../../backend/app/schemas/sale.py#L143-L149)) acepta la línea con `total_price` como precio mayor que 0. Hoy compararía `None <= 0` y daría 500.
    - `SaleFullUpdate.lines` reusa `SaleLineCreate`, así que queda cubierto.
 4. **Servicio** (`services/sale.py`), un solo helper para los tres caminos, `_line_amounts(cantidad_facturada, unit_price, total_price) -> (unitario, total)`:
-   - aplica D1 y D2;
-   - lo llaman `create` (l. 261), `update` (l. 929-931) y `liquidate` (l. 406-412, con la cantidad facturada de R1).
-   - `PRICE_Q = Decimal("0.00000001")` como constante del módulo, igual que la de la Entrada.
+   - aplica D1, D2 y D2b;
+   - lo llaman `create` (l. 261 y 278), `update` (l. 929-931) y `liquidate` (l. 406-412, con la cantidad facturada de R1);
+   - los dos `print` (l. 306 y 309) imprimen el unitario que devuelve el helper (D10, C8);
+   - `PRICE_Q = Decimal("0.00000001")` y `CENT_Q = Decimal("0.01")` son constantes del módulo.
 5. **Salida de Plomo** ([willard_delivery.py:637-656](../../backend/app/services/willard_delivery.py#L637-L656)):
    - con total, el `SaleLineCreate` lleva `total_price=p.total_price`, y la venta calcula el unitario con D1;
-   - `line.unit_price` de la Salida sigue en `quantize(0.01)` como hoy (D4);
-   - con unitario, nada cambia.
+   - `line.unit_price` de la Salida sigue en `quantize(0.01)` como hoy (D4). Ese `quantize` pasa a `CENT_Q` con `ROUND_HALF_UP` escrito (C5). Hoy no lleva `rounding`, así que usa HALF_EVEN. Solo cambia en un empate exacto a medio centavo (100,05 / 10 = 10,005 daba 10,00 y ahora da 10,01), en un campo que solo se muestra de una tabla exclusiva de SAC. En prod no hay ninguna Salida por total (M5);
+   - con unitario, nada cambia;
+   - la venta se crea y se liquida sin `line_updates` (`willard_delivery.py:676`), así que T no se recalcula. La base del IVA (`_tax_context`, l. 491) y el guard del pronto pago (l. 531-559) quedan sobre T (O1 de QA 2).
+6. **Doble partida** (D9, C3): en `double_entry.py:324`, `:471` y `:661` se escribe `unit_price=sell_price.quantize(CENT_Q, rounding=ROUND_HALF_UP)`. `total_price` queda igual.
 
 **Lo que no cambia:** `sale_lines.total_price`, `sales.total_amount` y `unit_cost` (15,2). `double_entry_lines`. `willard_delivery_lines`. Los `InventoryMovement` de venta.
 
@@ -149,11 +195,12 @@ En producción no ha pasado (M5 = 0). Entra en este mismo arreglo: §4.4.
 
 ## 5. Lectores de `unit_price` y `total_price` de venta (grep, no memoria)
 
-Comandos, sobre `e62b9a5`. Se repiten sobre el árbol final y la salida va a la entrega:
+Comandos, sobre `e62b9a5`. `--include='*.py'` va con comillas: en zsh, sin ellas, sale «no matches found» y el log queda vacío (C7). Se repiten sobre el árbol final, con sus conteos (`| wc -l`), y la salida va a la entrega:
 
 ```
-cd backend && grep -rn "SaleLine\.unit_price\|SaleLine\.total_price\|sale_line\.unit_price\|sl\.unit_price\|line\.unit_price" app --include=*.py
-cd backend && grep -n "unit_price\|total_price" app/services/reports.py app/services/dispatch_remission.py app/api/v1/endpoints/sales.py app/api/v1/endpoints/money_movements.py
+cd backend && grep -rn "SaleLine\.unit_price\|SaleLine\.total_price\|sale_line\.unit_price\|sl\.unit_price\|line\.unit_price" app --include='*.py'
+cd backend && grep -rn "SaleLine(" app --include='*.py'      # escritores ORM de sale_lines (venta y DP)
+cd backend && grep -n "unit_price\|total_price" app/services/reports.py app/services/dispatch_remission.py app/api/v1/endpoints/sales.py app/api/v1/endpoints/money_movements.py app/models/sale.py
 cd frontend/src && grep -rln "unit_price" . ; grep -rn "unit_price\|total_price" pages/sales utils/pdfExport.ts utils/excelExport.ts pages/treasury/AccountStatementPage.tsx
 ```
 
@@ -165,19 +212,24 @@ cd frontend/src && grep -rln "unit_price" . ; grep -rn "unit_price\|total_price"
 | Seguimiento de remisiones (`dispatch_remission.py:208-222`, `:1535`) | Σ `total_price` / Σ recibido | Ninguno: usa el total |
 | Detalle de venta (`sales.py:122`, `:142`) | `amount_difference = (recibido − cantidad) × unit_price` | Solo para mostrar. Con 8 decimales sale más preciso |
 | `SaleLineResponse` (`schemas/sale.py:101`) | serializa `unit_price` a `float` | Lo viejo sale igual (1991.51). No hay schema que devuelva el `Decimal` de esta columna sin serializar (grep: ninguna otra lectura de `SaleLine.unit_price` en `app/`) |
-| PDF de venta (`pdfExport.ts:440-442`), Excel Detalle (`excelExport.ts:1090`), listado (`SalesPage.tsx:212`), estado de cuenta (`AccountStatementPage.tsx:529-617`) | muestran `unit_price` con `formatCurrency` (0 decimales) y `total_price` | Solo para mostrar. El Excel guarda el número crudo con 8 decimales y formato de moneda |
+| PDF de venta (`pdfExport.ts:440-442`), Excel Detalle (`excelExport.ts:1090`), listado (`SalesPage.tsx:212`), detalle (`SaleDetailPage.tsx:241`), estado de cuenta en pantalla (`AccountStatementPage.tsx:529-617`) | muestran `unit_price` con `formatCurrency` (0 decimales) y `total_price` | Solo para mostrar. El Excel guarda el número crudo con 8 decimales y formato de moneda (C7) |
+| Estado de cuenta en PDF y Excel, vista de operaciones (`pdfExport.ts:886` y `:973-975`, `excelExport.ts:67-79`) | muestran `unit_price` y calculan `(recibido − cantidad) × unit_price` | Solo para mostrar. Con 8 decimales, la diferencia de báscula sale más precisa (C7) |
+| `SaleLine.calculate_line_total` y `calculate_profit_margin` (`models/sale.py:405-434`) | `cantidad × unit_price` y el margen sobre `unit_price` | **No tienen llamadores para ventas**: grep sobre `app/` y `scripts/`; el único `calculate_line_total()` llamado es el de `PurchaseLine`, en `models/purchase.py:273`. `calculate_profit`, que sí se llama, usa `total_price` (C7) |
+| Doble partida (`double_entry.py:324`, `:471`, `:661`) | escriben `sale_lines.unit_price` desde `sale_unit_price` | Se cuantizan a centavos (D9, C3) y quedan byte a byte |
 | Crear, editar y liquidar venta (pantallas) | calculan `cantidad × unit_price` (total, utilidad, impuestos) | Cambian (§6) |
 | Scripts por API: `copiar_diciembre_sac.py:377` (ya corrió), `seed_demo_org.py:906`, `refechar_liquidaciones_sac.py:181` | mandan o leen `unit_price` | Siguen por unitario. Un unitario de 8 decimales reenviado da T para cantidades menores que 1.000.000 (§0) |
 | Precio sugerido (#10, #98) y último del par (#168) | listas de precios y `double_entry_lines` | No leen `sale_lines` |
 
 ---
 
-## 6. Frontend (con la bandera, según O3)
+## 6. Frontend (solo con la bandera, O3)
 
 Un helper puro, `utils/saleLinePrice.ts`:
-- `lineMode(line)`: modo Total si el unitario tiene más de 2 decimales, comparando en centavos con tolerancia (D3);
+- `lineMode(line, flagOn)`: sin la bandera devuelve siempre `"unit"`, sin mirar la línea (D3c, C2). Con la bandera, modo Total si el unitario tiene más de 2 decimales, comparando en centavos con tolerancia (D3);
+- `sameCents(a, b)`: el predicado del blur de D3b (b);
 - `lineAmount(line, mode, billedQty)`: el monto de la línea para el total, la utilidad y los impuestos;
-- `linePricePayload(line, mode)`: devuelve `{ unit_price }` o `{ total_price }` con la **clave directa**, no dentro de un spread, porque TS no revisa claves de más en un spread. El total va redondeado a centavos.
+- `linePricePayload(line, mode)`: devuelve `{ unit_price }` o `{ total_price }` con la **clave directa**, no dentro de un spread, porque TS no revisa claves de más en un spread. El total va redondeado a centavos. En modo unitario, el número es el del estado, sin `toFixed` ni redondeo (C2).
+- **Inicialización (D3b a, C1):** Editar y Liquidar arman las líneas solo con `!settingsLoading`, además de las condiciones que ya tienen (`sale && lines.length === 0 && !waitingRemission`).
 
 Pantallas, con el patrón de Salidas (#105 e): un botón «Unitario / Total» encima del campo de precio de cada línea.
 - **Crear y Editar venta:**
@@ -190,10 +242,10 @@ Pantallas, con el patrón de Salidas (#105 e): un botón «Unitario / Total» en
   - lo mismo, y con R1 el divisor de la pista es el recibido;
   - los montos de impuestos (`lineAmounts`), el neto y el cobro inmediato usan el total;
   - la diferencia de báscula sigue en `(recibido − despachado) × unitario derivado`, solo para mostrar.
-  - Sin esto, una línea nacida por total y precargada por unitario perdería los decimales con un Tab: el blur del `MoneyInput` redondea a 2 (§1.1).
+  - Sin esto, una línea nacida por total y precargada por unitario perdería los decimales con un Tab: el blur del `MoneyInput` redondea a 2 (§1.1). Por eso D3b pone las dos defensas: la espera por los settings y el blur que no escribe si la cifra no cambia a centavos.
 - **Salida de Plomo:** la pantalla no cambia. Ya manda `total_price`; lo que cambia es el servidor (D4).
 - **A 390:** el botón y la pista caben en la celda del precio de `FormLineGrid`, como en Salidas. Se mide en el e2e.
-- **Sin la bandera:** ni el botón ni el helper cambian el payload. La red es el e2e de Costa contra la base (E5).
+- **Sin la bandera:** no hay botón y el modo es siempre unitario. El payload es el mismo objeto de hoy. La red es E5, que compara los cuerpos contra la base (C2).
 
 ---
 
@@ -218,11 +270,16 @@ Los montos se leen por HTTP después del commit: GET de la venta, del estado de 
 | T13 | Venta creada por unitario y liquidada por total | Toma el total y deriva el unitario |
 | T14 | Total con tercer decimal, 14.080.000,005 | Se guarda 14.080.000,01 y el unitario sale de ese total |
 | T15 | Estado de cuenta, vista de operaciones | La línea lleva `unit_price` con sus decimales y monto = T |
+| T16 (C3) | Doble partida por API con `sale_unit_price` 1991,513, en los tres caminos: crear, liquidar con `line_updates` y editar | `sale_lines.unit_price == 1991.51` (leído por HTTP en `GET /sales/{id}` de la venta interna), igual a `double_entry_lines.sale_unit_price`; `total_price` igual al de hoy (`round(cantidad × 1991,513, 2)`) |
+| T17 (C4) | Venta por API, modo unitario: (a) `unit_price` 1991,51343706 (8 decimales); (b) 12,345678905 (9 decimales, empate en el noveno) con 9.999.999,999 kg | Se guarda a 8 con `ROUND_HALF_UP` (b: 12,34567891) y `total_price = round(cantidad × unitario GUARDADO, 2)`, que es la regla de M3. En (b), calcularlo con el unitario crudo lo corre 5 centavos. Sin total digitado; el GET devuelve el unitario de 8 (la deducción de D3 es de las pantallas) |
+| T18 (C5) | Empate a medio centavo: total 100,005 por 1 kg, y total 0,125 por 1 kg | `total_price` y `unit_price` 100,01 y 0,13 (HALF_UP); con HALF_EVEN darían 100,00 y 0,12 |
 
 **Frontend** (sin infraestructura de tests: un script de node, como en #135):
-- U: `lineMode` con 1991.51, 1991.51343706, 2000 y 0;
-- `linePricePayload` nunca manda las dos claves y redondea el total a centavos;
-- `lineAmount` con recibido.
+- U: `lineMode` con 1991.51, 1991.51343706, 2000 y 0, con la bandera;
+- **(C2)** sin la bandera, `lineMode` de una línea con 1991.51343706 es `"unit"`;
+- `linePricePayload` nunca manda las dos claves y redondea el total a centavos. En modo unitario devuelve el número del estado sin tocarlo: se compara con `Object.is`, también para 1991.51343706 y para 1452.5;
+- `lineAmount` con recibido;
+- `sameCents`: 1991.51343706 contra 1991.51 da verdadero, 1991.51 contra 1991.52 da falso.
 
 ---
 
@@ -247,20 +304,31 @@ Medido sobre `e62b9a5`:
 
 ## 9. Gates, en el orden del flujo con QA
 
-1. Plan → GO de QA 2 → OK de Daniel (O1–O4). Si el plan se edita después del GO, vuelve a QA con el sha en el acto.
-2. **Matriz de plantado** (`docs/planes/matriz-plantado-venta-total-exacto.md`), commiteada después del GO y antes del código. Filas previstas:
-   - P1, `PRICE_Q` de venta en 0,01: tumba T1, T2, T4, T11, T6e, T13 y T14;
-   - P2, el modelo en `Numeric(15,2)` sin la migración: T1 por el unitario leído por HTTP, ≥ por vía compartida;
-   - P3, `total_price = round(q × u)` en vez de T (deshace D1): **solo T6e**; los demás casos coinciden en centavos;
-   - P4, R2 en vez de R1: T4;
-   - P5, sin XOR: T6a y T6b;
-   - P6, sin la guarda del unitario en 0: T6d;
-   - P7, la Salida cuantiza a 0,01: T11;
-   - P8, liquidar por total sin actualizar el unitario: T2 y T4;
-   - P9, el validador de auto-liquidar sin adaptar: T3;
-   - P10, `update` ignora `total_price`: T7;
-   - P11, el total sin cuantizar antes de derivar el unitario: T14;
-   - frente: PF1, sin la deducción del modo (precarga por unitario de 8 decimales y Tab); PF2, una clave mal escrita dentro de un spread; PF3, el botón sin la bandera; PF4, impuestos con `q × u` en modo total; PF5, el campo Total con 0 decimales.
+1. Hecho: GO de QA 2 sobre la v1.0 con C1–C8, y decisiones de Daniel (O1–O4). La v1.1 vuelve a QA 2 con su sha. Si el plan se edita después, vuelve a QA en el acto, con el sha.
+2. **Matriz de plantado** (`docs/planes/matriz-plantado-venta-total-exacto.md`), commiteada después del GO y antes del código. **Las predicciones que valen son las de la matriz.** Esta lista es solo el índice de las filas:
+   - P1, `PRICE_Q` de venta en 0,01;
+   - P2, el modelo en `Numeric(15,2)` sin la migración (vía compartida);
+   - P3, `total_price = round(q × u)` en vez de T (deshace D1): **solo T6e**, porque los demás casos coinciden en centavos;
+   - P4, R2 en vez de R1;
+   - P5, sin XOR;
+   - P6, sin la guarda del unitario en 0;
+   - P7, la Salida cuantiza a 0,01;
+   - P8, liquidar por total sin actualizar el unitario;
+   - P9, el validador de auto-liquidar sin adaptar;
+   - P10, `update` ignora `total_price`;
+   - P11, el total sin cuantizar antes de derivar el unitario;
+   - **P12 (C3):** quitar el `quantize` de la DP en un escritor; la matriz planta los tres por separado (P12a, P12b, P12c);
+   - P13 (C5): `quantize` sin `rounding` (HALF_EVEN), en el total (P13a) y en el unitario (P13b);
+   - P14 (C4): el modo unitario sin cuantizar a 8;
+   - frente:
+     - PF1, sin la deducción del modo;
+     - PF2, una clave mal escrita dentro de un spread;
+     - PF3, el botón sin la bandera;
+     - PF4, impuestos en modo Total con el unitario del estado;
+     - PF5, el campo Total con 0 decimales;
+     - **PF6 (C1)**, inicializar las líneas sin esperar los settings;
+     - PF7 (D3b b), el blur del unitario escribe aunque no cambie la cifra a centavos;
+     - PF8 (C2), `linePricePayload` redondea el unitario a 2.
    Donde el defecto vive en una vía compartida, la predicción dice «al menos estos».
 3. Código y tests. Migración en mi copia de dev y en mi base de test de 5433.
 4. **QA pasada 1**, con el delta como patch y sus sha. Desde ahí el árbol queda quieto; si hay que editar, el aviso va antes.
@@ -271,24 +339,29 @@ Medido sobre `e62b9a5`:
    - migración up/down/up sobre la cabeza de develop, con `alembic heads` = 1 e `information_schema` impreso antes y después;
    - **smoke** con POST real contra un backend arrancado después del último cambio de `app/`, con el PID impreso. La venta de Johana (7.070 / 14.080.000) se crea, liquida y cancela; el saldo del cliente cambia exactamente 14.080.000.
 6. **Golden: APLICA** (tabla compartida y servicio compartido), **con DOS bases** (`golden_run.sh --db-before/--db-after`, #120). Con una sola base migrada, el código base también leería la escala nueva.
-   - Antes del `upgrade`: una copia sin migrar (BEFORE) y otra migrada (AFTER), las dos de la misma réplica.
-   - Guarda 4 del script: la escala de `sale_lines.unit_price` tiene que salir 2 contra 8 en la URL que usa cada proceso.
-   - **Predicción escrita antes: 0 diffs reales y 0 claves aditivas en `CAPTURES`.** Las capturas leen totales, no el unitario: el estado de cuenta va en vista financiera, sin `unit_price`. Eso se escribe como límite: el golden no observa el unitario.
-   - **Control positivo fuera de `CAPTURES`:** en las dos copias se escribe por SQL el mismo `unit_price` de 8 decimales en una línea de Costa, sin tocar su `total_price`. `GET /money-movements/third-party/{id}?view=operations` tiene que mostrar 1991.51 en BEFORE y 1991.51343706 en AFTER. Solo la escala produce esa diferencia.
+   - **BEFORE:** una copia de la réplica en la cabeza de develop de ese momento. **AFTER:** la misma copia, más SOLO esta migración (C6).
+   - **Escrito en el log antes de correr (C6):**
+     - la predicción de la guarda 4: «columnas distintas: 1, `sale_lines.unit_price` (numeric, 15, 2) → (numeric, 21, 8)»;
+     - la predicción de las capturas: **0 diffs reales y 0 claves aditivas en `CAPTURES`**. Las capturas leen totales, no el unitario: el estado de cuenta va en vista financiera, sin `unit_price`. Ese es el límite del golden: no observa el unitario.
+   - **Prueba de vida del código (C6), solo lectura, antes de capturar:** en `/openapi.json`, `SaleLineCreate` tiene `total_price` en `:after` y no en `:before`. La guarda 4 prueba que las bases difieren; esto prueba que el código difiere.
+   - **Control positivo fuera de `CAPTURES`, DESPUÉS de capturar (C6):** en las dos copias se escribe por SQL el mismo `unit_price` de 8 decimales en una línea de Costa, sin tocar su `total_price`. `GET /money-movements/third-party/{id}?view=operations` tiene que mostrar 1991.51 en BEFORE y 1991.51343706 en AFTER. Solo la escala produce esa diferencia.
+   - El 0/0 vale solo junto a esas dos pruebas.
    - El checkpoint del deploy corre con dos bases mientras este cambio esté en el lote.
 7. **E2e** (Playwright, 1440 y 390, `locale es-CO`; un timeout cuenta como FALLA):
-   - E1, SAC Nueva venta por total: la línea cierra en 14.080.000; el payload capturado lleva `total_price` y no `unit_price`; la pista muestra el unitario.
+   - E1, SAC Nueva venta por total: la línea cierra en 14.080.000; el payload capturado lleva `total_price` y no `unit_price`; la pista muestra el unitario. Una segunda línea por total con centavos (14.080.000,50) llega con sus centavos.
    - E2, Editar: la línea abre en modo Total. Control positivo: una línea por unitario abre por unitario.
-   - E3, Liquidar con recibido distinto y con impuestos: el neto y el saldo cierran; un Tab por el campo no cambia el total.
+   - E3, Liquidar una venta creada por unitario, pasando la línea a Total, con recibido distinto y con impuestos: el IVA de la pantalla, el neto y el saldo cierran sobre el total digitado; un Tab por el campo no cambia el total.
+   - **E3b (C1):** Liquidar y Editar una venta por total con la respuesta de los settings de la org demorada con `page.route` (3 s). La línea abre en modo Total, y un Tab por el campo no cambia el total ni el payload (`total_price` 14.080.000).
+   - E3c (D3b b): la misma venta con los settings respondiendo 500. La línea queda por unitario; un Tab por el precio no cambia el número, y el payload lleva `unit_price` 1991.51343706. La venta liquidada queda en 14.080.000, leída por la API.
    - E4, Salida de Plomo por total: la venta derivada en 14.080.000, leída por la API.
-   - E5, Costa (si O3 = solo SAC): mismas pantallas, payloads y registro de red que la base.
+   - **E5, Costa (C2):** se comparan los **cuerpos** de `POST /sales`, `PUT /sales/{id}` y `PATCH /sales/{id}/liquidate` contra la base, clave por clave y número por número, a 1440 y 390. Una venta con dos líneas, una con recibido distinto, una comisión y cobro inmediato; otra editada. También pantallas y registro de red iguales.
 8. **QA pasada 2** → OK de commit. Integración y deploy: Coordinador, con OK de Daniel. Suite completa: diferida al checkpoint.
 
 ---
 
 ## 10. Para el Coordinador y Daniel
 
-- **Ventanita de Daniel:** O1, O2, O3 y O4 de §2.
+- **Decisiones de Daniel:** O1–O4 tomadas el 16-dic (§2). Su OK de deploy llega después de ver la pantalla en localhost.
 - **G-prod el día del deploy** (Coordinador, solo lectura, por API): Salidas de Plomo tipo venta liquidadas con `total_price` en sus líneas. Se espera **0**, como en M5 (copia del 16-dic, 13:00). Si aparece alguna, su venta derivada perdió centavos: decide Daniel si Johana la anula y la vuelve a registrar.
 - **Runbook:**
   - la migración son segundos (2.835 filas);
@@ -301,6 +374,7 @@ Medido sobre `e62b9a5`:
 ## 11. Fuera de este ciclo (se anota, no se hace)
 
 - La doble partida por total (O4).
+- **Previo, de #120:** el lado de compra de la DP escribe `purchase_lines.unit_price` (21,8) con el precio crudo del schema, mientras `double_entry_lines.purchase_unit_price` (15,2) lo redondea. Una DP mandada por API con más de 2 decimales deja dos copias distintas del precio de compra. No se toca acá (D9 solo cubre el lado de venta, C3).
 - **Previo:** `sales.total_amount` se calcula sumando productos sin redondear, y puede diferir en centavos de Σ `total_price` redondeados (M4: Meta #145, $0,02). En modo total no pasa, porque T ya viene en centavos.
 - **Previo:** el detalle de venta muestra el unitario con `formatCurrency` sin decimales ($ 1.453 para 1.452,50).
 - `willard_delivery_lines.unit_price` en 2 decimales (D4), informativo.
