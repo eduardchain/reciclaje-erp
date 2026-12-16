@@ -395,70 +395,81 @@ class TestTraspaso:
         self, client, org_headers, su_headers, db_session, test_organization,
         flag_on, prov_iva, supplier, warehouse, material,
     ):
-        """T4b (C1): 0 < E < X. Al corte, activo y pasivo bajan E, el patrimonio
-        no cambia, y la entidad pasa de tax_advances a liability_debt."""
+        """T4b (C1): 0 < E < X. En vivo y al corte, activo y pasivo bajan E, el
+        patrimonio no cambia, y la entidad pasa de tax_advances a liability_debt.
+        En vivo también (P19/P19b de QA 1): el corte se arma desde los
+        movimientos y no ve un saldo vivo mal aplicado."""
         _purchase_with_iva(client, org_headers, db_session, test_organization.id,
                            supplier, warehouse, material)
         entity = _entity(db_session, test_organization.id, IVA_ENTITY)
         assert _bal(db_session, entity) == IVA_COMPRA
-        bs0, bd0 = _balances(client, org_headers, _d(3))
-        assert _rows_of(bd0, entity.id) == [("assets", "tax_advances", IVA_COMPRA)]
+        before = {k: _balances(client, org_headers, k) for k in (None, _d(3))}
+        for k in (None, _d(3)):
+            assert _rows_of(before[k][1], entity.id) == [("assets", "tax_advances", IVA_COMPRA)], k
 
         r = _apply(client, su_headers, test_organization.id, _payload(prov_iva))
         assert r.status_code == 201, r.text
 
-        bs1, bd1 = _balances(client, org_headers, _d(3))
-        a0, l0, eq0 = _totals(bs0)
-        a1, l1, eq1 = _totals(bs1)
-        assert a1 == a0 - IVA_COMPRA
-        assert l1 == l0 - IVA_COMPRA
-        assert eq1 == eq0
-        assert _rows_of(bd1, entity.id) == [("liabilities", "liability_debt", X_IVA - IVA_COMPRA)]
-        assert _rows_of(bd1, prov_iva.id) == []
+        for k in (None, _d(3)):
+            bs0, _ = before[k]
+            bs1, bd1 = _balances(client, org_headers, k)
+            a0, l0, eq0 = _totals(bs0)
+            a1, l1, eq1 = _totals(bs1)
+            assert a1 == a0 - IVA_COMPRA, k
+            assert l1 == l0 - IVA_COMPRA, k
+            assert eq1 == eq0, k
+            assert _rows_of(bd1, entity.id) == [("liabilities", "liability_debt", X_IVA - IVA_COMPRA)], k
+            assert _rows_of(bd1, prov_iva.id) == [], k
 
     def test_t4c_entidad_a_favor_mayor_que_la_provision(
         self, client, org_headers, su_headers, db_session, test_organization,
         flag_on, supplier, warehouse, material,
     ):
-        """T4c (C1): E ≥ X. Activo y pasivo bajan X; la entidad sigue en el activo
-        con E − X."""
+        """T4c (C1): E ≥ X. En vivo y al corte, activo y pasivo bajan X; la
+        entidad sigue en el activo con E − X (en vivo también, P19/P19b)."""
         x = Decimal("5000.00")
         prov = _provision(db_session, test_organization.id, "PROVISION IVA", -x)
         _purchase_with_iva(client, org_headers, db_session, test_organization.id,
                            supplier, warehouse, material)
         entity = _entity(db_session, test_organization.id, IVA_ENTITY)
-        bs0, _ = _balances(client, org_headers, _d(3))
+        before = {k: _balances(client, org_headers, k) for k in (None, _d(3))}
 
         r = _apply(client, su_headers, test_organization.id, _payload(prov))
         assert r.status_code == 201, r.text
 
-        bs1, bd1 = _balances(client, org_headers, _d(3))
-        a0, l0, eq0 = _totals(bs0)
-        a1, l1, eq1 = _totals(bs1)
-        assert (a1, l1, eq1) == (a0 - x, l0 - x, eq0)
-        assert _rows_of(bd1, entity.id) == [("assets", "tax_advances", IVA_COMPRA - x)]
+        for k in (None, _d(3)):
+            bs0, _ = before[k]
+            bs1, bd1 = _balances(client, org_headers, k)
+            a0, l0, eq0 = _totals(bs0)
+            a1, l1, eq1 = _totals(bs1)
+            assert (a1, l1, eq1) == (a0 - x, l0 - x, eq0), k
+            assert _rows_of(bd1, entity.id) == [("assets", "tax_advances", IVA_COMPRA - x)], k
 
     def test_t4d_retencion_a_favor_sale_de_gastos_prepagados(
         self, client, org_headers, su_headers, db_session, test_organization, flag_on, prov_rf,
     ):
         """T4d (C1): [Retenciones] ReteFuente a favor está en prepaid_expenses;
-        el traspaso la netea igual (patrimonio sin cambio)."""
+        el traspaso la netea igual (patrimonio sin cambio), en vivo y al corte
+        (P19/P19b)."""
         ret = resolve_retention_entity(db_session, test_organization.id, "retefuente", None)
         favor = Decimal("10000.00")
         ret.initial_balance = favor
         ret.current_balance = favor
         db_session.commit()
-        bs0, bd0 = _balances(client, org_headers, _d(3))
-        assert _rows_of(bd0, ret.id) == [("assets", "prepaid_expenses", favor)]
+        before = {k: _balances(client, org_headers, k) for k in (None, _d(3))}
+        for k in (None, _d(3)):
+            assert _rows_of(before[k][1], ret.id) == [("assets", "prepaid_expenses", favor)], k
 
         r = _apply(client, su_headers, test_organization.id, _payload(prov_rf, target="retefuente"))
         assert r.status_code == 201, r.text
 
-        bs1, bd1 = _balances(client, org_headers, _d(3))
-        a0, l0, eq0 = _totals(bs0)
-        a1, l1, eq1 = _totals(bs1)
-        assert (a1, l1, eq1) == (a0 - favor, l0 - favor, eq0)
-        assert _rows_of(bd1, ret.id) == [("liabilities", "liability_debt", X_RF - favor)]
+        for k in (None, _d(3)):
+            bs0, _ = before[k]
+            bs1, bd1 = _balances(client, org_headers, k)
+            a0, l0, eq0 = _totals(bs0)
+            a1, l1, eq1 = _totals(bs1)
+            assert (a1, l1, eq1) == (a0 - favor, l0 - favor, eq0), k
+            assert _rows_of(bd1, ret.id) == [("liabilities", "liability_debt", X_RF - favor)], k
 
     def test_t5_g7_movimiento_posterior_a_la_fecha(
         self, client, org_headers, su_headers, db_session, test_organization, flag_on, prov_iva,
