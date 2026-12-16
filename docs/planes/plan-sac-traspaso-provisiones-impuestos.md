@@ -1,10 +1,16 @@
 # Plan — SAC: traspaso de PROVISION IVA y PROVISION RETEFUENTE a las entidades del sistema, y ajuste de la diferencia al declarar (Q-82, Q-83)
 
-- **Versión:** 1.1, 16-dic-2026. Autor: Eco Coder 1.
+- **Versión:** 1.2, 16-dic-2026. Autor: Eco Coder 1.
 - **Base de código:** `e7dd588`. La v1.0 se commiteó en `189d6af` sobre `e7f98e4`, que solo cambia el inventario de preguntas.
 - **Nivel:** lógica. Mueve saldos de terceros, escribe en el P&L y abre una ruta hacia entidades de sistema.
 - **Autorización:** Daniel, 16-dic, por el Coordinador: «dale con el traspaso de provisiones IVA y retefuente».
 - **Orden:** plan → GO de QA 1 → autorización de Daniel para construir → construcción. Antes del GO no se escribe código.
+
+**Cambios desde la v1.1**
+- QA 1 le dio GO a la v1.1 (`229b603`, `5d8a94c7…`) con una condición más, C5, y una nota, N7. Veredicto: `~/sac-evidencia/2026-12-16/qa-1-traspaso-provisiones/plan_v1_1_veredicto.md` (`d515a357…6966`). Daniel autorizó la construcción el 16-dic («Construir»).
+- **C5, en el §7:** el instrumento compara también las sentencias de nivel de módulo y los atributos de cada clase. Toda entrada cambiada o quitada tiene que estar en una lista permitida, escrita en el log antes de correr. Suma un segundo control positivo, con una constante de módulo.
+- **N7, en el §8:** la pausa de Johana empieza antes de las lecturas. Los pasos se renumeran: la pausa es el paso 1 y las lecturas el paso 2.
+- Corrección de nombre: la clase de `services/money_movement.py` se llama `CRUDMoneyMovement`, no `MoneyMovementService`.
 
 **Cambios desde la v1.0**
 - QA 1 le dio GO con condiciones C1–C4 y notas N1–N6. Veredicto: `~/sac-evidencia/2026-12-16/qa-1-traspaso-provisiones/plan_v1_0_veredicto.md` (`4c0c4a48…0079`). Medición: `01_medicion_signo_iva_y_d6.log` (`452d83f4…`).
@@ -151,7 +157,7 @@ Así no se puede apuntar a una «a Favor», a un `[Prepago]` ni a otro tercero.
 
 **Bloqueos.** Se toman con `with_for_update()` y `populate_existing()` (lección N2 de #149), en orden fijo: **primero la provisión, después la entidad**.
 - El de la provisión impide correr el traspaso dos veces.
-- El de la entidad no sobra, pero **no reemplaza la pausa de C2**. Los saldos se calculan en Python y el ORM escribe el valor absoluto (`EFFECT_SIGNS`, `financial_obligation.py:415`). Una liquidación con IVA que leyó la entidad antes de nuestro commit la sobrescribe después igual, porque no pidió el bloqueo. Ver §8, paso 2.
+- El de la entidad no sobra, pero **no reemplaza la pausa de C2**. Los saldos se calculan en Python y el ORM escribe el valor absoluto (`EFFECT_SIGNS`, `financial_obligation.py:415`). Una liquidación con IVA que leyó la entidad antes de nuestro commit la sobrescribe después igual, porque no pidió el bloqueo. Ver §8, paso 1.
 
 **Vista previa.** La vista previa y la ruta que escribe llaman a la misma función pura, `plan_tax_provision_transfer`, así que ningún 422 sale de un camino distinto. Devuelve:
 - la provisión (nombre e id), con su saldo antes y después;
@@ -274,7 +280,7 @@ Si la respuesta es sí, la acción va en un ciclo chico propio:
    - el ajuste se anula en Tesorería.
 3. **Anular el traspaso después de un ajuste** deja el ajuste vivo sobre una entidad que perdió el saldo traspasado (§3.2).
 4. **Las entidades «a Favor»** (ReteFuente, ICA) siguen sin ruta para cruzarse en su declaración (renta, ICA). Queda fuera de este plan.
-5. **Lost update en la entidad (C2).** El control es la pausa de Johana durante la ventana (§8, paso 2), y el detector es la auditoría de saldos (§8, paso 6).
+5. **Lost update en la entidad (C2).** El control es la pausa de Johana durante la ventana, desde antes de las lecturas (§8, paso 1), y el detector es la auditoría de saldos (§8, paso 6).
 
 ## 6. Decisiones
 
@@ -300,18 +306,30 @@ git diff --name-only e7dd588 <sha> -- backend/app | tee archivos.txt
 
 **Qué hace `funciones_tocadas.py`.** Vive en la carpeta de evidencia, no en el repo. Para cada archivo `.py` de la lista:
 1. lee las dos versiones con `git show`;
-2. arma un mapa `Clase.función → ast.dump(nodo)` para las funciones de módulo y los métodos;
-3. imprime las funciones agregadas, quitadas y cambiadas;
+2. arma un mapa de **entradas**, cada una con su `ast.dump`:
+   - `<módulo>`: las sentencias de nivel de módulo que no son `def` ni `class`, imports incluidos, en orden (C5 a);
+   - `Clase.<cuerpo>`: los atributos de cada clase que no son métodos, docstring incluido (C5 a);
+   - `función` y `Clase.método`: cada función de módulo y cada método, con sus decoradores;
+3. clasifica cada entrada como agregada, quitada, cambiada o igual, y las imprime;
 4. imprime, por cada función cambiada, si lleva un decorador `@router.get`.
 
-**Lo que la salida tiene que mostrar** con D3 = (a) y D6. Cada afirmación lleva un `assert` dentro del mismo script, y el log cierra con `EXIT=0`:
+**La regla (C5 b).** Vale para **todo** archivo de `archivos.txt`, no solo para los nombrados abajo. Toda entrada **cambiada o quitada** tiene que estar en una lista permitida, escrita en el log **antes** de correr el script. Si aparece otra, el script falla con `EXIT≠0`. Las entradas agregadas pasan, y los archivos nuevos solo tienen entradas agregadas.
 
-- `app/services/reports.py` no aparece en la lista de archivos.
-- En `app/services/money_movement.py`, el conjunto de funciones **cambiadas** está contenido en `{MoneyMovementService.adjust_tp_credit, MoneyMovementService.adjust_tp_debit}`. Las demás son **agregadas**. Ninguna de lectura aparece cambiada: `get`, `get_or_404`, `get_by_number`, `get_multi`, `get_by_account`, `get_by_third_party` y `get_summary`.
-- En `app/api/v1/endpoints/money_movements.py`, ninguna función con `@router.get` aparece cambiada. Si D6 no exige tocar el endpoint, el archivo no aparece.
-- En `app/api/v1/endpoints/third_parties.py` y `app/api/v1/endpoints/system.py`, solo hay funciones **agregadas**.
+La lista permitida, con D3 = (a) y D6, es:
+- `app/services/money_movement.py :: CRUDMoneyMovement.adjust_tp_credit`;
+- `app/services/money_movement.py :: CRUDMoneyMovement.adjust_tp_debit`.
 
-**Control positivo del script.** Se corre una vez contra un árbol de prueba con un cambio de una línea dentro de `get_by_third_party` de `app/api/v1/endpoints/money_movements.py` (el GET del estado de cuenta, que está en `CAPTURES`). El `assert` tiene que fallar con `EXIT≠0`. Sin eso, un script que no mira nada daría el mismo verde.
+D6 vive dentro de esas dos funciones. Las rutas nuevas importan sus módulos dentro de la función, como es costumbre en el repo, para que el `<módulo>` de `system.py` y de `third_parties.py` no cambie. Si la construcción necesitara otra entrada cambiada, se agrega a la lista en el log antes de correr, con su razón, y QA 1 la ve en la pasada 1.
+
+**Lo que la salida tiene que mostrar.** Cada afirmación lleva un `assert` dentro del mismo script, y el log cierra con `EXIT=0`:
+- `app/services/reports.py` no aparece en la lista de archivos;
+- ninguna entrada cambiada o quitada fuera de la lista permitida, en ningún archivo;
+- en consecuencia, en `app/services/money_movement.py` quedan iguales el `<módulo>`, `CRUDMoneyMovement.<cuerpo>` y las funciones de lectura (`get`, `get_or_404`, `get_by_number`, `get_multi`, `get_by_account`, `get_by_third_party` y `get_summary`);
+- en `app/api/v1/endpoints/money_movements.py`, ninguna función con `@router.get` aparece cambiada. Si D6 no exige tocar el endpoint, el archivo no aparece.
+
+**Dos controles positivos del script.** Cada uno se corre contra un árbol de prueba, y el `assert` tiene que fallar con `EXIT≠0`. Sin eso, un script que no mira nada daría el mismo verde.
+1. Una línea cambiada dentro de `get_by_third_party` de `app/api/v1/endpoints/money_movements.py`, el GET del estado de cuenta, que está en `CAPTURES`.
+2. Una constante de módulo cambiada en `app/services/money_movement.py`: se le quita un elemento a `WAREHOUSE_EXPENSE_TYPES` (C5 c).
 
 Con esa salida, el golden **no aplica**, y la conclusión es una medición:
 - ninguna ruta de `CAPTURES` (`scripts/golden_capture.py`) cambia su código;
@@ -323,7 +341,9 @@ Con esa salida, el golden **no aplica**, y la conclusión es una medición:
 
 Lo corre el Coordinador con D2 = 30-nov. Cada escritura lleva el OK de Daniel.
 
-**1. GET antes, a archivo.**
+**1. Pausa (C2, N7).** Johana no registra nada desde este paso hasta el paso 6, igual que con el cargador. Así las lecturas del paso 2 y los saldos E salen con todo quieto. El Coordinador se lo pide por Daniel y anota en el log la hora de inicio.
+
+**2. GET antes, a archivo.**
 - Los cuatro terceros con su id y su saldo. Los pares quedan **fijados aquí (C4)**:
   - `target=iva` va solo con PROVISION IVA (id `c7a7e6ed…` al 16-dic);
   - `target=retefuente` va solo con PROVISION RETEFUENTE (id `0c7e3793…`).
@@ -333,15 +353,13 @@ Lo corre el Coordinador con D2 = 30-nov. Cada escritura lleva el OK de Daniel.
   - `total_assets`, `total_liabilities` y el patrimonio.
 - La auditoría de saldos de SAC.
 
-**2. Pausa (C2).** Johana no registra nada hasta el paso 6, igual que con el cargador. El Coordinador se lo pide por Daniel y anota en el log la hora de inicio.
-
-**3. Predicción, escrita en el log antes del paso 4.** Por cada corte del paso 1, con X_IVA = 1.003.463.352,00 y X_RF = 3.558.578,00 (o los del paso 1, si cambiaron):
+**3. Predicción, escrita en el log antes del paso 4.** Por cada corte del paso 2, con X_IVA = 1.003.463.352,00 y X_RF = 3.558.578,00 (o los del paso 2, si cambiaron):
 - si E ≤ 0, los totales quedan iguales;
 - si E > 0, activo y pasivo bajan min(E, X) y el patrimonio queda igual (§2).
 
 Se marca al menos un corte de diciembre con la entidad de IVA a favor, si existe. Si no existe ninguno, el log lo dice, y en producción el caso de C1 no ocurre.
 
-**4. Vista previa ×2** con `date=2026-11-30`, cada una con su par fijado en el paso 1. Se coteja **por nombre y por monto** contra el paso 1, antes de pedir el OK:
+**4. Vista previa ×2** con `date=2026-11-30`, cada una con su par fijado en el paso 2. Se coteja **por nombre y por monto** contra el paso 2, antes de pedir el OK:
 - con `target=iva`, la provisión se llama PROVISION IVA, su saldo es −X_IVA y la entidad es `[Impuestos] IVA por Pagar`;
 - con `target=retefuente`, lo mismo con PROVISION RETEFUENTE y `[Retenciones] ReteFuente`.
 
@@ -355,7 +373,7 @@ Si algo no coincide, el runbook se detiene y decide Daniel.
 
 **6. GET después, a archivo.** Después se levanta la pausa.
 - Las dos provisiones en 0, y las dos entidades como en la vista previa.
-- Cada corte del paso 1, contra la predicción del paso 3, uno por uno: activo, pasivo y patrimonio.
+- Cada corte del paso 2, contra la predicción del paso 3, uno por uno: activo, pasivo y patrimonio.
 - En vivo: los totales.
 - Auditoría de saldos de SAC con 0 mismatch: es el detector de C2.
 - Los dos estados de cuenta de las entidades muestran su pata.
