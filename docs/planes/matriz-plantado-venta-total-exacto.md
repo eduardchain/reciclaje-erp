@@ -115,3 +115,33 @@ Fuente: `~/sac-evidencia/2026-12-16/qa-2-total-venta/plan_v1_1_matriz_veredicto.
 - **P5 y P9:** el log de cada uno dice con qué cayó cada test (código HTTP o excepción), no solo que cayó.
 
 **Desviación de pantalla, declarada (no cambia ninguna predicción):** el botón «Unitario / Total» va AL LADO del campo de precio de cada línea, no encima como dice el plan (§234). Encima, dentro del rótulo, lo oculta `lineLabelClass(idx)` en escritorio desde la 2.ª línea, y quedaría solo la primera con conmutador; con el botón fuera del rótulo, la celda de precio de las líneas 2+ bajaría y no alinearía con las demás columnas. El texto del botón sigue diciendo el modo actual («Unitario» o «Total»).
+
+## Adenda 2 (antes de plantar): predicciones contrastadas con el código, y C9
+
+La matriz se escribió antes del código. Leyendo `_line_amounts`, los schemas y `test_venta_total_exacto.py` de 69fffdb, tres predicciones no se sostienen. Se corrigen aquí, ANTES de plantar; las filas originales no se reescriben.
+
+| Fila | Matriz | Lo que da el código | Por qué |
+|---|---|---|---|
+| **P5** | = {T6a, T6b}; «con las dos claves gana el unitario» | = {T6a}. **T6b no cae** (dirección peligrosa, declarada antes de plantar) | `_line_amounts` tiene una tercera rama: sin unitario ni total da 422 («Cada linea lleva el precio unitario o el total de la linea»). Es una defensa en profundidad que la matriz no conocía. Y con las dos claves gana el TOTAL (la rama del total va primero), no el unitario: T6a cae con 201 en vez de 422. |
+| **P5b** (nueva) | — | = {T6a, T6b} | P5 + quitar esa tercera rama de `_line_amounts`. T6a cae igual que en P5 (201); sin las dos defensas, `Decimal(str(None))` revienta y T6b cae con excepción (`InvalidOperation`), no con 422. Con P5b, T6b mide lo que decía medir. |
+| **P1 y P2** | ≥ {T1, T2b, T4, T7, T11a, T13, T14, T15, T17a, T17b}; «T6e tampoco [cae]» | lo mismo **+ T6e** | T6e afirma también el unitario (12,34567890). Con `PRICE_Q` en 0,01 (P1) o la columna en (15,2) (P2) sale 12,35. Las filas son «≥», así que cae de más en la dirección barata; lo falso era la nota. |
+| **P11** | = {T14, T18} | = {T14, T18} **+ T6c** | Sin cuantizar el total antes de derivar, el caso «0.004» de T6c pasa la guarda (`0,004 > 0`), el unitario queda 0,0004 y la venta nace con 201 en vez de 422. Con el total cuantizado da 0,00 y 422. Cae de más, dirección barata. |
+
+**Cómo se planta P4 y P8, escrito antes** (la matriz los describe en una línea):
+- P4 (R2): en `liquidate`, el divisor es `line.quantity` cuando viene `total_price`, aunque venga recibido; en modo unitario sigue el recibido (#18). Si se cambiara el divisor también en modo unitario, caería además T8, que es otro defecto.
+- P8: en `liquidate`, con `total_price` se guarda el total y el unitario se deja como estaba; en modo unitario se sigue guardando el unitario.
+
+**P9 y P5, con qué caen (A de QA 2):** P9 hace que el validador compare `None <= 0` → `TypeError` dentro de un `model_validator`; pydantic no lo convierte en 422, así que T3 cae con excepción. P5: T6a cae con 201. P5b: T6b cae con `InvalidOperation`. El log de cada fila lo imprime (`--tb=line` y `-rf`).
+
+**C9 de QA 2 (pasada 1, veredicto fc9326b8…): Costa a mitad de captura.** En 69fffdb, Crear y Editar decidían «tiene precio» con `monto > 0` (cantidad × unitario). Con auto-liquidar encendido, un material con precio sugerido y la cantidad en 0 mostraba el aviso ámbar, que la base no muestra, y la utilidad de la línea pintaba «-» donde la base pinta «$ 0». El arreglo es un solo `linePriceSet` (modo unitario: `unitario > 0`, el predicado de la base; modo Total: `total > 0`) en el aviso, en canSubmit y en la utilidad, y `lineProfitOf` con la fórmula exacta de la base en modo unitario, `(unitario − costo) × cantidad`.
+
+| Fila | Defecto plantado | Predicción |
+|---|---|---|
+| **PF10 (C9)** | Crear y Editar · `priceSet` vuelve a `monto > 0` en modo unitario | = {E5b} |
+
+**E5b, Costa (sin la bandera), contra la base:** el mismo recorrido en el front de 69fffdb+C9 y en el de e62b9a5, a 1440.
+- Nueva venta, «Liquidar inmediatamente» encendido, un material con precio sugerido y costo promedio > 0, cantidad en 0: el aviso ámbar «Todos los precios deben ser mayores a 0…» no aparece, y la celda de utilidad de la línea pinta lo mismo que la base («$ 0»). Después, cantidad > 0: los dos pintan la misma utilidad.
+- Editar una venta registrada: la cantidad de una línea en 0 → la celda de utilidad y el «Util. Bruta» del total, iguales a la base.
+- U suma U9–U11 (`linePriceSet`, `lineProfitOf` bit a bit contra `(u − c) × q`, `hasCents`). PF10 se planta en las pantallas, así que U no cae; lo atrapa E5b.
+
+**O1 de QA 2:** en la pista del modo Total de las tres pantallas, el total va con `formatCurrencyDecimals` cuando tiene centavos (`hasCents`), para que 14.080.000,50 no se lea «$ 14.080.001». No cambia ninguna predicción: E1 mira el payload y la plata guardada, no el texto de la pista.
