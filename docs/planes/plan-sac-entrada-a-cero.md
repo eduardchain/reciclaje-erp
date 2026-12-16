@@ -1,4 +1,4 @@
-# Plan: liquidar una Entrada a $0 — material «Sin proveedor» que entra sin costo (v1.0)
+# Plan: liquidar una Entrada a $0 — material «Sin proveedor» que entra sin costo (v1.1)
 
 Pedido de Daniel (ventanita, vía el Coordinador, 16-dic). Johana va a tener que liquidar seguido Entradas a $0, como el polvoducto del horno de la 16600: hoy no puede, porque el precio base tiene que ser mayor que 0, y la 16600 la está liquidando a $0,01.
 
@@ -10,6 +10,8 @@ Lo que decidió Daniel:
 Nivel: **lógica**. Toca el servicio compartido de ajustes (`inventory_adjustment.increase`) y lleva una migración aditiva en `inbound_orders`, tabla exclusiva de SAC (D5).
 
 La 16600 queda como está, a $0,01: no se rehace (D8).
+
+**v1.1:** Daniel decidió O1 y O2 (vía el Coordinador, 16-dic), las dos con la opción recomendada. El plan ya estaba escrito así, y solo cambian este encabezado y el §7.
 
 ## 1. Lo que se leyó y se midió
 
@@ -246,10 +248,11 @@ ruff, tsc, eslint (techo 37) y build. Suite completa diferida al checkpoint.
 - `MoneyInput` no se toca (D6).
 - Rehacer la 16600 (D8).
 
-## 7. Lo que se le pregunta a Daniel
+## 7. Lo que decidió Daniel
 
-- **O1 — Cómo se elige el $0 en la pantalla.** Recomendado: la casilla «Entra sin costo ($0)» bajo «Sin proveedor» (D6). La alternativa es escribir 0 en el precio base, y exige cambiar cómo `MoneyInput` (compartido) pinta el 0.
-- **O2 — El «Neto» de la tarjeta de descuadre suma la sobreventa.** Recomendado: sí (D7). Con un hueco de 25.000 kg, sin ella el Neto diría $0 mientras al P&L llegaron +26 M.
+Vía el Coordinador, 16-dic, las dos con la opción recomendada:
+- **O1 — Cómo se elige el $0 en la pantalla:** la casilla «Entra sin costo ($0)», debajo de «Sin proveedor (intencional)». Al marcarla, el precio base queda en 0 y bloqueado (D6). Se descartó escribir 0 en el precio base, que exigía cambiar cómo `MoneyInput` (compartido) pinta el 0.
+- **O2 — El «Neto» de la tarjeta de descuadre incluye la ganancia por sobreventa,** y el aviso nombra el monto (D4 (b), D7). Sin ella, con un hueco de 25.000 kg el Neto diría $0 mientras al P&L llegaron +26 M.
 
 ## 8. Mediciones de prod para antes del deploy (Coordinador)
 
