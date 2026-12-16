@@ -1308,19 +1308,36 @@ class CRUDMoneyMovement:
         data: "ThirdPartyAdjustmentCreate",
         organization_id: UUID,
         user_id: Optional[UUID] = None,
+        # Traspaso de provisiones §4.2: mismos kwargs aditivos que
+        # `adjust_tp_debit` (#169). Ningun llamador previo los pasa.
+        commit: bool = True,
+        source_type: Optional[str] = None,
+        source_id: Optional[UUID] = None,
+        *,
+        allow_tax_entity: bool = False,
     ) -> MoneyMovement:
-        """Ajuste credito: saldo sube. Flexible — puede acercar o alejar de cero."""
+        """Ajuste credito: saldo sube. Flexible — puede acercar o alejar de cero.
+
+        D6 (plan traspaso de provisiones §4.4): una entidad de sistema no se
+        ajusta por aca. `allow_tax_entity` lo pasa SOLO el ajuste de
+        declaracion, que valida antes la entidad; no viaja en ningun schema.
+        """
         tp = self._validate_third_party(db, data.third_party_id, organization_id)
+        self._reject_system_entity_adjustment(tp, allow_tax_entity)
 
         movement = self._create_movement(
             db=db, organization_id=organization_id,
             movement_type="tp_adjustment_credit", amount=data.amount,
             account_id=None, date=data.date, description=data.description,
             third_party_id=data.third_party_id, notes=data.notes, user_id=user_id,
+            source_type=source_type, source_id=source_id,
         )
         movement.adjustment_class = data.adjustment_class
 
         tp.current_balance += data.amount
+        if not commit:
+            db.flush()
+            return movement
         db.commit()
         db.refresh(movement)
         return movement
@@ -1335,9 +1352,16 @@ class CRUDMoneyMovement:
         commit: bool = True,
         source_type: Optional[str] = None,
         source_id: Optional[UUID] = None,
+        *,
+        allow_tax_entity: bool = False,
     ) -> MoneyMovement:
-        """Ajuste debito: saldo baja. Flexible — puede acercar o alejar de cero."""
+        """Ajuste debito: saldo baja. Flexible — puede acercar o alejar de cero.
+
+        D6: igual que `adjust_tp_credit`, una entidad de sistema no se ajusta
+        por aca salvo con `allow_tax_entity` (solo el ajuste de declaracion).
+        """
         tp = self._validate_third_party(db, data.third_party_id, organization_id)
+        self._reject_system_entity_adjustment(tp, allow_tax_entity)
 
         movement = self._create_movement(
             db=db, organization_id=organization_id,
@@ -1355,6 +1379,26 @@ class CRUDMoneyMovement:
         db.commit()
         db.refresh(movement)
         return movement
+
+    @staticmethod
+    def _reject_system_entity_adjustment(tp, allow_tax_entity: bool) -> None:
+        """D6 (plan traspaso de provisiones §4.4) — cierra un hueco previo.
+
+        Hasta aca `_validate_third_party` no rechazaba entidades de sistema, asi
+        que por la API cualquiera con `treasury.adjust_balances` podia ajustar
+        `[Impuestos]`, `[Retenciones]` o `[Prepago]` (la pantalla no las ofrece).
+        Vale en las 7 organizaciones, sin bandera. El flete muerto (#169) ajusta
+        clientes y no lo ve.
+        """
+        if tp.is_system_entity and not allow_tax_entity:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"'{tp.name}' es una entidad del sistema: su saldo no se ajusta a mano. "
+                    "Si es la diferencia de una declaración de IVA o de retención, use "
+                    "«Ajustar declaración» en Tesorería → Impuestos y retenciones."
+                ),
+            )
 
     # ======================================================================
     # Anulacion

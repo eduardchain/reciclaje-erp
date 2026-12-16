@@ -21,6 +21,10 @@ from app.schemas.system import (
     ResetPasswordRequest,
 )
 from app.schemas.organization import OrganizationCreate
+from app.schemas.tax_provision import (
+    TaxProvisionTransferRequest,
+    TaxProvisionTransferResponse,
+)
 from app.services.organization import create_organization, add_member
 
 router = APIRouter()
@@ -396,3 +400,46 @@ def reset_user_password(
             for m in memberships
         ],
     )
+
+
+# ---------------------------------------------------------------------------
+# Traspaso de provisiones de impuestos (SAC, Q-82; plan v1.2 §3)
+# ---------------------------------------------------------------------------
+
+@router.post(
+    "/organizations/{org_id}/tax-provision-transfers/preview",
+    response_model=TaxProvisionTransferResponse,
+)
+def preview_tax_provision_transfer(
+    org_id: UUID,
+    data: TaxProvisionTransferRequest,
+    db: Session = Depends(get_db),
+    _su: User = Depends(get_current_superuser),
+):
+    """Vista previa de solo lectura del traspaso: la misma función de plan que
+    el traspaso real, sin crear la entidad ni escribir nada."""
+    from app.services.tax_provision_transfer import preview_tax_provision_transfer as preview
+    return preview(db, org_id, data)
+
+
+@router.post(
+    "/organizations/{org_id}/tax-provision-transfers",
+    response_model=TaxProvisionTransferResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def apply_tax_provision_transfer(
+    org_id: UUID,
+    data: TaxProvisionTransferRequest,
+    db: Session = Depends(get_db),
+    _su: User = Depends(get_current_superuser),
+):
+    """Traspasa el saldo completo de una provisión (PROVISION IVA o PROVISION
+    RETEFUENTE) a su entidad del sistema, con un par de cruce. Solo
+    superusuario (D1); lo corre el Coordinador con el OK de Daniel."""
+    from app.services.tax_provision_transfer import apply_tax_provision_transfer as apply
+    result = apply(db, org_id, data, user_id=_su.id)
+    logger.warning(
+        "tax_provision_transfer actor_id=%s org_id=%s provision_id=%s target=%s amount=%s",
+        _su.id, org_id, result["provision_id"], result["target"], result["amount"],
+    )
+    return result
