@@ -1,6 +1,8 @@
 # Plan: SAC elige la fecha de liquidación en Entradas y Salidas de Plomo, y lo ya liquidado se re-fecha
 
-v1.1 · Eco Coder 1 · 15-dic-2026 · base develop `bef8299` · nivel **lógica** · sin migración
+v1.2 · Eco Coder 1 · 15/16-dic-2026 · base develop `bef8299` · nivel **lógica** · sin migración
+
+**v1.2:** el bloque C detallado (§4) con DD1/DD2 de Daniel. Pasa al deploy 19. DD3 sigue sin decidir: medido 0, se construye sin piso. La nota 6 de QA 1 (el orden no aplica a la opción 1) está en §1.6c y §4.4. Lo demás es igual a la v1.1.
 
 Cambios desde v1.0: las condiciones C1–C6 y las notas N1–N5 de QA 1 (veredicto `plan_v1.0_veredicto.md`, sha `01ad7129…91bb`), una por una:
 
@@ -30,7 +32,7 @@ Es urgente: debe salir mañana en el deploy 19, junto con la remisión en Ventas
 |---|---|---|---|
 | **A** | Entradas: backend + `InboundLiquidatePage` | Eco Coder 1 + QA 1 | deploy 19 |
 | **B** | Salidas de Plomo: backend + liquidar en `WillardDeliveryDetailPage` | Eco Coder 2 + QA 2 | deploy 19 |
-| **C** | Script de re-fechado | por definir tras DD1 | después del deploy 19 |
+| **C** | Ruta de re-fechado (solo superusuario) + script | Eco Coder 1 + QA 1 | deploy 19 (el script corre en prod después del deploy, con OK aparte) |
 
 A y B se construyen en paralelo sobre este mismo plan. Lo que comparten (§1) se escribe una sola vez y se copia byte a byte del anexo.
 
@@ -38,9 +40,12 @@ A y B se construyen en paralelo sobre este mismo plan. Lo que comparten (§1) se
 
 ## Decisiones para Daniel
 
-Las técnicas, con una sola respuesta razonable, las tomé yo y van declaradas en §1.6. Quedan tres abiertas:
-- DD1 y DD2 son del bloque C. **A y B no dependen de ellas**.
-- DD3 (piso del corte) toca el anexo compartido, así que se decide **antes de que B copie el anexo**. A puede arrancar igual: la recomendada no cambia el anexo.
+**Estado al 16-dic (v1.2):**
+- **DD1 decidida:** opción 1, re-fechar en el lugar, pero **solo superusuario** (soporte), no el admin de la organización.
+- **DD2 decidida:** todas a la fecha del documento, con la lista en `--plan` y el CSV. Mi opción 1 partía de una premisa falsa: en la archivada, 31 de las 34 Entradas copiadas también se liquidaron el 14-dic.
+- **DD3 sigue sin decidir.** La medición en prod dio 0 documentos pendientes con fecha ≤ 30-nov, y las 81 son del 1 al 11-dic. Se construye sin piso; si Daniel lo elige, es una validación que se agrega antes del deploy.
+
+Abajo quedan las tablas originales, para el registro. Las técnicas, con una sola respuesta razonable, las tomé yo y van declaradas en §1.6 y §4.
 
 ### DD1 — Cómo se re-fecha lo ya liquidado (bloque C)
 
@@ -181,7 +186,7 @@ Lo que no cambia en A: las compras **nacen** con `date = order.date` (línea 123
 - El costo de un corte se equivoca **en dos direcciones**:
   - **Hacia atrás.** Un corte entre la fecha elegida y el siguiente MCH de ese material toma el promedio del momento de liquidar, que incluye lo que se liquidó antes con fechas posteriores.
   - **Hacia adelante.** Si se carga hacia atrás, el MCH con la fecha más tardía se crea **primero**. Un corte posterior a esa fecha usa su `new_cost`, que no incluye lo que se liquidó después con fecha anterior. Ejemplo: E1 (10-dic) se liquida primero → MCH(10-dic, A1); después E2 (3-dic) → MCH(3-dic, A2), con las dos. Al 31-dic la cantidad incluye E1 y E2 y el costo es A1, distinto del vivo A2. Se corrige solo cuando ese material tiene un MCH con fecha igual o posterior al 10-dic.
-- **Consejo práctico para Johana (va en el mensaje de entrega):** liquidar en orden de fecha, de la más vieja a la más nueva, deja los cortes casi exactos. El script de C procesa en ese orden.
+- **Consejo práctico para Johana (va en el mensaje de entrega):** liquidar en orden de fecha, de la más vieja a la más nueva, deja los cortes casi exactos. El script de C no cambia esto (§4.4): sus `new_cost` ya quedaron fijos.
 - **Los saldos de terceros y de cuentas a una fecha sí quedan exactos**: van por `liquidated_at` y por `MoneyMovement.date`. El promedio vivo y el P&L tampoco cambian.
 - Arreglarlo exige reconstruir el promedio histórico. Es otro problema y no es de este ciclo.
 
@@ -394,45 +399,208 @@ más las tres guardas y, como B también agrega los archivos del anexo al front,
 
 ---
 
-## 4. Bloque C — Re-fechado de lo ya liquidado (después del deploy 19)
+## 4. Bloque C — Re-fechar en el lugar lo ya liquidado (deploy 19; Eco Coder 1, QA 1)
 
-**Se detalla en v1.2, cuando Daniel decida DD1 y DD2.** Lo que vale para cualquier opción:
+Daniel lo decidió el 15-dic (~22:45 y ~23:00). Construye **A antes que C**, y la matriz de C (§4.7) se commitea antes de plantar.
+- **DD1** = re-fechar en el lugar, **solo superusuario** (soporte). No el admin de la organización: Johana, Hugo y Yurani son admin en SAC y la herramienta no les quita la fricción de elegir la fecha.
+- **DD2** = la fecha del documento. La lista sale en `--plan` para que Johana la revise, y un CSV permite cambiar filas.
+- La premisa de mi opción 1 de DD2 era falsa: en la archivada, 31 de las 34 Entradas copiadas también se liquidaron el 14-dic (`crisol-como-se-hace/11_copia_fechas.log`).
+- Con la fecha del documento, la Caja Green Loop debería cuadrar con la de Johana, que paga el día de la Entrada.
+- **Correr el script en prod** es una escritura con OK aparte de Daniel. Va mañana, después del deploy y **antes del cargador de tesorería**: si no, `control_11dic` deja de declarar los 35.444.881 de los contados.
 
-**Universo.** Medido por el Coordinador en prod con GET, en `~/sac-evidencia/2026-12-15/crisol-como-se-hace/07_salidas.log` y `08_entradas.log`:
-- 4 Salidas: Abono #1, #2, #3 y Venta #2, del 3–4 dic, liquidadas el 15;
-- 32 Entradas liquidadas el 15-dic por Johana;
-- 45 Entradas liquidadas el 14-dic por la copia.
+### 4.1 Ruta (solo superusuario)
 
-El script las relee en `--leer` y **se detiene si el universo cambió**.
+Las rutas son nuevas y viven en un router nuevo, `app/api/v1/endpoints/liquidation_redate.py`, incluido en `app/api/v1/__init__.py`, que es la única línea compartida que se toca:
 
-**Orden.** Se procesa en orden de fecha objetivo, de la más vieja a la más nueva, para que los cortes de inventario queden lo más cerca posible (§1.6c, C2).
+| Ruta | Documento |
+|---|---|
+| `POST /api/v1/liquidation-redate/inbound-orders/{order_id}` | Entrada tipo compra liquidada |
+| `POST /api/v1/liquidation-redate/willard-deliveries/{delivery_id}` | Salida de Plomo liquidada |
 
-**Forma.** `scripts/refechar_liquidaciones_sac.py` con `--leer`, `--plan`, `--aplicar`, `--retomar` y `--comparar`, como el cargador de tesorería:
-- credenciales solo por entorno;
-- diario por paso para retomar;
-- exit 4 si el gate falla;
-- lo corre el Coordinador con un OK de Daniel.
+**Guard.**
+- Dependencias del router: `require_org_flag("kg_ledger_enabled")` y `get_current_superuser`, que es `deps.py:80` y lee `current_user.is_superuser`, el flag del usuario, no el rol de la organización.
+- Además, `get_required_org_context`: el superusuario pasa sin membresía (#29).
+- Un admin de la organización recibe 403. Lo cubre T-C1 con su control positivo.
 
-**Gate por documento.** Mismos montos, cantidades, terceros, cuentas, tarifas y kilos que antes; **solo cambian las fechas**, a la fecha objetivo. Además:
-- saldos de todos los terceros y cuentas **vivos** iguales antes y después;
-- saldos al 31-dic iguales;
-- a una fecha intermedia, lo que se movió se explica por documento.
+**Cuerpo:** `LiquidationRedate`, con `extra="forbid"`:
 
-**Caja Green Loop al 11-dic.** Se espera que baje: los contados pasan a la fecha de su Entrada. Se cruza con `control_11dic.json` del cargador (los 35.444.881 de la reconciliación).
+| Campo | Tipo | Regla |
+|---|---|---|
+| `liquidation_date` | `BusinessDate` | obligatorio |
+| `reason` | `str` | strip, de 3 a 300 caracteres |
 
-**Si DD1 = 1 (en el lugar).** Ruta `POST /inbound-orders/{id}/redate` y `POST /willard-deliveries/{id}/redate`, admin, solo SAC:
-- reescribe la fecha en exactamente las filas de §1.4 de ese documento, y nada más;
-- su propio plantado: una fila de §1.4 que no se mueva tumba el gate;
-- el script solo la llama.
+**Respuesta:**
+- `old_date` y `new_date`;
+- `changed`, el conteo de filas movidas por tabla;
+- `warnings`.
 
-**Si DD1 = 2 (D2).** El orden por Entrada:
-1. revertir (si falla, nada cambió);
-2. anular el contado de cada compra y el contado del faltante, que quedaron vivos como anticipo (sin esto, el candado anti doble pago de #93 y el de #174 dan 422);
-3. re-liquidar con el mismo payload, reconstruido del detalle (reparto, retenciones, IVA, cobros, comisión, cuentas de contado) más la fecha objetivo.
+**Por qué en un router y un servicio propios.** No tocan `inbound_order.py` ni `willard_delivery.py` (servicios), que A y B están editando. Así se integra sin conflictos.
 
-Por Salida: anular, registrar de nuevo con los mismos datos y la misma remisión, y liquidar con los mismos precios, impuestos y pronto pago. Antes de aplicar, `--plan` mide en una copia el P&L de diciembre antes y después, sobre todo la Venta #2.
+### 4.2 Servicio `app/services/liquidation_redate.py`
 
----
+En los dos documentos:
+1. Bloquea el documento (`with_for_update`).
+2. 404 si no es de la organización.
+3. 400 si no está `liquidated`.
+4. La fecha nueva pasa por `resolve_liquidation_date(new, doc.date, "la Entrada" | "la Salida")`: el mismo R1 y el mismo 422 de A.
+5. Si la fecha nueva es igual a la actual, no hace nada: 200 con `changed` vacío. Es idempotente.
+6. Mueve exactamente las filas de §4.3 y hace un solo commit. Un error no deja nada escrito.
+7. **Auditoría en el log**, como el PATCH de remisión de #142: actor (id y email), documento, fecha vieja, fecha nueva y motivo. Nunca el cuerpo entero.
+
+**Qué filas son «el evento» de una Entrada.** Una Entrada revertida y re-liquidada conserva filas de la liquidación ANTERIOR (nota 1 de QA 1), y esas no se mueven:
+- el MCH `purchase_liquidation` original (#93 D20b) y su `purchase_unliquidation`;
+- los ajustes y cobros anulados;
+- los contados que quedaron vivos como anticipo.
+
+Por eso el evento se ancla en un **instante**:
+- `created_at` es `server_default=now()` (`models/base.py:52`), así que todas las filas de una misma liquidación comparten el instante de su transacción.
+- El ancla es `InboundOrderService.last_liquidation_instant` de las compras vivas del puente, la MISMA definición que usa la precarga.
+- Todas las compras vivas tienen que dar el mismo instante; si no, 409 «estado inconsistente».
+- Entrada liquidada sin ninguna compra (§1.6d, N5): el ancla es el `created_at` de sus ajustes de descuadre vivos. Sin compras y sin ajustes: 409.
+- El evento es: filas vivas **y** `created_at == ancla`.
+
+Una Salida no se revierte: se anula. Por eso tiene **una sola** liquidación, y basta con que la fila esté viva.
+
+### 4.3 Filas que se mueven (las de §1.4, más la venta derivada)
+
+**Entrada** (`instante` = el ancla):
+
+| # | Fila | Filtro | Columna |
+|---|---|---|---|
+| E1 | `Purchase` vivas del puente | `status='liquidated'` | `liquidated_at` |
+| E2 | MCH `purchase_liquidation` | `source_id` ∈ E1, `created_at == instante` | `transaction_date` |
+| E3 | contado `payment_to_supplier` | `purchase_id` ∈ E1, `status='confirmed'`, `created_at == instante` | `date` |
+| E4 | ajustes del descuadre | `inbound_order_id`, `status='confirmed'`, `created_at == instante` | `date` |
+| E5 | sus `InventoryMovement` | `reference_type='adjustment'`, `reference_id` ∈ E4 | `date` |
+| E6 | sus MCH (`adjustment_increase` / `inbound_discrepancy`) | `source_id` ∈ E4, `created_at == instante` | `transaction_date` |
+| E7 | cobro del faltante | `source_type='inbound_shortage_charge'`, `source_id`, `status='confirmed'`, `created_at == instante` | `date` |
+| E8 | contado del faltante | `source_type='inbound_shortage_cash'`, mismo filtro | `date` |
+| E9 | comisión del recolector | `source_type='collector_commission'`, `source_id`, mismo filtro | `date` |
+
+**Salida:**
+
+| # | Fila | Filtro | Columna |
+|---|---|---|---|
+| S1 | la Salida | — | `liquidated_at` |
+| S2 | venta derivada (`delivery.sale_id`) | `status='liquidated'` | `date` y `liquidated_at` |
+| S3 | `InventoryMovement` de la venta | `reference_type='sale'`, `reference_id=sale.id` | `date` |
+| S4 | `decrease` de los abonos | `willard_delivery_id`, `status='confirmed'` | `date` |
+| S5 | sus `InventoryMovement` | `reference_type='adjustment'`, `reference_id` ∈ S4 | `date` |
+| S6 | kilos | `source_type='willard_delivery'`, `source_id`, `status='confirmed'` | `transaction_date` |
+| S7 | movimientos de dinero: factura `service_income_accrual`, reparto a planta o par interno, diferencial del crisol, pronto pago | `source_type='willard_delivery'`, `source_id`, `status='confirmed'` | `date` |
+| S8 | MCH de S4, si los hubiera | `source_id` ∈ S4 | `transaction_date` |
+| S9 | `commission_accrual` de la venta | `sale_id`, `status='confirmed'` | `date` |
+
+- S8 y S9 hoy no existen: un `decrease` sin `unit_cost_override` no escribe MCH, y una venta derivada no lleva comisiones. Se mueven si aparecen, y su fila de plantado se declara equivalente.
+- Las cuatro firmas de S7 salen del grep (`willard_delivery.py:951/1089/1170` y `_apply_prompt_payment`, l.567, `source_type=KG_SOURCE_TYPE`).
+
+**Lo que NO se mueve:**
+- `Purchase.date` y los `InventoryMovement` de compra: son la fecha del documento.
+- `liquidated_ts`, `created_at` y `updated_at` de la Entrada y de la Salida.
+- Retenciones e IVA: no tienen columna de fecha y siguen a E1 y S1.
+- Las filas de una liquidación anterior.
+- El `new_cost` de cada MCH.
+- Ningún monto, cantidad, saldo, consecutivo ni costo.
+
+### 4.4 Lo que cambia y lo que no (declarado)
+
+- **No cambian:** saldos vivos de terceros y cuentas, promedio vivo, P&L del mes completo (todas las fechas quedan dentro de diciembre), números, montos, cantidades ni la remisión.
+- **Cambia:** todo corte entre la fecha vieja y la nueva. Balance, P&L de rangos parciales, estado de cuenta y resumen de Salidas por día ven el evento en su día nuevo. Es el objetivo.
+- **Inventario a una fecha:** el costo unitario cambia igual que en A (§1.6c). El script lo imprime como cifra declarada, no como igualdad.
+- **Orden del script:** no cambia ningún corte (nota 7 de QA 1). El `new_cost` de cada MCH ya quedó fijo con el orden en que se liquidó el 14 y el 15-dic. El script procesa en orden de fecha objetivo solo para que el diario sea legible.
+
+### 4.5 Script `backend/scripts/refechar_liquidaciones_sac.py`
+
+Credenciales solo por entorno (`SEED_SU_EMAIL`, `SEED_SU_PASSWORD`). `--superuser-password` por argv sale con exit 2 antes de leer nada (`rechazar_clave_en_argv`, #137). Argumentos: `--api-url`, `--org-id` y `--salida DIR`. Contra un servidor remoto no hay modo `--reset` ni nada que no sea API.
+
+| Modo | Qué hace |
+|---|---|
+| `--leer` | Lee por API, paginando con `len == total`: Entradas tipo compra liquidadas y Salidas liquidadas, con número, remisión, `date`, `liquidated_at` y montos del detalle; todos los terceros con saldo; las cuentas; el Balance Detallado al día de hoy y a cada día del 1 al 11-dic; el P&L del 1-dic a hoy; y los contados `payment_to_supplier` con su `purchase_id`. Imprime **explícito** «Entradas y Salidas pendientes con fecha ≤ 30-nov: N». Escribe `lectura.json` y su sha256. |
+| `--plan --lectura L [--fechas CSV]` | Candidatos: los liquidados con el día de `liquidated_at` distinto del día de `date`. Fecha objetivo = la fecha del documento (DD2). El CSV (`tipo,numero,fecha`) cambia filas, y cada fecha se valida con R1 localmente. Imprime la tabla (tipo, número, remisión, fecha del documento, liquidada, objetivo, fuente) y los conteos. Con `--esperado N`, se detiene si el número de candidatos difiere. Escribe `plan.json` y su sha256. |
+| `--aplicar --plan P --plan-sha S` | Exige que el sha coincida. Por documento: relee el detalle y se **detiene** si `liquidated_at` ya no es el de la lectura (alguien lo tocó); hace el POST de la ruta; y anota una línea en `diario.jsonl`. Ante un error se detiene con exit 2. |
+| `--retomar` | Salta lo que el diario da por hecho, y antes verifica por GET que ya tenga la fecha objetivo. |
+| `--comparar --antes L` | El gate, con exit 4 si falla (§4.6). |
+
+### 4.6 Gate del script (por documento y global)
+
+| # | Qué compara |
+|---|---|
+| G1 | Cada documento del plan tiene el día de `liquidated_at` == objetivo. En la Entrada, por cada compra. |
+| G2 | Por documento, **solo cambiaron las fechas**: el detalle antes y después, sin las claves de fecha (`liquidated_at` y las fechas de la Salida y su venta), da igual. Montos, cantidades, retenciones, IVA, cobros y números. |
+| G3 | Los documentos **fuera** del plan: detalle idéntico (hash) antes y después. |
+| G4 | Saldos **vivos** de todos los terceros y cuentas: iguales. |
+| G5 | Balance Detallado al día de hoy: igual, sección por sección. |
+| G6 | P&L del 1-dic a hoy: igual (utilidad neta y cada línea). |
+| G7 | **Cifras declaradas** (se imprimen y se comparan contra lo esperado). Caja Green Loop al 11-dic: delta == −Σ contados de las Entradas cuyo objetivo ≤ 11-dic y que antes estaban después del 11-dic. Lo esperado se calcula de la lectura de `payment_to_supplier`. Además, el valor del inventario a 3 fechas antes y después, como cifra, sin exigir igualdad (C2). |
+
+Las filas del evento dentro de la BD no se ven por API. Eso lo garantiza la ruta (T-C3), no el script.
+
+### 4.7 Tests y plantado de C
+
+`backend/tests/test_sac_refechar_liquidacion.py` (ruta y servicio):
+
+| Test | Qué prueba |
+|---|---|
+| T-C1 | **Guard**, en un solo test: admin de la organización → 403; rol liquidador → 403; **superusuario → 200** (el control positivo). Sin `kg_ledger_enabled`, el superusuario → 403. |
+| T-C2 | **Entrada completa** (escenario de A, liquidada sin fecha = hoy) re-fechada a D−12: E1–E9 en D−12. `Purchase.date`, los movimientos de compra, `liquidated_ts` y `created_at` sin cambios. Montos, saldos de todos los terceros y cuentas, stock, promedio y el `new_cost` de cada MCH: idénticos (instantánea antes y después). |
+| T-C3 | **Completitud**: toda fila de `money_movements`, `inventory_adjustments`, `inventory_movements`, `material_cost_history` y `kg_ledger_movements` con `created_at == instante` de la liquidación tiene su columna de fecha en D−12, salvo los movimientos de compra (`reference_type='purchase'`), que conservan la fecha del documento. Es la red contra un escritor que falte en la lista. |
+| T-C4 | **Liquidación anterior** (nota 1 de QA 1): L1 con contado → revertir → L2 sin contado → re-fechar. Se mueve solo lo de L2. El MCH de L1, el `purchase_unliquidation`, los ajustes y cobros anulados de L1 y el contado vivo de L1 quedan **byte a byte** igual. |
+| T-C5 | **Salida venta** con IVA, pronto pago y diferencial del crisol: S1–S7 en la fecha nueva; montos y saldos idénticos; el resumen por día la cuenta en el día nuevo; en el estado de cuenta de Willard, corrido == vivo (#55). |
+| T-C6 | **Abono a batería y abono a material**: S4–S7 en la fecha nueva, incluido el par de planta. |
+| T-C7 | **Rechazos**: fecha < documento → 422 (texto de R1); fecha > hoy → 422; documento no liquidado → 400; Entrada Willard → 400. En los cuatro, el hash de las 6 tablas queda igual. |
+| T-C8 | **Idempotencia**: con la misma fecha → 200 y `changed` vacío. |
+| T-C9 | **Cortes**: tras re-fechar a D−12, el Balance Detallado a D−13 no trae la deuda ni el contado, y a D−12 sí. |
+| T-C10 | **Log**: trae actor, documento y las dos fechas, y no trae el cuerpo (`caplog`). |
+
+`backend/tests/test_refechar_liquidaciones_script.py` (script con un fake del API que se porta como el backend; memoria `fake-mas-permisivo-que-backend`):
+
+| Test | Qué prueba |
+|---|---|
+| T-S1 | El plan excluye los que ya están en su fecha |
+| T-S2 | El CSV cambia filas y una fecha fuera de R1 lo detiene |
+| T-S3 | `--aplicar` se detiene si un documento cambió desde la lectura, y si el sha del plan no coincide |
+| T-S4 | `--retomar` no re-aplica lo hecho |
+| T-S5 | El gate da exit 4 con una diferencia plantada en G2, G3, G4, G6 y G7, una por caso |
+| T-S6 | La clave por argv sale con exit 2 |
+| T-S7 | La paginación exige `len == total` |
+
+**Ensayo**: contra la copia `reciclaje_coder_1_fl` (backup de las 00:51 UTC) por el alias `http://127.1:<puerto>`, para que el código lo trate como remoto (#115): `--leer` → `--plan` → `--aplicar` → `--comparar` con exit 0, y el diario y los logs en la evidencia.
+
+**Plantado de C** (la matriz se commitea antes de plantar, en la v1.3 o en un archivo propio):
+
+| # | Defecto plantado | Debe caer |
+|---|---|---|
+| PC1 | Sin el guard de superusuario | T-C1 (admin 200) |
+| PC2 | El guard por rol admin y no por `is_superuser` | T-C1 (admin 200) |
+| PC3–PC11 | Una fila E1…E9 que no se mueve, una por caso | T-C2 y T-C3 (E2 y E6: T-C3 y la instantánea; E5 solo T-C3) |
+| PC12–PC18 | Una fila S1…S7 que no se mueve | T-C5 o T-C6 |
+| PC19 | S8 sin mover | **Equivalente**: hoy no hay MCH en S4. Predicción escrita. |
+| PC20 | S9 sin mover | **Equivalente**: la venta derivada no lleva comisiones. Predicción escrita. |
+| PC21 | El evento sin el filtro `created_at == instante` | T-C4 |
+| PC22 | También mueve `Purchase.date` | T-C2 y T-C3 |
+| PC23 | Sin `resolve_liquidation_date` | T-C7 |
+| PC24 | Mueve también el `new_cost`, recalculado | T-C2 (instantánea) |
+| PS1–PS5 | El plan incluye los ya correctos; ignora el CSV; no relee antes de aplicar; un G del gate que no compara; `--retomar` re-aplica | T-S1, T-S2, T-S3, T-S5 y T-S4 |
+
+**Gates de C:**
+- ruff y las tres guardas.
+- **Dirigidas por grep**, con el comando en el log: `grep -rlE "inbound-orders|willard-deliveries|inbound_order|willard_delivery|liquidation_date|api/v1/__init__" backend/tests`, más los importadores y los tests que leen `frontend/` (C4).
+- Plantado y ensayo.
+- Golden: no aplica, medido. Las rutas nuevas no están en `CAPTURES` y no se toca ningún lector.
+- Parity: no aplica, sin migración.
+- Suite completa: en el checkpoint del deploy 19.
+
+### 4.8 Runbook en prod (mañana, después del deploy 19)
+
+Lo corre el Coordinador, con OK de Daniel en ese momento:
+1. `--leer`.
+2. `--plan`. La lista va a Johana.
+3. OK de Daniel.
+4. `--aplicar`.
+5. `--comparar` con exit 0.
+6. **Después**, el cargador de tesorería, con su `control_11dic` recalculado sin los 35.444.881 que hoy declara.
+
+**Medición previa** (Coordinador, `12_dd3_piso.log`): 0 Entradas o Salidas pendientes con fecha ≤ 30-nov. Las 81 del universo son del 1 al 11-dic.
 
 ## 5. Lo que no se toca
 
