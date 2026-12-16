@@ -1,6 +1,19 @@
 # Plan: SAC elige la fecha de liquidación en Entradas y Salidas de Plomo, y lo ya liquidado se re-fecha
 
-v1.4 · Eco Coder 1 · 15/16-dic-2026 · base develop `bef8299` · nivel **lógica** · sin migración
+v1.5 · Eco Coder 1 · 15/16-dic-2026 · base develop `bef8299`; desde la v1.5 la rama integra develop `cb7f0fe` (bloque B, merge `dcad5f1`) · nivel **lógica** · sin migración
+
+**v1.5** (condiciones C13–C17 de QA 1 a la pasada 1 de C, `pasada1_C_veredicto.md` adc2515f):
+
+| Condición | Dónde quedó |
+|---|---|
+| C13 (los gates de C sobre un árbol con B; un test por documento liquidado con fecha elegida) | merge `dcad5f1`; T-C13 en §4.7; dirigidas en §4.7 |
+| C14 (solo los liquidados antes del deploy 19, fail-closed) | §4.5 (`--liquidadas-antes`), T-S8, PS6–PS6c y §4.8 |
+| C15 (imprimir las cuentas al 11-dic y el inventario, antes y después) | §4.5, §4.6 y T-S9 |
+| C16 (ventana quieta y qué hacer con un exit 4; `updated_at`; `--leer` no lee movimientos) | §4.8, §4.3 y §4.5 |
+| C17 (la matriz se amplía antes de plantar) | §4.7, filas PC27–PC28 y PS6–PS12 |
+| N1 (morir entre el POST y el diario) | §4.8, declarado |
+| N2 (`Decimal("None")`) | §4.6 (G7) y una fila de T-S5 |
+| N3 (la venta cambia fuera de sus fechas) | una fila de T-S5 |
 
 **v1.4** (solo texto de C, antes de construirlo; GO de QA 1 a la v1.3, `plan_v1.3_veredicto_C.md` dabc94cc):
 - Los dos «`changed` vacío» que quedaban (§4.2 punto 5 y T-C8) pasan a `moved` vacío.
@@ -520,7 +533,8 @@ Una Salida no se revierte: se anula. Por eso tiene **una sola** liquidación, y 
 
 **Lo que NO se mueve:**
 - `Purchase.date` y los `InventoryMovement` de compra: son la fecha del documento.
-- `liquidated_ts`, `created_at` y `updated_at` de la Entrada y de la Salida.
+- `liquidated_ts` y `created_at` de la Entrada y de la Salida. La fila de la Entrada no se actualiza (la ruta solo la bloquea), así que su `updated_at` tampoco cambia.
+- **`updated_at` sí cambia** (C16 b) en toda fila que la ruta re-fecha: la Salida, las compras, la venta derivada y las filas del evento. Lo estampa el ORM en cada UPDATE (`onupdate=now()`). Es una marca de auditoría, no un dato del negocio: G2 la excluye (`AUDIT_KEYS`) y la instantánea de los tests también. Lo destapó el ensayo de la pasada 1b.
 - Retenciones e IVA: no tienen columna de fecha y siguen a E1 y S1.
 - Las filas de una liquidación anterior.
 - El `new_cost` de cada MCH.
@@ -543,11 +557,11 @@ Credenciales solo por entorno (`SEED_SU_EMAIL`, `SEED_SU_PASSWORD`). `--superuse
 
 | Modo | Qué hace |
 |---|---|
-| `--leer` | Lee por API, paginando con `len == total`: Entradas tipo compra liquidadas y Salidas liquidadas, con número, remisión, `date`, `liquidated_at`, la fecha de cada compra y los montos del detalle; todos los terceros con saldo; las cuentas; el Balance Detallado **vivo** y a cada día del 1 al 11-dic; el P&L del 1-dic a hoy; y los movimientos de dinero con su fecha. Imprime **explícitos** tres conteos: «pendientes con fecha ≤ 30-nov: N», «Entradas con alguna compra de fecha distinta a la Entrada: N» y «Entradas re-liquidadas (con `purchase_unliquidation`): N» (C12). Este último usa el detalle; si no lo expone, el plan lo marca y T-C4 cubre el caso igual. Escribe `lectura.json` y su sha256. |
-| `--plan --lectura L [--fechas CSV]` | Candidatos: los liquidados con el día de `liquidated_at` distinto del día de `date`. Fecha objetivo = la fecha del documento (DD2). El CSV (`tipo,numero,fecha`) cambia filas, y cada fecha se valida con R1 localmente. Imprime la tabla (tipo, número, remisión, fecha del documento, liquidada, objetivo, fuente) y los conteos. Con `--esperado N`, se detiene si el número de candidatos difiere. Escribe `plan.json` y su sha256. |
-| `--aplicar --plan-file P --plan-sha S` | Exige que el sha coincida. Por documento: relee el detalle y se **detiene** si `liquidated_at` ya no es el de la lectura (alguien lo tocó); hace el POST de la ruta; y anota en `diario.jsonl` una línea con la respuesta completa, incluido `moved`. Ante un error se detiene con exit 2. |
+| `--leer` | Lee por API, paginando con `len == total`: Entradas tipo compra liquidadas y Salidas liquidadas, con número, remisión, `date`, `liquidated_at`, la fecha de cada compra y los montos del detalle; todos los terceros con saldo; las cuentas; `liquidated_ts` de cada documento (C14); el Balance Detallado **vivo** y a cada día del 1 al 11-dic, con el total de su sección de inventario (C15); y el P&L del 1-dic a hoy. Los movimientos de dinero **no** se leen acá (C16 c): `--comparar` lee por GET los que la ruta dice haber movido (`moved` del diario). La lectura lleva su versión (2) y `--plan`/`--comparar` se detienen con una de otra versión. Imprime **explícitos** tres conteos: «pendientes con fecha ≤ 30-nov: N», «Entradas con alguna compra de fecha distinta a la Entrada: N» y «Entradas re-liquidadas (con `purchase_unliquidation`): N» (C12). Este último usa el detalle; si no lo expone, el plan lo marca y T-C4 cubre el caso igual. Escribe `lectura.json` y su sha256. |
+| `--plan --lectura L --liquidadas-antes INSTANTE [--fechas CSV]` | `--liquidadas-antes` es **obligatorio** (C14): el instante del deploy 19, con zona horaria; sin él, o sin zona, exit 2 y no escribe el plan. Candidatos: los liquidados **antes** de ese instante (`liquidated_ts`) con el día de `liquidated_at` distinto del día de `date`. Lo liquidado en o después del instante lleva una fecha que alguien eligió: no es candidato y se lista aparte («liquidadas con fecha elegida, no se tocan: N»). Un documento sin `liquidated_ts` detiene el plan (fail-closed), y también un CSV que nombre uno liquidado después. Fecha objetivo = la fecha del documento (DD2). El CSV (`tipo,numero,fecha`) cambia filas, y cada fecha se valida con R1 localmente. Imprime la tabla (tipo, número, remisión, fecha del documento, liquidada, `liquidated_ts`, objetivo, fuente) y los conteos. Con `--esperado N`, se detiene si el número de candidatos difiere. Escribe `plan.json` y su sha256. |
+| `--aplicar --plan-file P --plan-sha S` | Exige que el sha coincida. Por documento: relee el detalle y se **detiene** si `liquidated_at` o `liquidated_ts` ya no son los de la lectura (alguien lo tocó, o lo re-liquidó el mismo día con fecha elegida, C14); hace el POST de la ruta; y anota en `diario.jsonl` una línea con la respuesta completa, incluido `moved`. Ante un error se detiene con exit 2. |
 | `--retomar --plan-file P --plan-sha S` | Salta lo que el diario da por hecho, y antes verifica por GET que ya tenga la fecha objetivo. |
-| `--comparar --antes L --plan-file P --plan-sha S` | El gate, con exit 4 si falla (§4.6). |
+| `--comparar --antes L --plan-file P --plan-sha S` | El gate, con exit 4 si falla (§4.6). Antes de las fallas imprime, sin exigir igualdad (C15): el saldo de cada cuenta de dinero al último día del rango, antes y después, por id (la Caja Green Loop al 11-dic es el insumo del cargador); el total de inventario del Balance Detallado vivo y a tres fechas del rango (primer día, el del medio y el último), antes y después; y los documentos que aparecen en la lectura de después y no estaban en la de antes (C16 a). |
 
 ### 4.6 Gate del script (por documento y global)
 
@@ -559,7 +573,7 @@ Credenciales solo por entorno (`SEED_SU_EMAIL`, `SEED_SU_PASSWORD`). `--superuse
 | G4 | Saldos **vivos** de todos los terceros y cuentas: iguales. |
 | G5 | Balance Detallado **vivo**, sin `as_of_date`: igual, sección por sección (C7). Con `as_of_date` lee los MCH por `transaction_date`, que la ruta mueve. |
 | G6 | P&L del 1-dic a hoy: igual (utilidad neta y cada línea). |
-| G7 | **Cifras declaradas, contra los ids que movió la ruta** (C9). Por cada movimiento de dinero de `moved` (del diario), un GET por API afirma que su fecha == objetivo. Por **cada** cuenta de dinero y cada día del 1 al 11-dic: delta del saldo a esa fecha == Σ con signo de los movimientos movidos de esa cuenta que cruzaron ese día. El signo sale del tipo: pago −, cobro de contado del faltante +. Un movimiento movido con cuenta y con un tipo fuera de ese mapa **detiene** el gate (fail-closed), en vez de ignorarlo. Así el contado vivo de una liquidación anterior (T-C4) no entra, porque la ruta no lo movió. La Caja Green Loop al 11-dic se imprime aparte, para el cruce con `control_11dic`. El valor del inventario a hoy y a 3 fechas, antes y después, se imprime como cifra, sin exigir igualdad (C2). |
+| G7 | **Cifras declaradas, contra los ids que movió la ruta** (C9). Por cada movimiento de dinero de `moved` (del diario), un GET por API afirma que su fecha == objetivo. Por **cada** cuenta de dinero y cada día del 1 al 11-dic: delta del saldo a esa fecha == Σ con signo de los movimientos movidos de esa cuenta que cruzaron ese día. El signo sale del tipo: pago −, cobro de contado del faltante +. Un movimiento movido con cuenta y con un tipo fuera de ese mapa **detiene** el gate (fail-closed), en vez de ignorarlo. Así el contado vivo de una liquidación anterior (T-C4) no entra, porque la ruta no lo movió. Un saldo que el Balance Detallado no trae (`balance` nulo) es una falla, no un 0 (N2). La Caja Green Loop al 11-dic y el valor del inventario se imprimen aparte (§4.5, `--comparar`), sin exigir igualdad (C2, C15). |
 
 Las filas del evento dentro de la BD no se ven por API. Eso lo garantiza la ruta (T-C3), no el script.
 
@@ -581,6 +595,7 @@ Las filas del evento dentro de la BD no se ven por API. Eso lo garantiza la ruta
 | T-C10 | **Log**: trae actor, documento y las dos fechas, y no trae el cuerpo (`caplog`). |
 | T-C11 | **C12**: liquidar, revertir y mover la fecha de una compra (por ORM, simulando el dato previo a C1) a D−8. Re-fechar a D−10 da 422 con el texto que nombra la compra, y nada se escribe. A D−8 pasa. |
 | T-C12 | **`moved`**: la respuesta trae, por tabla, los ids movidos con la fecha vieja y la nueva, y coinciden con lo que se ve en la BD. |
+| T-C13 | **Liquidada con fecha elegida** (C13): una Entrada liquidada con A a D−3 y una Salida venta liquidada con B a D−3 (las dos con documento en D−12) se re-fechan a D−12. `old_date` es D−3, la instantánea cambia solo en `moved`, T-C3 se cumple con el instante de su liquidación y, en la Salida, el resumen y el estado de cuenta de Willard. Demuestra que la ruta no supone «liquidada hoy». |
 
 `backend/tests/test_refechar_liquidaciones_script.py` (script con un fake del API que se porta como el backend; memoria `fake-mas-permisivo-que-backend`):
 
@@ -593,6 +608,10 @@ Las filas del evento dentro de la BD no se ven por API. Eso lo garantiza la ruta
 | T-S5 | El gate da exit 4 con una diferencia plantada en G1, G2, G3, G4, G5, G6 y G7, una por caso, más una en `order.date` (C8: no puede pasar G2) |
 | T-S6 | La clave por argv sale con exit 2 |
 | T-S7 | La paginación exige `len == total` |
+| T-S8 | C14: una Entrada liquidada **después** del corte, con fecha elegida ≠ documento, no es candidata y sale en `posteriores`; con un corte posterior sí lo es (control positivo). El CSV no la puede nombrar; un documento sin `liquidated_ts` detiene. `--plan` sin `--liquidadas-antes`, o con un instante sin zona, sale con exit 2 sin escribir el plan; con él, imprime «no se tocan: 1» y el `liquidated_ts` en la tabla. `--aplicar` se detiene si `liquidated_ts` cambió desde la lectura con `liquidated_at` igual. |
+| T-S9 | C15 y C16 a: `--comparar` imprime el saldo de la caja al 11-dic antes y después (distintos, porque el contado cruzó el día), el inventario vivo y a 3 fechas, y la Entrada nueva liquidada en la ventana. |
+
+T-S5 suma dos filas: la venta de la Salida cambia `total_amount` (N3 → G2) y un saldo nulo en el Balance a un día sin efecto esperado (N2 → G7).
 
 **Ensayo**: contra la copia `reciclaje_coder_1_fl` (backup de las 00:51 UTC) por el alias `http://127.1:<puerto>`, para que el código lo trate como remoto (#115): `--leer` → `--plan` → `--aplicar` → `--comparar` con exit 0, y el diario y los logs en la evidencia.
 
@@ -614,9 +633,25 @@ Las filas del evento dentro de la BD no se ven por API. Eso lo garantiza la ruta
 | PC26 | La respuesta sin `moved`, o con ids de más | T-C12 |
 | PS1–PS5 | El plan incluye los ya correctos; ignora el CSV; no relee antes de aplicar; un G del gate que no compara; `--retomar` re-aplica | T-S1, T-S2, T-S3, T-S5 y T-S4 |
 
+**Filas nuevas de la v1.5** (C17; commiteadas antes de plantar, con la predicción escrita):
+
+| # | Defecto plantado | Debe caer (al menos) |
+|---|---|---|
+| PC27 | En la Entrada, `_Mover` salta las filas que no están en el día de **hoy** (la ruta supone «liquidada hoy») | `test_c13_entrada_liquidada_con_fecha_elegida`. Ningún otro test de la ruta: todos los demás liquidan hoy. |
+| PC28 | Lo mismo en la Salida | `test_c13_salida_liquidada_con_fecha_elegida`. Ningún otro test de la ruta. |
+| PS6 | `planear` sin el filtro por `liquidated_ts` (todo se trata como anterior al corte) | `test_s8_lo_liquidado_despues_del_deploy_no_es_candidato` y `test_s8_plan_sin_liquidadas_antes_sale_con_2`; de más, por la vía compartida: T-S1 y los que cuentan candidatos o POST (T-S4, T-S5). |
+| PS6b | `--plan` sin `--liquidadas-antes` no se detiene: usa un corte en el futuro | `test_s8_plan_sin_liquidadas_antes_sale_con_2` |
+| PS6c | `--aplicar` no compara `liquidated_ts` | `test_s8_aplicar_se_detiene_si_se_reliquido_despues_de_leer` |
+| PS7 | `--comparar` no imprime el resumen | `test_s9_…` |
+| PS8 | El resumen sin el saldo de las cuentas | `test_s9_…` |
+| PS9 | El resumen sin el inventario | `test_s9_…` |
+| PS10 | El resumen sin los documentos nuevos | `test_s9_…` |
+| PS11 | G7 lee un saldo nulo como 0 (N2 revertido) | la fila N2 de `test_s5_gate_cae_con_cada_diferencia` |
+| PS12 | G2 de la venta no compara lo que no es fecha (N3) | la fila N3 de `test_s5_gate_cae_con_cada_diferencia` |
+
 **Gates de C:**
 - ruff y las tres guardas.
-- **Dirigidas por grep**, con el comando en el log: `grep -rlE "inbound-orders|willard-deliveries|inbound_order|willard_delivery|liquidation_date|api/v1/__init__" backend/tests`, más los importadores y los tests que leen `frontend/` (C4). También los importadores de `seed_sac_org` (`grep -rl "seed_sac_org" backend/tests`), porque el script importa `rechazar_clave_en_argv`.
+- **Dirigidas por grep, sobre el árbol con B** (C13; la r1 sobre el árbol sin B se detuvo y queda como inválida), con el comando en el log: `grep -rlE "inbound-orders|willard-deliveries|inbound_order|willard_delivery|liquidation_date|api/v1/__init__" backend/tests`, más los importadores y los tests que leen `frontend/` (C4). También los importadores de `seed_sac_org` (`grep -rl "seed_sac_org" backend/tests`), porque el script importa `rechazar_clave_en_argv`.
 - Plantado y ensayo.
 - Golden: no aplica, medido. Las rutas nuevas no están en `CAPTURES` y no se toca ningún lector.
 - Parity: no aplica, sin migración.
@@ -625,12 +660,17 @@ Las filas del evento dentro de la BD no se ven por API. Eso lo garantiza la ruta
 ### 4.8 Runbook en prod (mañana, después del deploy 19)
 
 Lo corre el Coordinador, con OK de Daniel en ese momento:
+0. **Ventana quieta** (C16 a, lección #173): SAC no registra nada desde `--leer` hasta `--comparar`. Avisar no detiene a nadie: se acuerda la hora con Johana y se corre en ella. Cualquier actividad ajena en la ventana hace caer G3–G7 (dirección segura), pero el gate no la distingue de un defecto de la ruta.
 1. `--leer`.
-2. `--plan`. La lista va a Johana.
+2. `--plan --liquidadas-antes <instante del deploy 19>` (C14). El instante sale del log de `/deploy` o del tag `deploy-AAAA-MM-DD-HHMM`, en hora Colombia con zona (`…-05:00`). La lista va a Johana, con las «liquidadas con fecha elegida» aparte.
 3. OK de Daniel.
 4. `--aplicar`.
-5. `--comparar` con exit 0.
-6. **Después**, el cargador de tesorería, con su `control_11dic` recalculado sin los 35.444.881 que hoy declara.
+5. `--comparar` con exit 0. Imprime las cuentas al 11-dic y el inventario, antes y después.
+6. **Después**, el cargador de tesorería, con su `control_11dic` recalculado sin los 35.444.881 que hoy declara. La Caja Green Loop al 11-dic sale del paso 5.
+
+**Si `--comparar` sale con exit 4:** no repetir `--aplicar`. Leer las fallas y la lista de «documentos nuevos en la lectura de después». Si fue actividad ajena en la ventana, se vuelve a leer y a comparar contra el mismo `antes` (o se repite el ciclo con una lectura nueva). Si no lo explica la actividad ajena, se para y decide Daniel.
+
+**Si el proceso muere entre el POST y la línea del diario** (N1, declarado): ese documento ya quedó en su fecha y su `moved` se perdió. `--retomar` lo encuentra en el objetivo y fuera del diario, y se detiene (fail-closed). G7 caería por esa cuenta. La salida es manual y la decide Daniel: confirmar por GET que el documento quedó bien, y comparar sin ese documento o volver a leer.
 
 **Medición previa** (Coordinador, `12_dd3_piso.log`): 0 Entradas o Salidas pendientes con fecha ≤ 30-nov. Las 81 del universo son del 1 al 11-dic.
 
