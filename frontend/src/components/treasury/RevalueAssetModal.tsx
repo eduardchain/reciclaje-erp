@@ -8,6 +8,12 @@ import { MoneyInput } from "@/components/shared/MoneyInput";
 import { useThirdParties, useMoneyAccounts } from "@/hooks/useMasterData";
 import { useRevalueAsset } from "@/hooks/useFixedAssets";
 import { formatCurrency, toLocalDateInput } from "@/utils/formatters";
+import {
+  hasPendingDepreciationUntil,
+  isEventDateInRange,
+  pendingPeriodOf,
+} from "@/utils/assetEventDate";
+import { AssetEventDateField } from "@/components/treasury/AssetEventDateField";
 import type { FixedAsset, RevaluationType } from "@/types/fixed-asset";
 
 interface Props {
@@ -39,9 +45,12 @@ export function RevalueAssetModal({ open, onOpenChange, asset }: Props) {
   const [accountId, setAccountId] = useState("");
   const [thirdPartyId, setThirdPartyId] = useState("");
   const [reason, setReason] = useState("");
+  // Arranca vacía siempre: la elige el usuario (plan-activos-fecha-evento DT8)
+  const [eventDate, setEventDate] = useState("");
 
   useEffect(() => {
     if (open) {
+      setEventDate("");
       setRevalType("increase");
       setAmount(0);
       setMonthsExtended(0);
@@ -69,24 +78,18 @@ export function RevalueAssetModal({ open, onOpenChange, asset }: Props) {
 
   // G1: depreciaciones pendientes — la cuota nueva rige para lo que se aplique después
   const hasPendingDepreciation = useMemo(() => {
-    if (asset.status !== "active") return false;
-    // El periodo se deriva del dia LOCAL, no del UTC: con `toISOString()` el
-    // ultimo dia del mes despues de las 19:00 hora Colombia ya reporta el mes
-    // siguiente y el aviso de depreciaciones pendientes se invertia.
-    const currentPeriod = toLocalDateInput().slice(0, 7);
-    const startPeriod = asset.depreciation_start_date.slice(0, 7);
-    if (startPeriod > currentPeriod) return false;
-    const lastPeriod = (asset.depreciations ?? [])
-      .map((d) => d.period.replace("B", ""))
-      .sort()
-      .pop();
-    return !lastPeriod || lastPeriod < currentPeriod;
-  }, [asset]);
+    // Hasta el mes de la fecha elegida, o el de hoy con el campo vacío (DT6).
+    // `pendingPeriodOf` deriva el mes del dia LOCAL, no del UTC.
+    return hasPendingDepreciationUntil(asset, pendingPeriodOf(eventDate));
+  }, [asset, eventDate]);
 
   const needsExtension = isIncrease && preview.remainingBefore === 0;
   const decreaseTooBig = !isIncrease && amount > depreciable;
 
+  const dateOk = isEventDateInRange(eventDate, asset.event_min_date, toLocalDateInput());
+
   const canSubmit =
+    dateOk &&
     amount > 0 &&
     !decreaseTooBig &&
     (!needsExtension || monthsExtended >= 1) &&
@@ -103,6 +106,8 @@ export function RevalueAssetModal({ open, onOpenChange, asset }: Props) {
           source_account_id: counterpart === "account" ? accountId : null,
           third_party_id: counterpart === "third_party" ? thirdPartyId : null,
           reason: reason.trim() || null,
+          // Propiedad directa, nunca en un spread (DT11)
+          event_date: eventDate,
         },
       },
       { onSuccess: () => onOpenChange(false) },
@@ -122,6 +127,14 @@ export function RevalueAssetModal({ open, onOpenChange, asset }: Props) {
         </DialogHeader>
 
         <div className="space-y-4">
+          <AssetEventDateField
+            label="Fecha de la revalorización"
+            value={eventDate}
+            onChange={setEventDate}
+            minDate={asset.event_min_date}
+            minReason={asset.event_min_reason}
+          />
+
           <div>
             <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Tipo *</Label>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1">
@@ -265,7 +278,7 @@ export function RevalueAssetModal({ open, onOpenChange, asset }: Props) {
                 </span>
               </div>
               <p className="text-xs text-indigo-600 pt-1">
-                Fecha del evento: hoy. Sin efecto en el P&L — la contrapartida es {counterpart === "account" ? "la cuenta" : "el tercero"}.
+                Sin efecto en el Estado de Resultados — la contrapartida es {counterpart === "account" ? "la cuenta" : "el tercero"}.
               </p>
             </div>
           )}

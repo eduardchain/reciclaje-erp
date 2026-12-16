@@ -35,7 +35,8 @@ from app.schemas.fixed_asset import (
     PaginatedFixedAssetResponse,
     ApplyPendingResult,
 )
-from app.services.fixed_asset import fixed_asset
+from app.services.fixed_asset import fixed_asset, event_min
+from app.utils.dates import business_today
 
 router = APIRouter()
 
@@ -68,7 +69,19 @@ def _build_response(asset, include_depreciations: bool = False) -> FixedAssetRes
             delta = float(r.amount) if r.revaluation_type == "increase" else -float(r.amount)
             revalued_total += delta
     if include_depreciations and revaluations:
-        revals = [AssetRevaluationResponse.model_validate(r) for r in revaluations]
+        # event_date = fecha del movimiento de la revalorizacion (DT7)
+        revals = [
+            AssetRevaluationResponse.model_validate(r).model_copy(
+                update={"event_date": r.money_movement.date if r.money_movement else None}
+            )
+            for r in revaluations
+        ]
+
+    # Fecha minima de un evento nuevo (DT4/DT7): la MISMA funcion que valida
+    event_min_date = None
+    event_min_reason = None
+    if include_depreciations and asset.status in ("active", "fully_depreciated"):
+        event_min_date, event_min_reason = event_min(asset, business_today())
 
     return FixedAssetResponse(
         id=asset.id,
@@ -109,6 +122,8 @@ def _build_response(asset, include_depreciations: bool = False) -> FixedAssetRes
         remaining_months=remaining_months,
         depreciation_progress=round(progress, 2),
         revalued_total=revalued_total,
+        event_min_date=event_min_date,
+        event_min_reason=event_min_reason,
         depreciations=deps,
         revaluations=revals,
     )
@@ -286,6 +301,7 @@ def dispose_asset(
         organization_id=ctx["organization_id"],
         user_id=ctx["user_id"],
         reason=data.reason,
+        event_date=data.event_date,
     )
     asset = fixed_asset.get(db, asset.id, ctx["organization_id"])
     return _build_response(asset, include_depreciations=True)

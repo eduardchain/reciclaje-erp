@@ -31,6 +31,9 @@ export interface AssetRevaluation {
   is_active: boolean;
   annulled_at: string | null;
   annulled_reason: string | null;
+  /** Fecha de negocio del evento = fecha de su movimiento (mediodía UTC).
+   *  `applied_at` es el instante en que se registró (plan-activos-fecha-evento DT7). */
+  event_date?: string | null;
 }
 
 export interface AssetRevaluationCreate {
@@ -40,6 +43,8 @@ export interface AssetRevaluationCreate {
   source_account_id?: string | null;
   third_party_id?: string | null;
   reason?: string | null;
+  /** "YYYY-MM-DD". Ausente = hoy (DT1) */
+  event_date?: string;
 }
 
 export interface FixedAsset {
@@ -78,6 +83,10 @@ export interface FixedAsset {
   remaining_months: number;
   depreciation_progress: number;
   revalued_total: number;
+  /** Fecha mínima de un evento nuevo y por qué (solo en el detalle; null si el
+   *  activo ya no admite eventos). Plan-activos-fecha-evento DT7. */
+  event_min_date?: string | null;
+  event_min_reason?: string | null;
   depreciations: AssetDepreciation[];
   revaluations: AssetRevaluation[];
   warnings?: string[] | null;
@@ -88,6 +97,8 @@ export interface FixedAssetSellRequest {
   account_id?: string | null;
   third_party_id?: string | null;
   notes?: string | null;
+  /** "YYYY-MM-DD". Ausente = hoy (DT1) */
+  event_date?: string;
 }
 
 export interface FixedAssetCreate {

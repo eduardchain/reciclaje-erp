@@ -46,8 +46,13 @@ export const fixedAssetService = {
     return response.data;
   },
 
-  dispose: async (id: string, reason: string): Promise<FixedAsset> => {
-    const response = await apiClient.post<FixedAsset>(`/api/v1/fixed-assets/${id}/dispose`, { reason });
+  dispose: async (id: string, reason: string, eventDate: string): Promise<FixedAsset> => {
+    // `event_date` como propiedad directa (DT11): el request no tiene
+    // extra="forbid" y una clave mal escrita dejaría la baja con fecha de hoy
+    const response = await apiClient.post<FixedAsset>(`/api/v1/fixed-assets/${id}/dispose`, {
+      reason,
+      event_date: eventDate,
+    });
     return response.data;
   },
 

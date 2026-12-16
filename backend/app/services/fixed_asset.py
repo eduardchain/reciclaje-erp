@@ -20,7 +20,7 @@ from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy import select, func
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.models.fixed_asset import FixedAsset, AssetDepreciation, AssetRevaluation
 from app.models.expense_category import ExpenseCategory
@@ -45,6 +45,60 @@ def business_today() -> datetime:
     `datetime.now(timezone.utc)`: son instantes reales, no dias.
     """
     return business_today_noon()
+
+
+def _day_of(value) -> date:
+    """Dia de negocio de un `BusinessDate` / `MoneyMovement.date` (mediodia UTC).
+
+    El mediodia UTC cae en el mismo dia en cualquier zona entre UTC-11 y UTC+11,
+    asi que basta con normalizar a UTC antes de tomar la fecha.
+    """
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc)
+        return value.date()
+    return value
+
+
+def _fmt_day(d: date) -> str:
+    return d.strftime("%d/%m/%Y")
+
+
+def event_min(asset: FixedAsset, today: date) -> tuple[date, str]:
+    """Fecha minima de un evento del activo (revalorizar, vender, dar de baja).
+
+    plan-activos-fecha-evento v1.1, D-1 = C (Daniel, 15-dic): la mas tardia entre
+    - la ultima revalorizacion VIGENTE (fecha de su movimiento);
+    - la ultima depreciacion VIGENTE (fecha de su movimiento = dia 1 de su periodo);
+    - la fecha de compra;
+    - el dia 1 del mes en curso.
+    Nunca `period` ni `applied_at` (DT4). Si dos empatan, el motivo sale en este
+    orden: revalorizacion, depreciacion, compra, mes.
+
+    Devuelve (dia minimo, motivo). El motivo es la frase que va despues de los
+    dos puntos en el 422 (DT3) y en la pista de la pantalla. Una sola definicion:
+    la usan el validador (`_resolve_event_date`) y la respuesta (`event_min_date`).
+    """
+    # (dia, prioridad en el empate, motivo)
+    candidates: list[tuple[date, int, str]] = []
+    for rev in asset.revaluations or []:
+        if rev.is_active and rev.money_movement is not None:
+            candidates.append((
+                _day_of(rev.money_movement.date), 0,
+                "es la última revalorización vigente",
+            ))
+    for dep in asset.depreciations or []:
+        if dep.is_active and dep.money_movement is not None:
+            candidates.append((
+                _day_of(dep.money_movement.date), 1,
+                f"es la depreciación del período {dep.period} ya aplicada",
+            ))
+    candidates.append((asset.purchase_date, 2, "es la fecha de compra del activo"))
+    candidates.append((
+        today.replace(day=1), 3, "solo se registran eventos del mes en curso",
+    ))
+    day, _, reason = max(candidates, key=lambda c: (c[0], -c[1]))
+    return day, reason
 
 
 class CRUDFixedAsset:
@@ -410,12 +464,16 @@ class CRUDFixedAsset:
         organization_id: UUID,
         user_id: Optional[UUID] = None,
         reason: str = "",
+        event_date: Optional[datetime] = None,
     ) -> FixedAsset:
         """
         Dar de baja un activo.
 
         Si queda valor pendiente (current_value > salvage_value),
         crea una depreciacion acelerada por la diferencia.
+        `event_date` (plan-activos-fecha-evento): ausente = hoy, sin validar el
+        minimo; con valor, va al movimiento, al periodo "YYYY-MMB" y a
+        `disposed_at` (DT2, DT5).
         """
         asset = self.get(db, asset_id, organization_id)
 
@@ -425,8 +483,9 @@ class CRUDFixedAsset:
                 detail="El activo ya está dado de baja",
             )
 
-        # Un solo reloj para todo el evento (ver `business_today`)
-        movement_date = business_today()
+        # Un solo reloj para todo el evento (ver `business_today`): la fecha
+        # elegida, o hoy si no viene (DT1/DT2)
+        movement_date = self._resolve_event_date(asset, event_date)
 
         remaining = asset.current_value - asset.salvage_value
         if remaining > 0:
@@ -503,7 +562,8 @@ class CRUDFixedAsset:
         diferencia precio - libro se persiste en sale_gain (linea P&L
         "Ganancia/Perdida por Venta de Activos", gobernada por el status
         del MM enlazado — patron oversell #65/#66).
-        Fecha del evento SIEMPRE hoy — anti back-dating (#62/#67).
+        Fecha del evento: `data.event_date` (plan-activos-fecha-evento), o hoy
+        si no viene. Con fecha, no antes de `event_min` ni futura (D-1 = C).
         Retorna (asset, warnings) — patron #17: avisar, no bloquear.
         """
         asset = self.get(db, asset_id, organization_id)
@@ -513,6 +573,12 @@ class CRUDFixedAsset:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"No se puede vender: activo en estado '{asset.status}'",
             )
+
+        # Un solo reloj para todo el evento (ver `business_today`): la fecha
+        # elegida, o hoy si no viene (DT1/DT2)
+        movement_date = self._resolve_event_date(
+            asset, getattr(data, "event_date", None)
+        )
 
         # Contrapartida XOR (el schema valida el XOR; aca se validan entidades)
         account = None
@@ -545,7 +611,8 @@ class CRUDFixedAsset:
         # pendientes congela el libro como esta — ganancia mayor a la que
         # tendria aplicando primero los meses pendientes.
         warnings: list[str] = []
-        pending = self._pending_months(asset)
+        # Meses vencidos hasta la fecha de la venta, no hasta hoy (DT6)
+        pending = self._pending_months(asset, as_of=_day_of(movement_date))
         if pending > 0:
             warnings.append(
                 f"El activo tiene {pending} mes(es) de depreciación sin aplicar. "
@@ -556,10 +623,6 @@ class CRUDFixedAsset:
 
         book_value = asset.current_value
         sale_gain = (data.sale_price - book_value).quantize(Decimal("0.01"))
-
-        # Fecha del evento: SIEMPRE hoy (patron dispose/revalue) — anti back-dating.
-        # Un solo reloj para todo el evento (ver `business_today`)
-        movement_date = business_today()
 
         # MM de contrapartida — lleva el PRECIO, no la ganancia.
         # ⚠️ Signos alineados con los 4 sign maps derivados + INFLOW_TYPES.
@@ -703,13 +766,48 @@ class CRUDFixedAsset:
         db.refresh(asset)
         return asset
 
-    def _pending_months(self, asset: FixedAsset) -> int:
-        """Meses de depreciacion vencidos sin aplicar (aprox informativa para warning)."""
+    def _resolve_event_date(
+        self, asset: FixedAsset, event_date: Optional[datetime]
+    ) -> datetime:
+        """La fecha UNICA de un evento (revalorizar, vender, dar de baja), a
+        mediodia UTC (plan-activos-fecha-evento DT1/DT3, O3).
+
+        - Sin fecha: hoy, como siempre, y SIN validar el minimo (un activo con
+          compra futura sigue pudiendo registrarse por la API, DT1).
+        - Con fecha: no futura y no antes de `event_min` (D-1 = C), con el MISMO
+          `today` para las dos reglas. 422 con el texto que nombra el motivo.
+        De este valor salen el movimiento, el `period` y `disposed_at`.
+        """
+        if event_date is None:
+            return business_today()
+        today = _business_today()
+        day = _day_of(event_date)
+        if day > today:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"La fecha no puede ser futura (hoy es {_fmt_day(today)}).",
+            )
+        min_day, reason = event_min(asset, today)
+        if day < min_day:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"La fecha no puede ser anterior al {_fmt_day(min_day)}: "
+                    f"{reason}."
+                ),
+            )
+        return datetime.combine(day, time(12, 0), tzinfo=timezone.utc)
+
+    def _pending_months(
+        self, asset: FixedAsset, as_of: Optional[date] = None
+    ) -> int:
+        """Meses de depreciacion vencidos sin aplicar hasta `as_of` (hoy si no
+        viene) — aprox informativa para warning (DT6)."""
         if asset.status != "active" or asset.monthly_depreciation <= 0:
             return 0
         if asset.current_value <= asset.salvage_value:
             return 0
-        today = _business_today()
+        today = as_of or _business_today()
         start = asset.depreciation_start_date
         # Meses contables completos transcurridos desde el inicio
         elapsed = (today.year - start.year) * 12 + (today.month - start.month)
@@ -740,7 +838,8 @@ class CRUDFixedAsset:
         Alza: current_value += amount, opcionalmente extiende vida util.
         Baja: current_value -= amount (nunca por debajo de salvage_value).
         Recalcula la cuota: (valor_nuevo - salvage) / meses_restantes.
-        La fecha del evento es SIEMPRE hoy (sin input) — anti back-dating (#62).
+        Fecha del evento: `data.event_date` (plan-activos-fecha-evento), o hoy
+        si no viene. Con fecha, no antes de `event_min` ni futura (D-1 = C).
         """
         asset = self.get(db, asset_id, organization_id)
 
@@ -749,6 +848,12 @@ class CRUDFixedAsset:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"No se puede revalorizar: activo en estado '{asset.status}'",
             )
+
+        # UN solo valor para el evento (O3): de aqui salen el movimiento y el
+        # `period` (solo display, #67)
+        movement_date = self._resolve_event_date(
+            asset, getattr(data, "event_date", None)
+        )
 
         is_increase = data.revaluation_type == "increase"
         amount = data.amount
@@ -828,10 +933,7 @@ class CRUDFixedAsset:
             # Baja que deja el valor exactamente en el residual
             monthly_after = monthly_before
 
-        # Fecha del evento: SIEMPRE hoy (patron dispose) — anti back-dating
-        col_today = _business_today()
-        period = col_today.strftime("%Y-%m")
-        movement_date = business_today_noon()  # mismo dia que col_today, por construccion
+        period = _day_of(movement_date).strftime("%Y-%m")
         now = datetime.now(timezone.utc)
 
         label = "alza" if is_increase else "baja"
@@ -1249,8 +1351,13 @@ class CRUDFixedAsset:
         result = db.execute(
             select(FixedAsset)
             .options(
-                joinedload(FixedAsset.depreciations),
-                joinedload(FixedAsset.revaluations),
+                # El MM de cada evento lo lee `event_min` (fecha minima, DT4)
+                joinedload(FixedAsset.depreciations).selectinload(
+                    AssetDepreciation.money_movement
+                ),
+                joinedload(FixedAsset.revaluations).selectinload(
+                    AssetRevaluation.money_movement
+                ),
                 joinedload(FixedAsset.expense_category),
                 joinedload(FixedAsset.third_party),
             )
