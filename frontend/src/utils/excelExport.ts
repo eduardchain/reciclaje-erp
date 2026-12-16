@@ -1011,16 +1011,20 @@ export function exportPurchasesDetailExcel(
 
 export function exportSalesDetailExcel(
   sales: SaleResponse[],
-  opts: { canViewPrices: boolean; canViewProfit: boolean; fileTag?: string },
+  opts: { canViewPrices: boolean; canViewProfit: boolean; showRemission?: boolean; fileTag?: string },
 ) {
   const { canViewPrices, canViewProfit } = opts;
+  // "Remision" solo en orgs con el talonario de SAC (#181); sin ella la hoja
+  // sale igual que antes. `off` corre los indices de las columnas numericas.
+  const showRemission = opts.showRemission ?? false;
+  const off = showRemission ? 1 : 0;
   const wb = XLSX.utils.book_new();
 
   // --- Hoja Resumen (1 fila por venta) ---
   // "Cantidad Total" suma `quantity` original (NO received_quantity, decision
   // #18), numerica sumable sin sufijo de unidad (decision #54).
   const resumenHeader = [
-    "#", "Factura", "Fecha", "Cliente", "Placa", "Detalle", "Cantidad Total",
+    "#", "Factura", ...(showRemission ? ["Remisión"] : []), "Fecha", "Cliente", "Placa", "Detalle", "Cantidad Total",
     ...(canViewPrices ? ["Total"] : []),
     ...(canViewProfit ? ["COGS", "Utilidad Bruta"] : []),
     "Pasa Mano", "Estado",
@@ -1031,6 +1035,7 @@ export function exportSalesDetailExcel(
     return [
       s.sale_number,
       s.invoice_number || "",
+      ...(showRemission ? [s.remission_number || ""] : []),
       formatDate(s.date),
       s.customer_name,
       s.vehicle_plate || "—",
@@ -1043,17 +1048,20 @@ export function exportSalesDetailExcel(
     ];
   });
   const wsResumen = XLSX.utils.aoa_to_sheet([resumenHeader, ...resumenRows]);
-  const baseCols = [{ wch: 8 }, { wch: 14 }, { wch: 12 }, { wch: 28 }, { wch: 10 }, { wch: 40 }, { wch: 14 }];
+  const baseCols = [
+    { wch: 8 }, { wch: 14 }, ...(showRemission ? [{ wch: 14 }] : []),
+    { wch: 12 }, { wch: 28 }, { wch: 10 }, { wch: 40 }, { wch: 14 },
+  ];
   wsResumen["!cols"] = [
     ...baseCols,
     ...(canViewPrices ? [{ wch: 16 }] : []),
     ...(canViewProfit ? [{ wch: 16 }, { wch: 16 }] : []),
     { wch: 10 }, { wch: 12 },
   ];
-  applyNumberFormat(wsResumen, [6], WEIGHT_FMT);
+  applyNumberFormat(wsResumen, [6 + off], WEIGHT_FMT);
   {
     const currencyCols: number[] = [];
-    let idx = 7;
+    let idx = 7 + off;
     if (canViewPrices) currencyCols.push(idx++);
     if (canViewProfit) { currencyCols.push(idx++, idx++); }
     if (currencyCols.length) applyCurrencyFormat(wsResumen, currencyCols);

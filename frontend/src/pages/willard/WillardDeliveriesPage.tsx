@@ -173,6 +173,8 @@ export default function WillardDeliveriesPage() {
                     <TableHead>#</TableHead>
                     <TableHead>Fecha</TableHead>
                     <TableHead>Tipo</TableHead>
+                    <TableHead>Factura</TableHead>
+                    <TableHead>Remisión</TableHead>
                     <TableHead>Bodega</TableHead>
                     <TableHead className="text-right">Kg plomo</TableHead>
                     <TableHead className="text-right">Maquila + Flete</TableHead>
@@ -185,6 +187,8 @@ export default function WillardDeliveriesPage() {
                       <TableCell className="font-medium whitespace-nowrap">{d.label}</TableCell>
                       <TableCell>{formatDate(d.date)}</TableCell>
                       <TableCell><DeliveryTypeBadge type={d.delivery_type} /></TableCell>
+                      <TableCell className="whitespace-nowrap">{d.invoice_number || "—"}</TableCell>
+                      <TableCell className="whitespace-nowrap">{d.remission_number || "—"}</TableCell>
                       <TableCell>{d.warehouse_name ?? "—"}</TableCell>
                       <TableCell className="text-right tabular-nums">
                         {formatWeight(num(d.total_kg_lead), "kg")}
@@ -212,6 +216,18 @@ export default function WillardDeliveriesPage() {
                   <div className="flex items-center justify-between gap-2 text-sm">
                     <DeliveryTypeBadge type={d.delivery_type} />
                     <span className="text-slate-500">{formatDate(d.date)}</span>
+                  </div>
+                  <div className="flex justify-between gap-3 text-sm">
+                    <span className="text-slate-500 shrink-0">Factura</span>
+                    <span className="truncate min-w-0" title={d.invoice_number ?? undefined}>
+                      {d.invoice_number || "—"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-3 text-sm">
+                    <span className="text-slate-500 shrink-0">Remisión</span>
+                    <span className="truncate min-w-0" title={d.remission_number ?? undefined}>
+                      {d.remission_number || "—"}
+                    </span>
                   </div>
                   <div className="flex justify-between gap-3 text-sm">
                     <span className="text-slate-500">Kg plomo</span>
