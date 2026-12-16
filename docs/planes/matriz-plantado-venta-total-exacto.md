@@ -101,3 +101,17 @@ Cuentas que sostienen las predicciones (`Decimal`, `ROUND_HALF_UP`):
 - **PF6:** E2 y E3 no cargan los settings con demora.
 - **PF7:** E3b no cae, porque la línea está en modo Total y el blur del total escribe la misma cifra. E5 tampoco: los unitarios de Costa tienen 2 decimales.
 - **PF8:** **E5 no cae, y se declara:** con unitarios de 2 decimales, redondear a 2 no cambia nada. Lo atrapan U y E3c.
+
+## Adenda 1 (QA 2, OK a la v1.1; antes de plantar)
+
+Fuente: `~/sac-evidencia/2026-12-16/qa-2-total-venta/plan_v1_1_matriz_veredicto.md` (e3b75441…).
+
+| Fila | Defecto plantado | Predicción |
+|---|---|---|
+| **PF9 (A1)** | `utils/saleLinePrice.ts` · `lineMode` ignora `flagOn` (abre por total un unitario de 8 decimales también sin la bandera) | = {U (C2: U1a, U1b, U8b)} |
+
+- **A2 — PF6 cae solo si E3b afirma el MODO.** Con PF6 la línea de Editar y Liquidar nace con la bandera todavía en false, o sea por unitario; la defensa (b) (`sameCents` en el blur) igual cierra la plata en T, así que un E3b que solo mire el total de la venta pasaría. E3b afirma: el botón de la línea dice «Total», y el cuerpo del PATCH/liquidar lleva `total_price` y no lleva `unit_price`. Esa es la razón por la que PF6 cae.
+- **A3 — E3c con settings en 500.** react-query reintenta unos 7 s (1 + 2 + 4) antes de soltar `isLoading`. E3c espera a que existan las líneas (no un tiempo fijo), y un timeout cuenta como FALLA.
+- **P5 y P9:** el log de cada uno dice con qué cayó cada test (código HTTP o excepción), no solo que cayó.
+
+**Desviación de pantalla, declarada (no cambia ninguna predicción):** el botón «Unitario / Total» va AL LADO del campo de precio de cada línea, no encima como dice el plan (§234). Encima, dentro del rótulo, lo oculta `lineLabelClass(idx)` en escritorio desde la 2.ª línea, y quedaría solo la primera con conmutador; con el botón fuera del rótulo, la celda de precio de las líneas 2+ bajaría y no alinearía con las demás columnas. El texto del botón sigue diciendo el modo actual («Unitario» o «Total»).
