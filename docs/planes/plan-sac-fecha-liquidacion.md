@@ -15,6 +15,17 @@ v1.5 · Eco Coder 1 · 15/16-dic-2026 · base develop `bef8299`; desde la v1.5 l
 | N2 (`Decimal("None")`) | §4.6 (G7) y una fila de T-S5 |
 | N3 (la venta cambia fuera de sus fechas) | una fila de T-S5 |
 
+**Adenda 2 de la v1.5** (C18 de QA 1 en la pasada 2 de C, `pasada2_C_veredicto.md` 1e461333; **Daniel eligió (A) el 16-dic**). En el ensayo r2 quedaron vivos y sin mover 22 contados `payment_to_supplier` (15.339.088) de 11 Entradas. Vienen de la PRIMERA liquidación, porque esas Entradas se revirtieron y se re-liquidaron sin contado. Con el ancla, la ruta solo movía los de la última. Decisión: la ruta mueve también el contado vivo de una compra viva de la Entrada, venga de la liquidación que venga, y el contado vivo del faltante. Lo anulado y el contado de una compra cancelada no se mueven.
+
+| Qué cambia | Dónde quedó |
+|---|---|
+| E3 y E8 sin el ancla | §4.2 y §4.3 |
+| G7 cuenta también esos contados (la ruta los mueve, así que están en `moved`) | §4.6 |
+| T-C4 re-semantizado y T-C4b nuevo, con la forma real | §4.7 |
+| PC29–PC33, con la predicción, antes de plantar; re-plantado de PC21 | §4.7 |
+| Re-ensayo en una copia nueva, con la predicción escrita antes | §4.7 |
+| Los 35.444.881 se desglosan en el runbook | §4 y §4.8 paso 6 |
+
 **v1.4** (solo texto de C, antes de construirlo; GO de QA 1 a la v1.3, `plan_v1.3_veredicto_C.md` dabc94cc):
 - Los dos «`changed` vacío» que quedaban (§4.2 punto 5 y T-C8) pasan a `moved` vacío.
 - G7 se detiene si un movimiento movido tiene cuenta y su tipo no está en el mapa de signos (fail-closed).
@@ -441,6 +452,9 @@ Daniel lo decidió el 15-dic (~22:45 y ~23:00). Construye **A antes que C**, y l
 - La premisa de mi opción 1 de DD2 era falsa: en la archivada, 31 de las 34 Entradas copiadas también se liquidaron el 14-dic (`crisol-como-se-hace/11_copia_fechas.log`).
 - Con la fecha del documento, la Caja Green Loop debería cuadrar con la de Johana, que paga el día de la Entrada.
 - **Correr el script en prod** es una escritura con OK aparte de Daniel. Va mañana, después del deploy y **antes del cargador de tesorería**: si no, `control_11dic` deja de declarar los 35.444.881 de los contados.
+- Esos 35.444.881 (medidos en la copia del 16-dic, `c/70_h1_medido.log`) son dos grupos, y desde la adenda 2 la ruta mueve los dos:
+  - 20.105.793 de contados de la última liquidación de cada Entrada;
+  - 15.339.088 de 22 contados vivos de la primera liquidación de 11 Entradas, que se revirtieron y se re-liquidaron sin contado (C18).
 
 ### 4.1 Ruta (solo superusuario)
 
@@ -487,14 +501,15 @@ En los dos documentos:
 **Qué filas son «el evento» de una Entrada.** Una Entrada revertida y re-liquidada conserva filas de la liquidación ANTERIOR (nota 1 de QA 1), y esas no se mueven:
 - el MCH `purchase_liquidation` original (#93 D20b) y su `purchase_unliquidation`;
 - los ajustes y cobros anulados;
-- los contados que quedaron vivos como anticipo.
+- ~~los contados que quedaron vivos como anticipo~~ **[adenda 2, C18 de Daniel]**: el contado vivo SÍ se mueve, el de la compra (E3) y el del faltante (E8), venga de la liquidación que venga. Es plata que salió de la caja, y Johana la descuenta el día de la Entrada. No se mueven el contado anulado ni el de una compra que la re-liquidación canceló (queda como anticipo del proveedor, fuera de la Entrada viva).
 
 Por eso el evento se ancla en un **instante**:
 - `created_at` es `server_default=now()` (`models/base.py:52`), así que todas las filas de una misma liquidación comparten el instante de su transacción.
 - El ancla es `InboundOrderService.last_liquidation_instant` de las compras vivas del puente, la MISMA definición que usa la precarga.
 - Todas las compras vivas tienen que dar el mismo instante; si no, 409 «estado inconsistente».
 - Entrada liquidada sin ninguna compra (§1.6d, N5): el ancla es el `created_at` de sus ajustes de descuadre vivos. Sin compras y sin ajustes: 409.
-- El evento es: filas vivas **y** `created_at == ancla`.
+- El evento es: filas vivas **y** `created_at == ancla`, salvo E3 y E8, que no llevan el ancla (adenda 2).
+- E7 (cobro) y E9 (comisión) siguen anclados: revertir los anula, así que los vivos son siempre de la última liquidación. El ancla los deja fuera si alguna vez sobreviviera uno anterior.
 
 Una Salida no se revierte: se anula. Por eso tiene **una sola** liquidación, y basta con que la fila esté viva.
 
@@ -506,13 +521,13 @@ Una Salida no se revierte: se anula. Por eso tiene **una sola** liquidación, y 
 |---|---|---|---|
 | E1 | `Purchase` vivas del puente | `status='liquidated'` | `liquidated_at` |
 | E2 | MCH `purchase_liquidation` | `source_id` ∈ E1, `created_at == instante` | `transaction_date` |
-| E3 | contado `payment_to_supplier` | `purchase_id` ∈ E1, `status='confirmed'`, `created_at == instante` | `date` |
+| E3 | contado `payment_to_supplier` | `purchase_id` ∈ E1, `status='confirmed'` (sin ancla desde la adenda 2: también el de una liquidación anterior; el de una compra cancelada no, porque no está en E1) | `date` |
 | E4 | ajustes del descuadre | `inbound_order_id`, `status='confirmed'`, `created_at == instante` | `date` |
 | E5 | sus `InventoryMovement` | `reference_type='adjustment'`, `reference_id` ∈ E4 | `date` |
 | E6 | sus MCH (`adjustment_increase` / `inbound_discrepancy`) | `source_id` ∈ E4, `created_at == instante` | `transaction_date` |
 | E7 | cobro del faltante | `source_type='inbound_shortage_charge'`, `source_id`, `status='confirmed'`, `created_at == instante` | `date` |
-| E8 | contado del faltante | `source_type='inbound_shortage_cash'`, mismo filtro | `date` |
-| E9 | comisión del recolector | `source_type='collector_commission'`, `source_id`, mismo filtro | `date` |
+| E8 | contado del faltante | `source_type='inbound_shortage_cash'`, `source_id`, `status='confirmed'` (sin ancla desde la adenda 2) | `date` |
+| E9 | comisión del recolector | `source_type='collector_commission'`, `source_id`, `status='confirmed'`, `created_at == instante` | `date` |
 
 **Salida:**
 
@@ -536,7 +551,8 @@ Una Salida no se revierte: se anula. Por eso tiene **una sola** liquidación, y 
 - `liquidated_ts` y `created_at` de la Entrada y de la Salida. La fila de la Entrada no se actualiza (la ruta solo la bloquea), así que su `updated_at` tampoco cambia.
 - **`updated_at` sí cambia** (C16 b) en toda fila que la ruta re-fecha: la Salida, las compras, la venta derivada y las filas del evento. Lo estampa el ORM en cada UPDATE (`onupdate=now()`). Es una marca de auditoría, no un dato del negocio: G2 la excluye (`AUDIT_KEYS`) y la instantánea de los tests también. Lo destapó el ensayo de la pasada 1b.
 - Retenciones e IVA: no tienen columna de fecha y siguen a E1 y S1.
-- Las filas de una liquidación anterior.
+- Las filas de una liquidación anterior, salvo el contado vivo de una compra viva y el contado vivo del faltante, que sí se mueven (adenda 2, C18).
+- El contado anulado y el contado de una compra que la re-liquidación canceló.
 - El `new_cost` de cada MCH.
 - Ningún monto, cantidad, saldo, consecutivo ni costo.
 
@@ -573,7 +589,7 @@ Credenciales solo por entorno (`SEED_SU_EMAIL`, `SEED_SU_PASSWORD`). `--superuse
 | G4 | Saldos **vivos** de todos los terceros y cuentas: iguales. |
 | G5 | Balance Detallado **vivo**, sin `as_of_date`: igual, sección por sección (C7). Con `as_of_date` lee los MCH por `transaction_date`, que la ruta mueve. |
 | G6 | P&L del 1-dic a hoy: igual (utilidad neta y cada línea). |
-| G7 | **Cifras declaradas, contra los ids que movió la ruta** (C9). Por cada movimiento de dinero de `moved` (del diario), un GET por API afirma que su fecha == objetivo. Por **cada** cuenta de dinero y cada día del 1 al 11-dic: delta del saldo a esa fecha == Σ con signo de los movimientos movidos de esa cuenta que cruzaron ese día. El signo sale del tipo: pago −, cobro de contado del faltante +. Un movimiento movido con cuenta y con un tipo fuera de ese mapa **detiene** el gate (fail-closed), en vez de ignorarlo. Así el contado vivo de una liquidación anterior (T-C4) no entra, porque la ruta no lo movió. Un saldo que el Balance Detallado no trae (`balance` nulo) es una falla, no un 0 (N2). La Caja Green Loop al 11-dic y el valor del inventario se imprimen aparte (§4.5, `--comparar`), sin exigir igualdad (C2, C15). |
+| G7 | **Cifras declaradas, contra los ids que movió la ruta** (C9). Por cada movimiento de dinero de `moved` (del diario), un GET por API afirma que su fecha == objetivo. Por **cada** cuenta de dinero y cada día del 1 al 11-dic: delta del saldo a esa fecha == Σ con signo de los movimientos movidos de esa cuenta que cruzaron ese día. El signo sale del tipo: pago −, cobro de contado del faltante +. Un movimiento movido con cuenta y con un tipo fuera de ese mapa **detiene** el gate (fail-closed), en vez de ignorarlo. Desde la adenda 2 el contado vivo de una liquidación anterior también entra: la ruta lo mueve (C18), así que está en `moved` y G7 lo cuadra igual que los demás. Un saldo que el Balance Detallado no trae (`balance` nulo) es una falla, no un 0 (N2). La Caja Green Loop al 11-dic y el valor del inventario se imprimen aparte (§4.5, `--comparar`), sin exigir igualdad (C2, C15). |
 
 Las filas del evento dentro de la BD no se ven por API. Eso lo garantiza la ruta (T-C3), no el script.
 
@@ -586,7 +602,8 @@ Las filas del evento dentro de la BD no se ven por API. Eso lo garantiza la ruta
 | T-C1 | **Guard**, en un solo test: admin de la organización → 403; rol liquidador → 403; **superusuario → 200** (el control positivo). Sin `kg_ledger_enabled`, el superusuario → 403. |
 | T-C2 | **Entrada completa** (escenario de A, liquidada sin fecha = hoy) re-fechada a D−12: E1–E9 en D−12. `Purchase.date`, los movimientos de compra, `liquidated_ts` y `created_at` sin cambios. Montos, saldos de todos los terceros y cuentas, stock, promedio y el `new_cost` de cada MCH: idénticos (instantánea antes y después). |
 | T-C3 | **Completitud** en tres documentos: la Entrada completa, una Salida **venta** y una Salida **abono** (C10). Toda fila de `money_movements`, `inventory_adjustments`, `inventory_movements`, `material_cost_history`, `kg_ledger_movements` y `sales` con `created_at ==` el instante de su liquidación tiene su columna de fecha en la fecha nueva, salvo los movimientos de compra (`reference_type='purchase'`), que conservan la fecha del documento. Es la red contra un escritor que falte en la lista. |
-| T-C4 | **Liquidación anterior** (nota 1 de QA 1): L1 con contado → revertir → L2 sin contado → re-fechar. Se mueve solo lo de L2. El MCH de L1, el `purchase_unliquidation`, los ajustes y cobros anulados de L1 y el contado vivo de L1 quedan **byte a byte** igual. |
+| T-C4 | **Liquidación anterior** (nota 1 de QA 1; re-semantizado en la adenda 2): L1 con contado → revertir → L2 sin contado → re-fechar. Se mueve lo de L2 **y los dos contados vivos de L1** (el de la compra y el del faltante), que terminan en el objetivo y aparecen en `moved`. El MCH de L1, el `purchase_unliquidation` y los ajustes y cobros anulados de L1 quedan **byte a byte** igual. |
+| T-C4b | **Lo que no se mueve** (adenda 2, la forma real del ensayo): L1 en D−5 con contado en las dos compras y contado del faltante → revertir → anular en Tesorería el contado de la compra 2 y el del faltante → L2 sin la compra 1 (la re-liquidación la cancela), con contado en la compra 2 y en el faltante → re-fechar. No se mueven: el contado vivo de la compra 1 (cancelada), el contado anulado de la compra 2 y el contado anulado del faltante; los tres quedan byte a byte igual. Control positivo en el mismo test: los dos contados de L2 sí terminan en el objetivo. Las premisas se afirman antes de re-fechar (compra 1 cancelada, su contado confirmado, los otros dos anulados). |
 | T-C5 | **Salida venta** con IVA, pronto pago y diferencial del crisol: S1–S7 en la fecha nueva; montos y saldos idénticos; el resumen por día la cuenta en el día nuevo; en el estado de cuenta de Willard, corrido == vivo (#55). |
 | T-C6 | **Abono a batería y abono a material**: S4–S7 en la fecha nueva, incluido el par de planta. |
 | T-C7 | **Rechazos**: fecha < documento → 422 (texto de R1); fecha > hoy → 422; documento no liquidado → 400; Entrada Willard → 400. En los cuatro, el hash de las 6 tablas queda igual. |
@@ -664,6 +681,29 @@ T-S5 suma dos filas: la venta de la Salida cambia `total_amount` (N3 → G2) y u
 
 El hueco tiene dos caras, y las dos son invisibles con el objetivo en la fecha del documento: (a) mover algo que nace con esa fecha (PC22, PC22b); (b) dejar una familia en la fecha del documento y no en el objetivo (PC22c, PC22d). Refuerzos de T-C2b (R1, R2 de QA 1): la Salida se parametriza con `venta` y `abono_material`, y afirma en D−9 cada familia no vacía (S3 y S7 en la venta; S4, S5 y S7 en el abono). En los dos tests, el conjunto de pares (tabla, columna) de `moved` es EXACTAMENTE el que declara §4.3: `_assert_only_moved` no tumba PC22, porque la mutación reporta `purchases.date` en `moved` y diff == moved; el conjunto exacto cierra «también mueve X» para cualquier X que se reporte. Alcance del re-plantado y de las corridas (R4): solo PC22, PC22b, PC22c y PC22d, los 2 archivos de C y las 3 guardas, porque el delta solo agrega o endurece asserts: el diff de `backend/app` y `backend/scripts` es el mismo de la pasada 1c, y ningún otro test importa los dos archivos de C.
 
+**Adenda 2 de la v1.5** (C18, Daniel eligió (A) el 16-dic; filas commiteadas antes de tocar el código, con la predicción escrita):
+
+| # | Defecto plantado | Debe caer (al menos) |
+|---|---|---|
+| PC21 (re-plantado) | El evento sin el filtro `created_at == instante` en E2, E4, E6, E7 y E9 (E3 y E8 ya no lo llevan) | `test_c4_liquidacion_anterior_el_contado_vivo_se_mueve` y `test_c4b_contado_de_compra_cancelada_o_anulado_no_se_mueve`: el MCH `purchase_liquidation` de L1 se mueve |
+| PC29 | E3 vuelve a llevar el ancla: el contado de la compra de una liquidación anterior no se mueve (el código de la pasada 2) | `test_c4_liquidacion_anterior_el_contado_vivo_se_mueve`. Ningún otro: en T-C4b los contados que deben moverse son de L2 |
+| PC30 | E8 vuelve a llevar el ancla | `test_c4_liquidacion_anterior_el_contado_vivo_se_mueve`. Ningún otro |
+| PC31 | E3 toma las compras del puente sin mirar su estado: también el contado de una compra cancelada | `test_c4b_contado_de_compra_cancelada_o_anulado_no_se_mueve`. Ningún otro: es el único con una compra cancelada |
+| PC32 | E3 sin `status='confirmed'`: también el contado anulado | `test_c4b_contado_de_compra_cancelada_o_anulado_no_se_mueve`. Ningún otro: es el único con un contado anulado |
+| PC33 | E8 sin `status='confirmed'` | `test_c4b_contado_de_compra_cancelada_o_anulado_no_se_mueve`. Ningún otro |
+
+`_assert_only_moved` no tumba PC31–PC33: la mutación reporta lo que mueve, así que diff == moved. Los tumba que T-C4b afirma por id que esas tres filas no están en `moved` y quedan byte a byte igual.
+
+**Alcance de las corridas de la adenda 2** (como R4): el delta toca solo `app/services/liquidation_redate.py` y el test de la ruta. `grep -rl "liquidation_redate" backend` tiene que dar solo el endpoint, el `__init__` del router, el schema, el servicio y los 2 archivos de C; si da otro, ese archivo entra a la corrida. Corridas: los 2 archivos de C y las 3 guardas. Predicción: **100 passed** (99 de la pasada 2 + T-C4b; T-C4 cambia de nombre y no de número).
+
+**Re-ensayo r3** (C18), en una copia nueva `reciclaje_coder_1_fl3` con `replicate_prod.sh --backup-automatico`, backend propio en otro puerto por el alias `127.1`. `:8019`/`:5189` siguen arriba con `fl2` para la revisión de A. Predicción escrita antes, válida **si el backup es el mismo de r2** (`ecobalance_2026-12-16_00-51-08`):
+- `--leer`: 60 documentos (57 Entradas y 3 Salidas), como r2.
+- `--plan --liquidadas-antes 2026-12-16T05:00-05:00`: 60 candidatos, «no se tocan: 0».
+- `--comparar`: GATE 0 y EXIT 0. Caja Green Loop al 11-dic **37.008.379 → 1.563.498** (r2 dio 16.902.586; la diferencia son los 15.339.088 de los 22 contados de C18). El inventario, igual que en r2, porque un contado no lo toca.
+- Filas movidas: **862** (r2: 840), con `money_movements` 67 (r2: 45). Lo demás, igual que r2.
+
+Si el backup es otro, la predicción se rehace ANTES de `--aplicar`, con una consulta de solo lectura sobre `fl3` escrita en el log: Caja después = Caja antes − Σ de los contados vivos de Entradas candidatas que hoy están después del 11-dic y cuyo objetivo es ≤ 11-dic.
+
 **Gates de C:**
 - ruff y las tres guardas.
 - **Dirigidas por grep, sobre el árbol con B** (C13; la r1 sobre el árbol sin B se detuvo y queda como inválida), con el comando en el log: `grep -rlE "inbound-orders|willard-deliveries|inbound_order|willard_delivery|liquidation_date|api/v1/__init__" backend/tests`, más los importadores y los tests que leen `frontend/` (C4). También los importadores de `seed_sac_org` (`grep -rl "seed_sac_org" backend/tests`), porque el script importa `rechazar_clave_en_argv`.
@@ -681,7 +721,7 @@ Lo corre el Coordinador, con OK de Daniel en ese momento:
 3. OK de Daniel.
 4. `--aplicar`.
 5. `--comparar` con exit 0. Imprime las cuentas al 11-dic y el inventario, antes y después.
-6. **Después**, el cargador de tesorería, con su `control_11dic` recalculado sin los 35.444.881 que hoy declara. La Caja Green Loop al 11-dic sale del paso 5.
+6. **Después**, el cargador de tesorería, con su `control_11dic` recalculado sin los 35.444.881 que hoy declara. Desde la adenda 2 el script mueve los dos grupos de §4: los contados de la última liquidación y los 22 vivos de una liquidación anterior. La Caja Green Loop al 11-dic sale del paso 5.
 
 **Si `--comparar` sale con exit 4:** no repetir `--aplicar`. Leer las fallas y la lista de «documentos nuevos en la lectura de después» (N5 de QA 1):
 - Volver a comparar contra el mismo `antes` cae otra vez, porque la actividad ajena sigue ahí. Repetir el ciclo con una lectura nueva tampoco sirve: ya no quedan candidatos, así que no verifica el re-fechado.
