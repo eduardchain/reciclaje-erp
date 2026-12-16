@@ -116,6 +116,12 @@ class Sale(Base, OrganizationMixin, TimestampMixin):
         comment="Invoice or bill number"
     )
 
+    # Remision del talonario de SAC (Q-98, plan-sac-remision-ventas v1.1): el MISMO
+    # talonario de Entradas, Salidas de control y traslados. Opcional; solo la
+    # escriben las orgs con `kg_ledger_enabled` (lo exige el servicio). NULL en las
+    # demas organizaciones. NO es la `willard_remission_number` de abajo (inerte).
+    remission_number: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+
     # --- Columnas SAC E1 (Migracion B, D10) — inertes hasta E4, NULL para clientes existentes ---
     willard_remission_number: Mapped[Optional[str]] = mapped_column(
         String(40),

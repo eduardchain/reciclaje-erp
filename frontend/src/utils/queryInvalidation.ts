@@ -34,12 +34,17 @@ export const invalidateAfterSale = (qc: QueryClient) => {
   qc.invalidateQueries({ queryKey: ["sales"] });
   // La remisión de despacho muestra la venta amarrada y las que faltan.
   qc.invalidateQueries({ queryKey: ["dispatch-remissions"] });
+  // Q-98: la venta de SAC es la cuarta fuente del talonario. En una org sin
+  // talonario nadie consultó esta clave: invalidarla no pide nada.
+  qc.invalidateQueries({ queryKey: ["remissions"] });
   invalidateInventory(qc);
 };
 
 export const invalidateAfterSaleLiquidateOrCancel = (qc: QueryClient) => {
   qc.invalidateQueries({ queryKey: ["sales"] });
   qc.invalidateQueries({ queryKey: ["dispatch-remissions"] });
+  // Q-98: una venta cancelada sigue en el talonario, con otro estado.
+  qc.invalidateQueries({ queryKey: ["remissions"] });
   qc.invalidateQueries({ queryKey: ["money-movements"] });
   qc.invalidateQueries({ queryKey: ["treasury-dashboard"] });
   invalidateInventory(qc);

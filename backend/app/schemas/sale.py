@@ -6,9 +6,10 @@ from decimal import Decimal
 from typing import Literal, Optional, List
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
 from app.schemas.document_tax import DocumentTaxCreate, DocumentTaxResponse
+from app.schemas.remission import RemissionStr
 from app.utils.dates import BusinessDate
 
 
@@ -133,6 +134,9 @@ class SaleCreate(SaleBase):
     lines: List[SaleLineCreate] = Field(..., min_length=1, description="Sale lines (at least 1)")
     commissions: List[SaleCommissionCreate] = Field(default_factory=list, description="Optional sale commissions")
     auto_liquidate: bool = Field(False, description="Auto-liquidate after creation (1-step workflow)")
+    # Remision del talonario de SAC (Q-98). Opcional; con valor exige kg_ledger_enabled
+    # (422 en el servicio, D-c). Strip antes de min_length: "" y "  " dan 422.
+    remission_number: Optional[RemissionStr] = Field(None, description="Remision del talonario (solo SAC)")
     immediate_collection: bool = Field(False, description="Cobrar de contado al liquidar (solo con auto_liquidate)")
     collection_account_id: Optional[UUID] = Field(None, description="Cuenta para cobro inmediato")
 
@@ -176,8 +180,21 @@ class SaleFullUpdate(BaseModel):
     notes: Optional[str] = Field(None, max_length=1000)
     vehicle_plate: Optional[str] = Field(None, max_length=20)
     invoice_number: Optional[str] = Field(None, max_length=50)
+    # Q-98 (D-g): ausente = no cambia; null = la borra; un valor la cambia (fields_set).
+    remission_number: Optional[RemissionStr] = Field(None, description="Remision del talonario (solo SAC)")
     lines: Optional[List[SaleLineCreate]] = Field(None, min_length=1, description="Nuevas lineas (reemplazan todas)")
     commissions: Optional[List[SaleCommissionCreate]] = Field(None, description="Nuevas comisiones (reemplazan todas)")
+
+
+class SaleRemissionUpdate(BaseModel):
+    """PATCH /sales/{id}/remission (Q-98, D-f): solo la remision del talonario.
+
+    La clave es OBLIGATORIA (sin default): `null` la borra, un valor la cambia.
+    `extra="forbid"`: una clave mal escrita da 422 en vez de ignorarse.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    remission_number: Optional[RemissionStr]
 
 
 class SaleResponse(SaleBase):
@@ -223,6 +240,9 @@ class SaleResponse(SaleBase):
     # SOLO en el detalle (GET /{id} y GET /by-number): un lookup por id. En los
     # listados y en las respuestas de update/liquidate/cancel viaja None.
     willard_delivery_label: Optional[str] = Field(None, description="Etiqueta de la Salida («Venta #3»); solo en el detalle")
+
+    # Remision del talonario de SAC (Q-98). NULL en las orgs sin talonario.
+    remission_number: Optional[str] = Field(None, description="Remision del talonario (solo SAC)")
 
     # Diferencia de bascula (cantidad recibida por cliente)
     total_quantity_difference: Optional[float] = Field(None, description="Suma de diferencias de cantidad")

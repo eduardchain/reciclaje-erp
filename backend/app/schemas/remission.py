@@ -2,7 +2,8 @@
 
 La remision sale del MISMO talonario de las Entradas: obligatoria, con strip
 ANTES de min_length («  » no pasa: min_length solo cuenta caracteres, leccion de
-#100). Lo usan la Salida de control y el traslado.
+#100). Lo usan la Salida de control y el traslado (obligatoria) y la venta de SAC
+(Q-98, opcional: `Optional[RemissionStr]`, ausente o null = sin remision).
 
 `schemas/willard_delivery.py` tiene su propia copia inline de las mismas
 restricciones y NO se toca (Salidas de Plomo esta fuera del talonario); si

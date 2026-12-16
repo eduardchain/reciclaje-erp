@@ -39,6 +39,7 @@ from app.services.inventory_costing import incorporate_into_pool
 from app.services.material_kg_profile import guard_no_control_materials
 from app.services.material_cost_history import material_cost_history_service
 from app.utils.dates import business_today
+from app.services import remission_book
 
 
 class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
@@ -120,6 +121,18 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
         
         # Check if this is a double-entry sale (skip inventory movements)
         is_double_entry = hasattr(obj_in, 'double_entry_id') and obj_in.double_entry_id is not None
+
+        # Q-98 (plan remision-ventas D-c, D-e): la remision del talonario solo con
+        # valor, solo en orgs con talonario y nunca en una venta de pasa mano. Sin
+        # remision no hay ninguna consulta nueva (C1 de QA 2).
+        remission = obj_in.remission_number
+        if remission is not None:
+            if is_double_entry:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Una venta de pasa mano (doble partida) no lleva remision del talonario",
+                )
+            self._guard_remission_allowed(db, organization_id)
 
         # SAC: el plomo entregable NO se vende por aca — sale por Salidas de
         # Plomo, que es lo que descarga la deuda en kg. DPs excluidas (no tocan
@@ -212,6 +225,7 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
             date=obj_in.date,
             vehicle_plate=obj_in.vehicle_plate,
             invoice_number=obj_in.invoice_number,
+            remission_number=remission,
             total_amount=Decimal("0.00"),
             status="registered",
             notes=obj_in.notes,
@@ -220,6 +234,12 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
         )
         db.add(sale)
         db.flush()  # Get sale.id before creating lines
+
+        # Q-98: «Repetida» se AVISA (D8), solo si la venta quedo con remision.
+        if sale.remission_number:
+            dup = self._remission_warning(db, organization_id, sale)
+            if dup:
+                warnings.append(dup)
         
         if is_double_entry:
             print(f"📦 Created double-entry sale #{sale_number} with ID: {sale.id} (no inventory movement)")
@@ -832,6 +852,12 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
                 detail="No se puede editar una venta vinculada a doble partida"
             )
 
+        # Q-98 (D-g): `fields_set` — ausente no cambia, null borra, un valor cambia.
+        # La bandera se lee solo con valor (D-c, C1 de QA 2).
+        remission_sent = "remission_number" in obj_in.model_fields_set
+        if remission_sent and obj_in.remission_number is not None:
+            self._guard_remission_allowed(db, organization_id)
+
         old_total = sale.total_amount
         old_customer_id = sale.customer_id
         warnings: list[str] = []
@@ -989,16 +1015,124 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
             sale.invoice_number = obj_in.invoice_number
         if obj_in.warehouse_id is not None:
             sale.warehouse_id = obj_in.warehouse_id
+        remission_changed = False
+        if remission_sent:
+            remission_changed = (sale.remission_number or "") != (obj_in.remission_number or "")
+            sale.remission_number = obj_in.remission_number
 
         if user_id:
             sale.updated_by = user_id
 
         db.flush()
 
+        # Q-98: el aviso solo si la remision cambio y quedo con valor.
+        if remission_changed and sale.remission_number:
+            dup = self._remission_warning(db, organization_id, sale)
+            if dup:
+                warnings.append(dup)
+
         # Adjuntar warnings
         sale._warnings = warnings
 
         return sale
+
+    # ------------------------------------------------------------------
+    # Remision del talonario (Q-98, plan-sac-remision-ventas v1.1)
+    # ------------------------------------------------------------------
+
+    def _remission_flag_enabled(self, db: Session, organization_id: UUID) -> bool:
+        """¿La org tiene el talonario de remisiones? (`kg_ledger_enabled`, D-c).
+        Helper propio (O-d de QA 2): T3b lo reemplaza sin tocar la lectura de la
+        misma bandera que ya hace `_guard_lead_products` (#104)."""
+        from app.utils.org_settings import get_org_setting
+
+        return bool(get_org_setting(db, organization_id, "kg_ledger_enabled"))
+
+    def _guard_remission_allowed(self, db: Session, organization_id: UUID) -> None:
+        """D-c: una remision CON valor exige el talonario. Se llama solo con valor:
+        sin remision, Costa y Meta no hacen ninguna consulta nueva."""
+        if not self._remission_flag_enabled(db, organization_id):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    "remission_number: la remision del talonario solo aplica a "
+                    "organizaciones con el talonario de remisiones"
+                ),
+            )
+
+    def _remission_warning(self, db: Session, organization_id: UUID, sale: Sale) -> Optional[str]:
+        """«Repetida» contra las cuatro fuentes del talonario, sin contarse a si misma."""
+        return remission_book.duplicate_remission_warning(
+            db, organization_id, sale.remission_number, exclude_sale_id=sale.id
+        )
+
+    def update_remission(
+        self,
+        db: Session,
+        sale_id: UUID,
+        organization_id: UUID,
+        remission: Optional[str],
+        user_id: Optional[UUID] = None,
+    ) -> tuple[Sale, list[str], bool, Optional[str]]:
+        """PATCH de la remision (D-f): solo escribe `sales.remission_number`.
+
+        - Registrada o liquidada. Cancelada: 400 (cubre su numero; se corrige ANTES).
+        - Derivadas (Salida de Plomo o pasa mano): 400, no son del talonario (D-e).
+        - Sin cambio = sin aviso y sin log. `null` la borra.
+        - No toca lineas, inventario, costo, saldos, comisiones, impuestos ni
+          movimientos; no toma locks de numeracion. No hace commit.
+
+        Devuelve (venta, avisos, cambio, remision anterior).
+        """
+        sale = db.query(Sale).filter(
+            Sale.id == sale_id,
+            Sale.organization_id == organization_id,
+        ).first()
+        if not sale:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venta no encontrada")
+        if sale.status == "cancelled":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"La Venta #{sale.sale_number} esta cancelada: su remision no se corrige "
+                    "(sigue cubriendo su numero en el talonario). La remision se corrige antes de cancelar."
+                ),
+            )
+        if sale.willard_delivery_id is not None:
+            from app.models.willard_delivery import WillardDelivery
+
+            delivery = db.get(WillardDelivery, sale.willard_delivery_id)
+            origin = delivery.label if delivery is not None else "una Salida de Plomo"
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Esta venta la genero la Salida de Plomo {origin}: "
+                    "su numero es el de la Salida y no lleva remision del talonario."
+                ),
+            )
+        if sale.double_entry_id is not None:
+            from app.models.double_entry import DoubleEntry
+
+            dp = db.get(DoubleEntry, sale.double_entry_id)
+            origin = f"la doble partida #{dp.double_entry_number}" if dp is not None else "una doble partida"
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Esta venta es de {origin} (pasa mano): no lleva remision del talonario.",
+            )
+
+        old = sale.remission_number
+        changed = (old or "").strip() != (remission or "")
+        warnings: list[str] = []
+        if changed:
+            sale.remission_number = remission
+            if user_id:
+                sale.updated_by = user_id
+            db.flush()
+            if remission:
+                dup = self._remission_warning(db, organization_id, sale)
+                if dup:
+                    warnings.append(dup)
+        return sale, warnings, changed, old
 
     def check_duplicate(
         self,

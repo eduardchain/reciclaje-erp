@@ -41,6 +41,15 @@ export const saleService = {
     return response.data;
   },
 
+  /** Corrige SOLO la remisión del talonario (SAC). `null` la borra. La clave va
+   *  como propiedad directa del cuerpo: el servidor rechaza claves de más. */
+  updateRemission: async (id: string, remissionNumber: string | null): Promise<SaleResponse> => {
+    const response = await apiClient.patch<SaleResponse>(`/api/v1/sales/${id}/remission`, {
+      remission_number: remissionNumber,
+    });
+    return response.data;
+  },
+
   liquidate: async (id: string, data: SaleLiquidateRequest): Promise<SaleResponse> => {
     const response = await apiClient.patch<SaleResponse>(`/api/v1/sales/${id}/liquidate`, data);
     return response.data;

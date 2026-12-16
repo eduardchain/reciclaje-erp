@@ -134,6 +134,8 @@ export default function SaleCreatePage() {
   const [date, setDate] = useState(toLocalDateInput());
   const [vehiclePlate, setVehiclePlate] = useState("");
   const [invoiceNumber, setInvoiceNumber] = useState("");
+  // Q-98: remisión del talonario, solo SAC y opcional.
+  const [remission, setRemission] = useState("");
   const [notes, setNotes] = useState("");
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [autoLiquidate, setAutoLiquidate] = useState(false);
@@ -209,6 +211,9 @@ export default function SaleCreatePage() {
         date,
         vehicle_plate: vehiclePlate || null,
         invoice_number: invoiceNumber || null,
+        // Propiedad directa (no spread): sin la bandera queda undefined y
+        // JSON.stringify omite la clave, así que el payload de las otras orgs no cambia.
+        remission_number: kgEnabled ? remission.trim() || undefined : undefined,
         notes: notes || null,
         auto_liquidate: autoLiquidate,
         immediate_collection: immediateCollection,
@@ -291,6 +296,13 @@ export default function SaleCreatePage() {
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Numero Factura</Label>
               <Input value={invoiceNumber} onChange={(e) => setInvoiceNumber(e.target.value)} placeholder="FV-001" />
             </div>
+            {kgEnabled && (
+              <div>
+                <Label htmlFor="sale-remission" className="text-xs font-semibold uppercase tracking-wider text-slate-500">Remisión</Label>
+                <Input id="sale-remission" value={remission} onChange={(e) => setRemission(e.target.value)} placeholder="11068" maxLength={50} className="w-full" />
+                <p className="text-xs text-slate-500 mt-0.5">Número del talonario de remisiones (opcional)</p>
+              </div>
+            )}
             <div>
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Notas</Label>
               <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Observaciones..." rows={2} />

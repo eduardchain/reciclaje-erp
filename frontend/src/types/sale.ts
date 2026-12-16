@@ -56,6 +56,8 @@ export interface SaleCreate {
   date: string;
   vehicle_plate?: string | null;
   invoice_number?: string | null;
+  /** Remisión del talonario (solo SAC, Q-98). Sin la bandera la clave no va. */
+  remission_number?: string;
   notes?: string | null;
   lines: SaleLineCreate[];
   commissions?: SaleCommissionCreate[];
@@ -77,6 +79,8 @@ export interface SaleFullUpdate {
   notes?: string | null;
   vehicle_plate?: string | null;
   invoice_number?: string | null;
+  /** Remisión del talonario (solo SAC). Ausente = no cambia; null = la borra. */
+  remission_number?: string | null;
   lines?: SaleLineCreate[] | null;
   commissions?: SaleCommissionCreate[] | null;
 }
@@ -89,6 +93,8 @@ export interface SaleResponse extends BaseEntity {
   date: string;
   vehicle_plate: string | null;
   invoice_number: string | null;
+  /** Remisión del talonario de SAC (Q-98); null si no tiene. */
+  remission_number?: string | null;
   notes: string | null;
   double_entry_id: string | null;
   /** Salida de Plomo que derivó esta venta (SAC). La pantalla decide por el ID, jamás por el label. */
