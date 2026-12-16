@@ -66,15 +66,37 @@ class SaleLineBase(BaseModel):
     unit_price: Decimal = Field(..., ge=0, description="Selling price per unit")
 
 
+def _require_price_xor(unit_price: Optional[Decimal], total_price: Optional[Decimal]) -> None:
+    """Precio por unitario O por total de la linea, nunca los dos ni ninguno.
+
+    plan-venta-total-exacto D3: con el total, el servidor deriva el unitario
+    (total / cantidad facturada) y la linea cierra en ese total exacto.
+    """
+    if (unit_price is None) == (total_price is None):
+        raise ValueError(
+            "Cada linea lleva el precio unitario o el total de la linea, no los dos ni ninguno"
+        )
+
+
 class SaleLineCreate(SaleLineBase):
     """
     Schema for creating a SaleLine.
-    
-    Note: 
-    - total_price is calculated automatically (quantity × unit_price)
+
+    Note:
+    - unit_price XOR total_price (plan-venta-total-exacto D3). Con unit_price,
+      total_price = cantidad × unitario; con total_price, el unitario se deriva
+      (total / cantidad) y la linea cierra en ese total exacto (D1).
     - unit_cost is captured from Material.current_average_cost at moment of sale
     """
-    pass
+    unit_price: Optional[Decimal] = Field(None, ge=0, description="Selling price per unit")
+    total_price: Optional[Decimal] = Field(
+        None, gt=0, description="Total de la linea; el unitario se deriva (alternativa a unit_price)"
+    )
+
+    @model_validator(mode="after")
+    def validate_price_xor(self):
+        _require_price_xor(self.unit_price, self.total_price)
+        return self
 
 
 class SaleLineResponse(SaleLineBase):
@@ -145,7 +167,8 @@ class SaleCreate(SaleBase):
         """Validar auto_liquidate (precios > 0) e immediate_collection."""
         if self.auto_liquidate:
             for i, line in enumerate(self.lines):
-                if line.unit_price <= 0:
+                # Con total digitado el precio ya es > 0 (total_price gt=0).
+                if line.total_price is None and line.unit_price <= 0:
                     raise ValueError(f"Todos los precios deben ser > 0 para auto-liquidar. Linea {i+1} tiene precio {line.unit_price}")
         if self.immediate_collection:
             if not self.auto_liquidate:
@@ -269,10 +292,21 @@ class SaleResponse(SaleBase):
 
 
 class SaleLiquidateLineUpdate(BaseModel):
-    """Precio y cantidad recibida actualizada para una línea durante liquidación."""
+    """Precio y cantidad recibida actualizada para una línea durante liquidación.
+
+    unit_price XOR total_price (plan-venta-total-exacto D3). Con total, el
+    unitario es total / cantidad facturada: la recibida si viene, si no la
+    despachada (O2 = R1 de Daniel: el total es lo que se factura).
+    """
     line_id: UUID = Field(..., description="ID de la línea de venta")
-    unit_price: Decimal = Field(..., gt=0, description="Nuevo precio unitario (debe ser > 0)")
+    unit_price: Optional[Decimal] = Field(None, gt=0, description="Nuevo precio unitario (debe ser > 0)")
+    total_price: Optional[Decimal] = Field(None, gt=0, description="Total de la linea (alternativa a unit_price)")
     received_quantity: Optional[Decimal] = Field(None, gt=0, description="Cantidad recibida por cliente (opcional)")
+
+    @model_validator(mode="after")
+    def validate_price_xor(self):
+        _require_price_xor(self.unit_price, self.total_price)
+        return self
 
 
 class SaleLiquidateRequest(BaseModel):

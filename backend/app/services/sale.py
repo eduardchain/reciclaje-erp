@@ -14,7 +14,7 @@ Cancelacion:
 """
 from collections import defaultdict, deque
 from datetime import date, datetime, time, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, List
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -40,6 +40,62 @@ from app.services.material_kg_profile import guard_no_control_materials
 from app.services.material_cost_history import material_cost_history_service
 from app.utils.dates import business_today
 from app.services import remission_book
+
+
+# ---------------------------------------------------------------------------
+# Precio de la linea de venta (plan-venta-total-exacto D1, D2, D2b, D10).
+# Una sola definicion del redondeo: los tres caminos de este modulo (crear,
+# editar, liquidar) y la venta derivada de la Salida de Plomo pasan por
+# `_line_amounts`. El contexto por defecto de Decimal es HALF_EVEN; por eso cada
+# quantize lleva ROUND_HALF_UP escrito (C5 de QA 2).
+# ---------------------------------------------------------------------------
+PRICE_Q = Decimal("0.00000001")  # sale_lines.unit_price es Numeric(21,8)
+CENT_Q = Decimal("0.01")
+
+
+def _line_amounts(
+    billed_quantity: Decimal,
+    unit_price: Optional[Decimal],
+    total_price: Optional[Decimal],
+) -> tuple[Decimal, Decimal]:
+    """(unitario, total) de una linea de venta.
+
+    - Con `total_price` (D1): el total, a centavos, ES el total de la linea, y el
+      unitario es total / cantidad facturada a 8 decimales. La linea cierra en el
+      total por construccion: no se recalcula como cantidad × unitario, que en el
+      tope de la columna perderia un centavo.
+    - Con `unit_price` (C4): el unitario a 8 decimales y el total = cantidad ×
+      unitario, sin redondear (la columna lo redondea a centavos, como siempre).
+      Un unitario de 2 o de 8 decimales queda igual.
+
+    `billed_quantity` es la cantidad que se factura: la recibida si existe, si no
+    la despachada (O2 = R1 de Daniel, #18).
+    """
+    quantity = Decimal(str(billed_quantity))
+    if total_price is not None:
+        total = Decimal(str(total_price)).quantize(CENT_Q, rounding=ROUND_HALF_UP)
+        if total <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="El total de la linea tiene que ser mayor a $0",
+            )
+        unit = (total / quantity).quantize(PRICE_Q, rounding=ROUND_HALF_UP)
+        if unit <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"El total ${total:,.2f} es demasiado bajo para {quantity.normalize():f}: "
+                    "el precio unitario queda en $0"
+                ),
+            )
+        return unit, total
+    if unit_price is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Cada linea lleva el precio unitario o el total de la linea",
+        )
+    unit = Decimal(str(unit_price)).quantize(PRICE_Q, rounding=ROUND_HALF_UP)
+    return unit, quantity * unit
 
 
 class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
@@ -257,8 +313,10 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
                     detail=f"Material {line_data.material_id} no encontrado"
                 )
             
-            # Calculate line total
-            line_total = line_data.quantity * line_data.unit_price
+            # Calculate line total (D1/D10: unitario o total digitado, un solo camino)
+            unit_price, line_total = _line_amounts(
+                line_data.quantity, line_data.unit_price, line_data.total_price
+            )
             total_amount += line_total
             
             # Capture current average cost for profit calculation
@@ -275,7 +333,7 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
                 sale_id=sale.id,
                 material_id=line_data.material_id,
                 quantity=line_data.quantity,
-                unit_price=line_data.unit_price,
+                unit_price=unit_price,
                 total_price=line_total,
                 unit_cost=unit_cost,
             )
@@ -303,10 +361,10 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
                 material.current_stock_transit -= line_data.quantity
                 # Note: Do NOT update current_average_cost on sales, only on purchases
                 
-                print(f"  📤 Sold {line_data.quantity} of {material.name} @ ${line_data.unit_price}/unit (cost: ${unit_cost})")
+                print(f"  📤 Sold {line_data.quantity} of {material.name} @ ${unit_price}/unit (cost: ${unit_cost})")
                 print(f"     Stock: {material.current_stock + line_data.quantity} → {material.current_stock}")
             else:
-                print(f"  📝 Line: {material.code} x {line_data.quantity} @ ${line_data.unit_price} (cost: ${unit_cost})")
+                print(f"  📝 Line: {material.code} x {line_data.quantity} @ ${unit_price} (cost: ${unit_cost})")
         
         # Step 7: Update sale total
         sale.total_amount = total_amount
@@ -403,13 +461,17 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
             for line in lines:
                 lu = update_map.get(str(line.id))
                 if lu:
-                    line.unit_price = lu.unit_price
-                    # Si viene received_quantity, usar para facturacion
+                    # Si viene received_quantity, se factura esa cantidad (#18).
+                    # Con total digitado, el unitario es total / cantidad facturada
+                    # (O2 = R1) y la linea cierra en el total (D1).
                     if lu.received_quantity is not None:
                         line.received_quantity = lu.received_quantity
-                        line.total_price = lu.received_quantity * line.unit_price
+                        billed = lu.received_quantity
                     else:
-                        line.total_price = line.quantity * line.unit_price
+                        billed = line.quantity
+                    line.unit_price, line.total_price = _line_amounts(
+                        billed, lu.unit_price, lu.total_price
+                    )
                 new_total += line.total_price
 
             sale.total_amount = new_total
@@ -927,8 +989,9 @@ class CRUDSale(CRUDBase[Sale, SaleCreate, SaleUpdate]):
                     )
 
                 quantity = Decimal(str(line_data.quantity))
-                unit_price = Decimal(str(line_data.unit_price))
-                line_total = quantity * unit_price
+                unit_price, line_total = _line_amounts(
+                    quantity, line_data.unit_price, line_data.total_price
+                )
                 new_total += line_total
                 unit_cost = material.current_average_cost
                 if unit_cost == 0:
