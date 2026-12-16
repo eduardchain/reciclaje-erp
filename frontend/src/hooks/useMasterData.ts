@@ -2,7 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { SELECT_LIMIT, thirdPartyService } from "@/services/thirdParties";
 import { getApiErrorMessage } from "@/utils/formatters";
-import type { RetentionConfigCreate, RetentionConfigUpdate } from "@/types/third-party";
+import type { RetentionConfigCreate, RetentionConfigUpdate, TaxDeclarationAdjustmentCreate } from "@/types/third-party";
+import { invalidateAfterTreasury } from "@/utils/queryInvalidation";
 import { materialService } from "@/services/materials";
 import { warehouseService } from "@/services/warehouses";
 import { moneyAccountService } from "@/services/moneyAccounts";
@@ -175,6 +176,21 @@ export function useCreateRetentionConfig() {
     },
     onError: (error: unknown) => {
       toast.error(getApiErrorMessage(error, "Error al crear la retención"));
+    },
+  });
+}
+
+export function useAdjustTaxDeclaration() {
+  // Q-83: el ajuste es un movimiento de Tesorería (saldo de la entidad + P&L).
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ entityId, data }: { entityId: string; data: TaxDeclarationAdjustmentCreate }) =>
+      thirdPartyService.adjustTaxDeclaration(entityId, data),
+    onSuccess: () => {
+      invalidateAfterTreasury(queryClient);
+    },
+    onError: (error: unknown) => {
+      toast.error(getApiErrorMessage(error, "Error al registrar el ajuste de la declaración"));
     },
   });
 }

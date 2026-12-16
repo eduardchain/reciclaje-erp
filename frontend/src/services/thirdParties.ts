@@ -9,6 +9,8 @@ import type {
   RetentionConfigCreate,
   RetentionConfigUpdate,
   SimilarThirdParty,
+  TaxDeclarationAdjustmentCreate,
+  TaxDeclarationAdjustmentResponse,
 } from "@/types/third-party";
 import type { PaginatedResponse } from "@/types/common";
 
@@ -187,6 +189,25 @@ export const thirdPartyService = {
   createRetentionConfig: async (data: RetentionConfigCreate): Promise<RetentionRow> => {
     const response = await apiClient.post<RetentionRow>("/api/v1/third-parties/retention-configs", data);
     return response.data;
+  },
+
+  // Q-83 (plan traspaso de provisiones §4.2): diferencia de una declaración
+  // sobre [Impuestos] IVA por Pagar o una [Retenciones] X. Flag-gated.
+  adjustTaxDeclaration: async (
+    entityId: string,
+    data: TaxDeclarationAdjustmentCreate,
+  ): Promise<TaxDeclarationAdjustmentResponse> => {
+    const response = await apiClient.post<TaxDeclarationAdjustmentResponse>(
+      `/api/v1/third-parties/tax-entities/${entityId}/declaration-adjustment`,
+      data,
+    );
+    const r = response.data;
+    return {
+      ...r,
+      amount: Number(r.amount),
+      balance_before: Number(r.balance_before),
+      balance_after: Number(r.balance_after),
+    };
   },
 
   updateRetentionConfig: async (configId: string, data: RetentionConfigUpdate): Promise<RetentionRow> => {

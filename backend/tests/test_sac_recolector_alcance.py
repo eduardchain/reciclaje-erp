@@ -341,6 +341,9 @@ SIN_CONTEXTO = {
     ("GET", "/api/v1/system/organizations/{org_id}/roles"), ("GET", "/api/v1/system/users"),
     ("POST", "/api/v1/system/users/{user_id}/add-to-org"),
     ("POST", "/api/v1/system/users/{user_id}/reset-password"),
+    # Traspaso de provisiones (plan v1.2 §3.1): solo superusuario, sin X-Organization-ID.
+    ("POST", "/api/v1/system/organizations/{org_id}/tax-provision-transfers/preview"),
+    ("POST", "/api/v1/system/organizations/{org_id}/tax-provision-transfers"),
     ("GET", "/api/v1/organizations"), ("POST", "/api/v1/organizations"),
     ("GET", "/api/v1/organizations/{organization_id}"),
     ("PATCH", "/api/v1/organizations/{organization_id}"),
