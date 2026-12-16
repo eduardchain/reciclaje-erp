@@ -145,3 +145,44 @@ La matriz se escribió antes del código. Leyendo `_line_amounts`, los schemas y
 - U suma U9–U11 (`linePriceSet`, `lineProfitOf` bit a bit contra `(u − c) × q`, `hasCents`). PF10 se planta en las pantallas, así que U no cae; lo atrapa E5b.
 
 **O1 de QA 2:** en la pista del modo Total de las tres pantallas, el total va con `formatCurrencyDecimals` cuando tiene centavos (`hasCents`), para que 14.080.000,50 no se lea «$ 14.080.001». No cambia ninguna predicción: E1 mira el payload y la plata guardada, no el texto de la pista.
+
+## Adenda 3 (antes del código y del plantado): el cambio de modo pierde el número
+
+**Hallazgo del Coordinador** en su revisión de pantallas (`~/sac-evidencia/2026-12-16/coordinador-revision-total-venta/03_boton.log`): en Liquidar Venta #105 (PP MOLIDO, 7.070 kg, por total), pasar a «Unitario» y volver a «Total» da 14.080.000 → 1.991,51 → **14.079.975,7**, sin aviso. Si la línea se confirma en Unitario, viaja `unit_price: 1991.51` y la venta vuelve a 14.079.975,70, que es justo lo que este cambio viene a arreglar. La causa: el cambio de modo de las tres pantallas guarda en el estado `toCents(total ÷ cantidad)`. El plan protegía el blur (D3b b) pero no el cambio de modo, y ni la matriz ni la pasada 1 lo vieron. Es el caso de #101: cambiar de modo no puede perder el número.
+
+**D3d (C10 de QA 2).** El cambio de modo sale de las pantallas a una función pura, `switchPriceMode`, en `utils/saleLinePrice.ts`, y las tres pantallas la usan. La «cantidad facturada» es la cantidad en Crear y Editar, y el recibido en Liquidar (R1).
+- **Total → Unitario:** el unitario es `toUnit8(total ÷ cantidad facturada)`, a 8 decimales, como lo deriva el servidor (`PRICE_Q`, HALF_UP). El campo lo muestra con 2. La línea guarda un ancla `{total, cantidad facturada, unitario}`.
+- **Unitario → Total:** el total del ancla vuelve si el unitario (`sameCents`) **y** la cantidad facturada son los mismos que al cambiar. Si alguno cambió, el total es cantidad × unitario a centavos, que es lo que la pantalla mostraba en Unitario. Sin ancla (una línea que abrió por unitario), queda como antes: cantidad × unitario si los dos son > 0; si no, el total que había.
+- **Crear** suma la defensa del blur (`sameCents`, D3b b), como Editar y Liquidar. Desde ahora un unitario de 8 decimales también puede vivir en Crear, y sin la defensa un Tab lo redondea.
+- El ancla vive solo en el estado de la línea. El payload se arma campo por campo y no la lleva; E5 lo confirma, porque los cuerpos de Costa tienen que seguir siendo idénticos a la base.
+
+**U12 (`switchPriceMode`, `toUnit8`):**
+- (a) 7.070 / 14.080.000 → Unitario: `Object.is(unitario, 1991.51343706)`.
+- (b) Ida y vuelta sin tocar nada: vuelve 14.080.000 exacto.
+- (c) Con la cantidad cambiada después de pasar a Unitario (7.070 → 7.000): da `toCents(7000 × 1991.51343706)`, no 14.080.000.
+- (d) Con el unitario cambiado a otros centavos: cantidad × unitario nuevo.
+- (e) Liquidar con 7.000 recibidos: 2011.42857143.
+- (f) Cantidad grande sin tocar nada: con 3.000.000 y un total de 1.000.000,01, vuelve 1.000.000,01. Ahí `toCents(q × toUnit8(T/q))` daría 1.000.000,02, así que este caso mide el ancla.
+- (g) Sin ancla (abrió por unitario): cantidad × unitario, como antes.
+- (h) Cantidad 0 al pasar a Unitario: el unitario queda como estaba y no hay ancla.
+
+**E6, a 1440: ida y vuelta, y después confirmar en Unitario.** Lee el campo y el payload en las tres pantallas.
+- **Crear:** PP MOLIDO, 7.070, total 14.080.000. «Unitario» muestra 1.991,51 → «Total» muestra 14.080.000 → «Unitario», Tab sobre el precio, Crear. El cuerpo lleva `unit_price: 1991.51343706` y no lleva `total_price`. La API lee 14.080.000 con unitario 1991.51343706.
+- **Editar:** una venta creada por API por total. Abre en «Total» → «Unitario» muestra 1.991,51 → «Total» muestra 14.080.000 → «Unitario», Tab, Guardar. El PATCH lleva `unit_price: 1991.51343706`, y la API lee 14.080.000.
+- **Liquidar:** la misma venta, con 7.000 recibidos escritos en «Total». «Unitario» muestra 2.011,43 → «Total» muestra 14.080.000 → «Unitario», Tab, fecha, Confirmar. El cuerpo lleva `unit_price: 2011.42857143` y `received_quantity: 7000`. La API lee 14.080.000 con unitario 2011.42857143.
+
+| Fila | Defecto plantado | Predicción |
+|---|---|---|
+| **PF11** | `switchPriceMode` vuelve a `toCents` al pasar a Unitario | = {U, E6} |
+| **PF12** | Crear sin la defensa del blur del unitario | = {E6 (Crear)} |
+| **PF13** | `switchPriceMode` ignora el ancla: al volver a Total siempre da cantidad × unitario | = {U (U12f)}. E6 **no cae, y se declara**: con 7.070 kg, cantidad × unitario a 8 decimales ya da T a centavos. Solo con cantidades de 1.000.000 o más el ancla cambia la plata. |
+| **PF14** | El ancla no mira la cantidad: restaura el total aunque la cantidad cambió | = {U (U12c)}. E6 no cambia la cantidad entre los dos cambios de modo. |
+
+**Gates del delta (solo frontend), en el orden de QA 2:**
+- tsc, eslint (techo 37) y build;
+- U;
+- el e2e completo de la rama, con E6, y el de la base (E5 y E5b);
+- el plantado PF11–PF14;
+- los 12 archivos de `backend/tests` que leen `frontend/`, más `test_advisory_locks.py` y `test_crucible_charges.py`.
+
+La batería dirigida, el plantado del backend y el golden de aeee959 siguen valiendo, porque el delta no toca `backend/`.
