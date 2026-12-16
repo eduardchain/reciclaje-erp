@@ -15,6 +15,7 @@ from .endpoints import (
     crucible_charges, control_dispatches, service_invoices, dispatch_remissions,
     attachments,
     transfers,
+    liquidation_redate,
 )
 
 api_router = APIRouter()
@@ -65,3 +66,5 @@ api_router.include_router(dispatch_remissions.router, prefix="/dispatch-remissio
 api_router.include_router(attachments.router, prefix="/attachments", tags=["attachments"])
 # SAC E3.1 (plan-sac-e3-1-traslados-maquila.md §2.4) — gated two_step_transfers_enabled
 api_router.include_router(transfers.router, prefix="/transfers", tags=["transfers"])
+# Re-fechar lo ya liquidado, solo superusuario (plan-sac-fecha-liquidacion.md §4, bloque C)
+api_router.include_router(liquidation_redate.router, prefix="/liquidation-redate", tags=["liquidation-redate"])
