@@ -2,7 +2,7 @@
 
 v1.5 · Eco Coder 1 · 15/16-dic-2026 · base develop `bef8299`; desde la v1.5 la rama integra develop `cb7f0fe` (bloque B, merge `dcad5f1`) · nivel **lógica** · sin migración
 
-**v1.5** (condiciones C13–C17 de QA 1 a la pasada 1 de C, `pasada1_C_veredicto.md` adc2515f):
+**v1.5** (condiciones C13–C17 de QA 1 a la pasada 1 de C, `pasada1_C_veredicto.md` adc2515f; la adenda 1, en §4.7, sale del primer plantado):
 
 | Condición | Dónde quedó |
 |---|---|
@@ -595,6 +595,7 @@ Las filas del evento dentro de la BD no se ven por API. Eso lo garantiza la ruta
 | T-C10 | **Log**: trae actor, documento y las dos fechas, y no trae el cuerpo (`caplog`). |
 | T-C11 | **C12**: liquidar, revertir y mover la fecha de una compra (por ORM, simulando el dato previo a C1) a D−8. Re-fechar a D−10 da 422 con el texto que nombra la compra, y nada se escribe. A D−8 pasa. |
 | T-C12 | **`moved`**: la respuesta trae, por tabla, los ids movidos con la fecha vieja y la nueva, y coinciden con lo que se ve en la BD. |
+| T-C2b | **Objetivo distinto del documento** (adenda 1): Entrada y Salida, documento en D−12, re-fechadas a D−9. Solo se mueve la liquidación: `Purchase.date`, los movimientos de inventario de la compra, `order.date` y `delivery.date` quedan en D−12. |
 | T-C13 | **Liquidada con fecha elegida** (C13): una Entrada liquidada con A a D−3 y una Salida venta liquidada con B a D−3 (las dos con documento en D−12) se re-fechan a D−12. `old_date` es D−3, la instantánea cambia solo en `moved`, T-C3 se cumple con el instante de su liquidación y, en la Salida, el resumen y el estado de cuenta de Willard. Demuestra que la ruta no supone «liquidada hoy». |
 
 `backend/tests/test_refechar_liquidaciones_script.py` (script con un fake del API que se porta como el backend; memoria `fake-mas-permisivo-que-backend`):
@@ -649,6 +650,16 @@ T-S5 suma dos filas: la venta de la Salida cambia `total_amount` (N3 → G2) y u
 | PS11 | G7 lee un saldo nulo como 0 (N2 revertido) | la fila N2 de `test_s5_gate_cae_con_cada_diferencia` |
 | PS12 | G2 de la venta no compara lo que no es fecha (N3) | la fila N3 de `test_s5_gate_cae_con_cada_diferencia` |
 
+**Adenda 1 de la v1.5** (después del primer plantado, antes de re-plantar):
+- El primer plantado (`c/61_plantado_C.log`) dio PC22 en la dirección peligrosa: «también mueve `Purchase.date`» no tumbó nada. Todos los tests re-fechan a la fecha del documento, y la compra nace con esa fecha: `_Mover` salta la fila que ya está en el objetivo y el defecto es un no-op. T-C11 usa otro objetivo, pero no vuelve a mirar `Purchase.date`. Ningún test cubría un objetivo distinto del documento, que es lo que habilita el CSV de DD2.
+- Se agrega **T-C2b** (en dos tests, Entrada y Salida): el documento en D−12, liquidado hoy, se re-fecha a **D−9**. En la Entrada, E1–E9 quedan en D−9, y `Purchase.date`, los movimientos de inventario de la compra y `order.date` siguen en D−12. En la Salida, S1, la venta y los kilos quedan en D−9 y `delivery.date` sigue en D−12. En los dos, `_assert_only_moved`.
+- En las filas PC3 y PC22, la matriz decía «T-C2 y T-C3». T-C3 mira solo sus 6 tablas, y `purchases` no está entre ellas. La predicción escrita antes del primer plantado ya era solo T-C2 (`c/60_plantado_predicciones.log`).
+
+| # | Defecto plantado | Debe caer (al menos) |
+|---|---|---|
+| PC22 (re-plantado) | También mueve `Purchase.date` | `test_c2b_entrada_objetivo_distinto_del_documento` |
+| PC22b | También mueve `delivery.date` | `test_c2b_salida_objetivo_distinto_del_documento` |
+
 **Gates de C:**
 - ruff y las tres guardas.
 - **Dirigidas por grep, sobre el árbol con B** (C13; la r1 sobre el árbol sin B se detuvo y queda como inválida), con el comando en el log: `grep -rlE "inbound-orders|willard-deliveries|inbound_order|willard_delivery|liquidation_date|api/v1/__init__" backend/tests`, más los importadores y los tests que leen `frontend/` (C4). También los importadores de `seed_sac_org` (`grep -rl "seed_sac_org" backend/tests`), porque el script importa `rechazar_clave_en_argv`.
@@ -668,7 +679,11 @@ Lo corre el Coordinador, con OK de Daniel en ese momento:
 5. `--comparar` con exit 0. Imprime las cuentas al 11-dic y el inventario, antes y después.
 6. **Después**, el cargador de tesorería, con su `control_11dic` recalculado sin los 35.444.881 que hoy declara. La Caja Green Loop al 11-dic sale del paso 5.
 
-**Si `--comparar` sale con exit 4:** no repetir `--aplicar`. Leer las fallas y la lista de «documentos nuevos en la lectura de después». Si fue actividad ajena en la ventana, se vuelve a leer y a comparar contra el mismo `antes` (o se repite el ciclo con una lectura nueva). Si no lo explica la actividad ajena, se para y decide Daniel.
+**Si `--comparar` sale con exit 4:** no repetir `--aplicar`. Leer las fallas y la lista de «documentos nuevos en la lectura de después» (N5 de QA 1):
+- Volver a comparar contra el mismo `antes` cae otra vez, porque la actividad ajena sigue ahí. Repetir el ciclo con una lectura nueva tampoco sirve: ya no quedan candidatos, así que no verifica el re-fechado.
+- Lo que sigue valiendo como evidencia del re-fechado: G1, G2 y G7, que son por documento, y G3 de los documentos que la actividad no tocó.
+- G4, G5 y G6 no se pueden separar de la actividad ajena.
+- Con esa evidencia y la lista de documentos nuevos, decide Daniel. Si las fallas no las explica la actividad ajena, se para y también decide Daniel.
 
 **Si el proceso muere entre el POST y la línea del diario** (N1, declarado): ese documento ya quedó en su fecha y su `moved` se perdió. `--retomar` lo encuentra en el objetivo y fuera del diario, y se detiene (fail-closed). G7 caería por esa cuenta. La salida es manual y la decide Daniel: confirmar por GET que el documento quedó bien, y comparar sin ese documento o volver a leer.
 
