@@ -45,7 +45,12 @@ IN_TRANSIT = f"{URL}/in-transit"
 
 VIEW = "dispatch_remissions.view"
 PRICE_KEYS = {"price_source", "sale_unit_price", "purchase_unit_price", "value", "last_agreed"}
-TOTAL_PRICE_KEYS = {"billed_sales", "billed_double_entries"}
+TOTAL_PRICE_KEYS = {
+    "billed_sales", "billed_sales_registered", "billed_sales_liquidated",
+    "billed_double_entries", "billed_double_entries_registered", "billed_double_entries_liquidated",
+}
+SALE_TOTAL_KEYS = {k for k in TOTAL_PRICE_KEYS if k.startswith("billed_sales")}
+DE_TOTAL_KEYS = TOTAL_PRICE_KEYS - SALE_TOTAL_KEYS
 
 
 # --------------------------------------------------------------- fixtures ---
@@ -654,3 +659,134 @@ class TestFueraYRuta:
         test_organization.settings = {"remissions_enabled": False}
         db_session.commit()
         _tracking(client, org_headers, expect=403)
+
+
+# ------------------------------------------------------ pre-liquidado (15-dic) ---
+
+def _liquidate_sale(client, headers, sale_id):
+    r = client.patch(f"{SALES}/{sale_id}/liquidate", headers=headers, json={})
+    assert r.status_code == 200, r.text
+
+
+def _liquidate_de(client, headers, de_id):
+    r = client.patch(f"{DOUBLE_ENTRIES}/{de_id}/liquidate", headers=headers, json={})
+    assert r.status_code == 200, r.text
+
+
+def _parts(body, prefix):
+    t = body["totals"]
+    return t[f"{prefix}_registered"], t[f"{prefix}_liquidated"], t[prefix]
+
+
+class TestPreLiquidado:
+    """Los dos «Facturado» partidos por el estado del documento vivo (Gustavo, 15-dic):
+    registrado = pre-liquidado, liquidado = liquidado; el total es la suma exacta."""
+
+    def _escenario(self, client, org_headers, dest, wh, mat, osleido, jorge, sidoc):
+        # bodega registrada: dos renglones del mismo material y la misma venta (150.000, UNA vez)
+        reg = _sale(client, org_headers, wh, sidoc, [(mat, "100", "1500")])
+        _remission(client, org_headers, dest, "L1", [
+            _bodega(mat, dispatched_kg="60"), _bodega(mat, dispatched_kg="40"),
+        ], sale_id=reg["id"])
+        # bodega liquidada: 50 x 2.000 = 100.000
+        liq = _sale(client, org_headers, wh, sidoc, [(mat, "50", "2000")])
+        _remission(client, org_headers, dest, "L1L", [_bodega(mat, dispatched_kg="50")], sale_id=liq["id"])
+        _liquidate_sale(client, org_headers, liq["id"])
+        # pasa mano registrado: 1.000 x 1.200 = 1.200.000
+        p = _remission(client, org_headers, dest, "L1P", [_line(osleido, mat, received_kg="1000")])
+        de_reg = _de_from_remission(client, org_headers, p["id"], osleido, sidoc, mat, quantity="1000", sale="1200")
+        # pasa mano liquidado: 300 x 1.000 = 300.000
+        q = _remission(client, org_headers, dest, "L1Q", [_line(jorge, mat, received_kg="300")])
+        de_liq = _de_from_remission(client, org_headers, q["id"], jorge, sidoc, mat, quantity="300", sale="1000")
+        _liquidate_de(client, org_headers, de_liq["id"])
+        return reg, de_reg
+
+    def test_l1_cada_documento_en_su_parte_y_el_total_es_la_suma(
+        self, client, org_headers, dest, wh, mat, osleido, jorge, sidoc,
+    ):
+        self._escenario(client, org_headers, dest, wh, mat, osleido, jorge, sidoc)
+        body = _tracking(client, org_headers)
+        assert _parts(body, "billed_sales") == (150000.0, 100000.0, 250000.0)
+        assert _parts(body, "billed_double_entries") == (1_200_000.0, 300000.0, 1_500_000.0)
+
+    def test_l1b_dos_renglones_del_mismo_material_cuentan_la_venta_una_vez(
+        self, client, org_headers, dest, wh, mat, sidoc,
+    ):
+        sale = _sale(client, org_headers, wh, sidoc, [(mat, "100", "1500")])
+        _remission(client, org_headers, dest, "L1B", [
+            _bodega(mat, dispatched_kg="60"), _bodega(mat, dispatched_kg="40"),
+        ], sale_id=sale["id"])
+        body = _tracking(client, org_headers)
+        assert len(_rows(body, "L1B")) == 2                                # control: son dos renglones
+        assert _parts(body, "billed_sales") == (150000.0, 0.0, 150000.0)   # no 300.000
+
+    def test_l1c_el_total_es_la_suma_de_las_partes_ya_redondeadas(
+        self, client, org_headers, dest, mat, osleido, sidoc,
+    ):
+        # 1,001 kg x $4 = 4,004 en cada pasa mano: cada parte da 4,00; calculado aparte, el total daria 8,01
+        a = _remission(client, org_headers, dest, "L1C1", [_line(osleido, mat, received_kg="1.001")])
+        _de_from_remission(client, org_headers, a["id"], osleido, sidoc, mat, quantity="1.001", purchase="3", sale="4")
+        b = _remission(client, org_headers, dest, "L1C2", [_line(osleido, mat, received_kg="1.001")])
+        liq = _de_from_remission(client, org_headers, b["id"], osleido, sidoc, mat, quantity="1.001", purchase="3", sale="4")
+        _liquidate_de(client, org_headers, liq["id"])
+        assert _parts(_tracking(client, org_headers), "billed_double_entries") == (4.0, 4.0, 8.0)
+
+    def test_l2_liquidar_mueve_el_valor_de_parte_y_el_total_no_cambia(
+        self, client, org_headers, dest, wh, mat, osleido, jorge, sidoc,
+    ):
+        reg, de_reg = self._escenario(client, org_headers, dest, wh, mat, osleido, jorge, sidoc)
+        _liquidate_sale(client, org_headers, reg["id"])
+        _liquidate_de(client, org_headers, de_reg["id"])
+        body = _tracking(client, org_headers)
+        assert _parts(body, "billed_sales") == (0.0, 250000.0, 250000.0)
+        assert _parts(body, "billed_double_entries") == (0.0, 1_500_000.0, 1_500_000.0)
+
+    def test_l3_cancelar_saca_el_documento_de_las_dos_partes(
+        self, client, org_headers, dest, wh, mat, osleido, jorge, sidoc,
+    ):
+        _reg, de_reg = self._escenario(client, org_headers, dest, wh, mat, osleido, jorge, sidoc)
+        r = client.patch(f"{DOUBLE_ENTRIES}/{de_reg['id']}/cancel", headers=org_headers)
+        assert r.status_code == 200, r.text
+        assert _parts(_tracking(client, org_headers), "billed_double_entries") == (0.0, 300000.0, 300000.0)
+
+    def test_l4_el_filtro_de_estado_deja_solo_su_parte(
+        self, client, org_headers, dest, wh, mat, osleido, jorge, sidoc,
+    ):
+        self._escenario(client, org_headers, dest, wh, mat, osleido, jorge, sidoc)
+        reg = _tracking(client, org_headers, document_status="registered")
+        assert _parts(reg, "billed_sales") == (150000.0, 0.0, 150000.0)
+        assert _parts(reg, "billed_double_entries") == (1_200_000.0, 0.0, 1_200_000.0)
+        liq = _tracking(client, org_headers, document_status="liquidated")
+        assert _parts(liq, "billed_sales") == (0.0, 100000.0, 100000.0)
+        assert _parts(liq, "billed_double_entries") == (0.0, 300000.0, 300000.0)
+
+    def test_l5_las_partes_salen_de_todas_las_filas_no_de_la_pagina(
+        self, client, org_headers, dest, wh, mat, osleido, jorge, sidoc,
+    ):
+        self._escenario(client, org_headers, dest, wh, mat, osleido, jorge, sidoc)
+        todo = _tracking(client, org_headers)
+        assert todo["total"] == 5
+        pages = [_tracking(client, org_headers, skip=i, limit=1) for i in range(5)]
+        for page in pages:
+            assert len(page["items"]) == 1
+            assert {k: page["totals"][k] for k in TOTAL_PRICE_KEYS} == {k: todo["totals"][k] for k in TOTAL_PRICE_KEYS}
+
+    def test_l6_las_partes_siguen_el_permiso_de_su_facturado(
+        self, client, org_headers, dest, wh, mat, osleido, jorge, sidoc, db_session, test_organization,
+    ):
+        self._escenario(client, org_headers, dest, wh, mat, osleido, jorge, sidoc)
+        org = test_organization.id
+        admin = _tracking(client, org_headers)                              # control positivo
+        assert TOTAL_PRICE_KEYS <= set(admin["totals"])
+        ninguno = _tracking(client, _member(db_session, org, "l6-ninguno", [VIEW]))
+        assert not TOTAL_PRICE_KEYS & set(ninguno["totals"]), ninguno["totals"]
+        assert ninguno["totals"]["rows"] == 5                               # ve las filas, sin plata
+        venta = _tracking(client, _member(db_session, org, "l6-venta", [VIEW, "sales.view_prices"]))
+        assert TOTAL_PRICE_KEYS & set(venta["totals"]) == SALE_TOTAL_KEYS
+        assert _parts(venta, "billed_sales") == _parts(admin, "billed_sales")
+        pm = _tracking(client, _member(db_session, org, "l6-pm", [VIEW, "double_entries.view_values"]))
+        assert TOTAL_PRICE_KEYS & set(pm["totals"]) == DE_TOTAL_KEYS
+        assert _parts(pm, "billed_double_entries") == _parts(admin, "billed_double_entries")
+        ambos = _tracking(client, _member(
+            db_session, org, "l6-ambos", [VIEW, "sales.view_prices", "double_entries.view_values"]))
+        assert TOTAL_PRICE_KEYS <= set(ambos["totals"])

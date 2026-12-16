@@ -27,6 +27,10 @@ import { ROUTES } from "@/utils/constants";
 import { formatCurrency, formatWeight } from "@/utils/formatters";
 import type { BillingCompany, DeliveryDestination, PrintProduct } from "@/types/dispatch-remission";
 import { entitySearchScore } from "@/utils/searchMatch";
+import { usePermissions } from "@/hooks/usePermissions";
+import { useDrivers } from "@/hooks/useSacConfig";
+import { DriverDialog, draftFromDriver, type DriverDraft } from "@/components/dispatch-remissions/DriverDialog";
+import type { DriverResponse } from "@/types/sac-config";
 
 const EMPTY_DESTINATION = {
   short_name: "", legal_name: "", nit: "", dv: "", address: "", city: "",
@@ -62,7 +66,7 @@ const editCompany = (c: BillingCompany): CompanyDraft => ({
 const text = (v: string) => v.trim() || null;
 const amount = (v: number) => (v > 0 ? v : null);
 
-/** Configuracion de remisiones: empresas que facturan, destinos y productos del impreso. */
+/** Configuracion de remisiones: empresas que facturan, destinos, productos del impreso y conductores. */
 export default function RemissionCatalogsPage() {
   const navigate = useNavigate();
   const { data: destinations } = useDestinations(true);
@@ -76,6 +80,16 @@ export default function RemissionCatalogsPage() {
   const savePrintProduct = useSavePrintProduct();
   const [product, setProduct] = useState<{ id: string | null; name: string; is_active: boolean } | null>(null);
   const [productSearch, setProductSearch] = useState("");
+  // Conductores: los mismos endpoints de /drivers (config.view_fleet para ver,
+  // config.manage_fleet para crear, editar y desactivar). Sin `view`, la sección no
+  // se pinta y la request no sale. La llave es la de useDrivers, así que crear o
+  // editar aquí refresca el selector del formulario de la remisión.
+  const { hasPermission } = usePermissions();
+  const canViewDrivers = hasPermission("config.view_fleet");
+  const canManageDrivers = hasPermission("config.manage_fleet");
+  const { data: driversData } = useDrivers(true, canViewDrivers);
+  const [driver, setDriver] = useState<DriverDraft | null>(null);
+  const [driverSearch, setDriverSearch] = useState("");
 
   const rule = destination
     ? [destination.df_base_kg, destination.df_threshold_kg, ...(destination.rateHidden ? [] : [destination.df_rate_per_kg])]
@@ -138,6 +152,15 @@ export default function RemissionCatalogsPage() {
     (p) => !productTerm || entitySearchScore(p.name, productTerm) > 0,
   );
 
+  const drivers: DriverResponse[] = driversData?.items ?? [];
+  const driverTerm = driverSearch.trim();
+  const shownDrivers = drivers.filter(
+    (d) => !driverTerm || entitySearchScore(`${d.name} ${d.document_id ?? ""} ${d.phone ?? ""}`, driverTerm) > 0,
+  );
+  // El endpoint pagina con tope 500 (le=500): si la org pasa de ahí, se dice en vez
+  // de esconder conductores (lección de #108).
+  const driversTruncated = !!driversData && driversData.total > drivers.length;
+
   const needle = search.trim().toLowerCase();
   const shown = (destinations ?? []).filter(
     (d) => !needle || `${d.short_name} ${d.legal_name} ${d.city ?? ""}`.toLowerCase().includes(needle),
@@ -182,6 +205,57 @@ export default function RemissionCatalogsPage() {
           ))}
         </CardContent>
       </Card>
+
+      {canViewDrivers && (
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between gap-2">
+            <CardTitle className="text-base">Conductores ({drivers.filter((d) => d.is_active).length})</CardTitle>
+            {canManageDrivers && (
+              <Button size="sm" onClick={() => setDriver({ id: null, name: "", document_id: "", phone: "", is_active: true })}>
+                <Plus className="h-4 w-4 mr-1" /> Nuevo
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <p className="text-sm text-slate-500">
+              Se eligen en «Conductor» de la remisión. La placa y el tipo de vehículo salen del historial de la placa.
+            </p>
+            <SearchInput value={driverSearch} onChange={setDriverSearch} placeholder="Nombre, cédula o celular…" />
+            {driversTruncated && (
+              <p className="text-sm text-amber-700">
+                Se muestran {drivers.length} de {driversData?.total} conductores: la lista está incompleta, avisa a soporte.
+              </p>
+            )}
+            {driversData && drivers.length === 0 && (
+              <p className="text-sm text-slate-500">Sin conductores: el nombre, la cédula y el celular se escriben a mano en cada remisión.</p>
+            )}
+            {shownDrivers.map((d) => (
+              <div
+                key={d.id}
+                className="flex items-center justify-between gap-2 rounded-md border border-slate-200 p-2 text-sm"
+                data-testid="driver-row"
+              >
+                <div className="min-w-0">
+                  <p className="font-medium break-words">{d.name}</p>
+                  {(d.document_id || d.phone) && (
+                    <p className="text-slate-500 break-words">
+                      {[d.document_id && `C.C. ${d.document_id}`, d.phone && `Cel. ${d.phone}`].filter(Boolean).join(" · ")}
+                    </p>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {!d.is_active && <Badge variant="secondary">Inactivo</Badge>}
+                  {canManageDrivers && (
+                    <Button variant="ghost" size="sm" aria-label={`Editar ${d.name}`} onClick={() => setDriver(draftFromDriver(d, true))}>
+                      <Pencil className="h-4 w-4" />
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-2">
@@ -259,6 +333,8 @@ export default function RemissionCatalogsPage() {
           ))}
         </CardContent>
       </Card>
+
+      <DriverDialog draft={driver} onDraftChange={setDriver} onSaved={() => setDriver(null)} />
 
       <Dialog open={!!product} onOpenChange={(open) => !open && setProduct(null)}>
         <DialogContent>

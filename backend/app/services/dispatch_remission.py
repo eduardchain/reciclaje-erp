@@ -1324,6 +1324,85 @@ class DispatchRemissionService:
         }
         return {"suppliers": suppliers, "totals": totals}
 
+    def projected_balance(self, db: Session, organization_id: UUID, third_party_id: UUID) -> dict:
+        """Saldo proyectado del proveedor (pedido de Gustavo, 15-dic), a hoy.
+
+        - Oficial: `third_parties.current_balance`, el mismo que devuelve el estado de cuenta.
+        - Pre-liquidado: Σ quantity x purchase_unit_price de los pasa manos REGISTRADOS donde el tercero
+          es el proveedor. Es lo que `double_entry.liquidate` le restaria al liquidarlos a ese precio.
+          Las compras de bodega no cuentan (decision (a) de Gustavo).
+        - En camino: `in_transit` para ese proveedor, sin copiar su regla.
+        - Proyectado = oficial - pre-liquidado - en camino (positivo = el tercero nos debe).
+
+        Un renglon con pasa mano vivo ya salio de en camino, asi que no se cuenta dos veces. Lo que la
+        construccion NO cierra: un pasa mano registrado del mismo viaje que no esta amarrado a una remision
+        NO anulada. Ese se marca `linked=False` y se cuenta en `unlinked_count` para que la pantalla lo diga.
+        """
+        tp = db.execute(
+            select(ThirdParty).where(ThirdParty.id == third_party_id, ThirdParty.organization_id == organization_id)
+        ).scalar_one_or_none()
+        if tp is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tercero no encontrado")
+
+        linked = exists(
+            select(DispatchRemissionDoubleEntry.id)
+            .join(DispatchRemission, DispatchRemission.id == DispatchRemissionDoubleEntry.remission_id)
+            .where(
+                DispatchRemissionDoubleEntry.double_entry_id == DoubleEntry.id,
+                DispatchRemission.status != "anulada",
+            )
+        )
+        amount = func.coalesce(
+            select(func.sum(DoubleEntryLine.quantity * DoubleEntryLine.purchase_unit_price))
+            .where(DoubleEntryLine.double_entry_id == DoubleEntry.id)
+            .correlate(DoubleEntry)
+            .scalar_subquery(),
+            0,
+        )
+        rows = db.execute(
+            select(DoubleEntry.id, DoubleEntry.double_entry_number, DoubleEntry.date, amount.label("amount"),
+                   linked.label("linked"))
+            .where(
+                DoubleEntry.organization_id == organization_id,
+                DoubleEntry.supplier_id == third_party_id,
+                DoubleEntry.status == "registered",
+            )
+            .order_by(DoubleEntry.date, DoubleEntry.double_entry_number)
+        ).all()
+        cents = Decimal("0.01")
+        items = [
+            {"double_entry_id": r.id, "number": r.double_entry_number, "date": r.date,
+             "amount": Decimal(r.amount).quantize(cents), "linked": bool(r.linked)}
+            for r in rows
+        ]
+        pre = sum((i["amount"] for i in items), Decimal("0"))
+
+        transit = self.in_transit(db, organization_id, supplier_id=third_party_id, with_values=True)
+        zero = Decimal("0")
+        mine = transit["suppliers"][0] if transit["suppliers"] else None
+        in_transit = {
+            "amount": (mine["value"] if mine else zero).quantize(cents),
+            "kg": mine["kg"] if mine else zero,
+            "kg_unvalued": mine["kg_unvalued"] if mine else zero,
+            "remissions": mine["remissions"] if mine else 0,
+            "remissions_no_client": mine["remissions_no_client"] if mine else 0,
+            "lines_no_weight": mine["lines_no_weight"] if mine else 0,
+        }
+        official = Decimal(tp.current_balance or 0).quantize(cents)
+        return {
+            "third_party_id": tp.id,
+            "as_of": business_today(),
+            "official_balance": official,
+            "pre_liquidated": {
+                "amount": pre,
+                "count": len(items),
+                "unlinked_count": sum(1 for i in items if not i["linked"]),
+                "items": items,
+            },
+            "in_transit": in_transit,
+            "projected_balance": official - pre - in_transit["amount"],
+        }
+
     PLATES_LIMIT = 20
 
     def plates(self, db: Session, organization_id: UUID, q: Optional[str] = None) -> list[dict]:
@@ -1395,6 +1474,10 @@ class DispatchRemissionService:
         El valor de una fila es kilos de la fila x el precio de venta del documento (C1): nunca el total
         del documento repetido. «Facturado» cuenta cada (documento, material) una sola vez (C1) y va en
         dos totales separados, cada uno con su permiso (C9); el ultimo pactado no entra en ninguno.
+
+        Cada «Facturado» se parte por el estado del documento vivo (Gustavo, 15-dic): `registered` es
+        el PRE-LIQUIDADO (lo que deja la planilladora con precio) y `liquidated` el LIQUIDADO. Cada parte
+        se cuantiza a centavos y el total es su suma exacta, asi la pantalla siempre cuadra.
         """
         filters = [DispatchRemission.organization_id == organization_id, DispatchRemission.status != "anulada"]
         if date_from:
@@ -1434,9 +1517,10 @@ class DispatchRemissionService:
 
         zero = Decimal("0")
         totals = {"rows": len(rows), "kg": zero, "lines_no_weight": 0}
+        # (documento, material) -> (estado del documento, valor): una vez cada uno (C1).
         billed_sales: dict = {}
         billed_double_entries: dict = {}
-        for remission, line, document, _status, _client in rows:
+        for remission, line, document, status_value, _client in rows:
             weight = line_weight(line.received_kg, line.tare_kg, line.gross_kg, line.dispatched_kg)
             if weight is None:
                 totals["lines_no_weight"] += 1
@@ -1447,17 +1531,28 @@ class DispatchRemissionService:
             key = (document.id, line.material_id)
             if line.source == "bodega":
                 if key not in billed_sales:
-                    billed_sales[key] = sum(
+                    billed_sales[key] = (status_value, sum(
                         (s.total_price for s in document.lines if s.material_id == line.material_id), zero
-                    )
+                    ))
             elif key not in billed_double_entries:
-                billed_double_entries[key] = sum(
+                billed_double_entries[key] = (status_value, sum(
                     (d.sale_unit_price * d.quantity for d in document.lines if d.material_id == line.material_id), zero
-                )
+                ))
+
+        def split(billed: dict, prefix: str) -> None:
+            # Un documento vivo esta registrado o liquidado (los cancelados no llegan aqui).
+            parts = {
+                state: sum((v for s, v in billed.values() if s == state), zero).quantize(Decimal("0.01"))
+                for state in ("registered", "liquidated")
+            }
+            totals[f"{prefix}_registered"] = parts["registered"]
+            totals[f"{prefix}_liquidated"] = parts["liquidated"]
+            totals[prefix] = parts["registered"] + parts["liquidated"]
+
         if with_sale_prices:
-            totals["billed_sales"] = sum(billed_sales.values(), zero).quantize(Decimal("0.01"))
+            split(billed_sales, "billed_sales")
         if with_double_entry_values:
-            totals["billed_double_entries"] = sum(billed_double_entries.values(), zero).quantize(Decimal("0.01"))
+            split(billed_double_entries, "billed_double_entries")
 
         page = rows[skip: skip + limit]
         pairs = {

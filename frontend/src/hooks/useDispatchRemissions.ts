@@ -20,6 +20,7 @@ import type {
   RemissionCreate,
   RemissionUpdate,
 } from "@/types/dispatch-remission";
+import { REMISSION_STATUS_LABELS } from "@/types/dispatch-remission";
 import { getApiErrorMessage } from "@/utils/formatters";
 import {
   invalidateAfterDeadFreight,
@@ -182,6 +183,24 @@ export function useInTransit(supplierId?: string | null, extraEnabled = true) {
 }
 
 /**
+ * Saldo proyectado del proveedor, para el Estado de cuenta (pantalla COMPARTIDA). Se pide SOLO con la
+ * bandera de remisiones, el permiso propio Y `double_entries.view_values` (C3 de QA 2), sin alcance de
+ * recolector y con un tercero elegido. Sin eso, cero llamadas (#98 D10).
+ */
+export function useProjectedBalance(thirdPartyId?: string | null) {
+  const { flagEnabled } = useOrgSettings();
+  const { hasPermission, collectorScope } = usePermissions();
+  const enabled = flagEnabled("remissions_enabled") && hasPermission("dispatch_remissions.view_projected_balance")
+    && hasPermission("double_entries.view_values") && !collectorScope && !!thirdPartyId;
+  const query = useQuery({
+    queryKey: [KEY, "projected-balance", thirdPartyId ?? null],
+    queryFn: () => dispatchRemissionService.projectedBalance(thirdPartyId as string),
+    enabled,
+  });
+  return { ...query, enabled };
+}
+
+/**
  * Último precio del par proveedor × cliente (fase 3a, entrega B), para «Nueva doble partida» y «Crear pasa mano».
  * El endpoint pide `double_entries.create` y `double_entries.view` (no `view_values`) y vive en el router de
  * remisiones: solo se consulta con la bandera, esos dos permisos y SIN alcance de recolector, y con proveedor
@@ -260,6 +279,19 @@ export function useUpdateRemission() {
     ({ id, data }: { id: string; data: RemissionUpdate }) => dispatchRemissionService.update(id, data),
     (r) => `${label(r)} guardada`,
     "Error al guardar la remisión",
+  );
+}
+
+/**
+ * Cambia solo el estado (Gustavo: marcar como facturada sin entrar a Editar). Usa el mismo PATCH
+ * de editar, con `{ status }` y nada más; el servidor exige `dispatch_remissions.manage`.
+ */
+export function useSetRemissionStatus() {
+  return useRemissionMutation(
+    ({ id, status }: { id: string; status: "cargue" | "viaje" | "facturada" }) =>
+      dispatchRemissionService.update(id, { status }),
+    (r) => `${label(r)}: ${REMISSION_STATUS_LABELS[r.status]}`,
+    "Error al cambiar el estado de la remisión",
   );
 }
 

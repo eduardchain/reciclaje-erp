@@ -535,6 +535,65 @@ class InTransitResponse(BaseModel):
     totals: InTransitTotals
 
 
+# ------------------------------------------------------------------- saldo proyectado del proveedor
+
+class ProjectedDoubleEntry(BaseModel):
+    """Un pasa mano REGISTRADO del proveedor: lo que su liquidacion le restaria al saldo, a ese precio.
+
+    `linked` = esta amarrado a una remision NO anulada. Uno amarrado solo a una anulada cuenta como sin
+    amarrar: si su viaje se capturo de nuevo en otra remision, se cuenta dos veces (C2 de QA 2).
+    """
+    double_entry_id: UUID
+    number: int
+    date: CalendarDate
+    amount: Decimal
+    linked: bool
+
+    @field_serializer("amount")
+    def _number(self, value: Decimal) -> float:
+        return float(value)
+
+
+class ProjectedPreLiquidated(BaseModel):
+    amount: Decimal
+    count: int
+    unlinked_count: int
+    items: list[ProjectedDoubleEntry]
+
+    @field_serializer("amount")
+    def _number(self, value: Decimal) -> float:
+        return float(value)
+
+
+class ProjectedInTransit(BaseModel):
+    """Lo de `in_transit` para el proveedor, con su valor (la ruta exige `double_entries.view_values`)."""
+    amount: Decimal
+    kg: Decimal
+    kg_unvalued: Decimal
+    remissions: int
+    remissions_no_client: int
+    lines_no_weight: int
+
+    @field_serializer("amount", "kg", "kg_unvalued")
+    def _number(self, value: Decimal) -> float:
+        return float(value)
+
+
+class ProjectedBalanceResponse(BaseModel):
+    """Saldo proyectado = oficial − pre-liquidado − en camino, con el signo del estado de cuenta
+    (positivo = el tercero nos debe). Todo a hoy."""
+    third_party_id: UUID
+    as_of: CalendarDate
+    official_balance: Decimal
+    pre_liquidated: ProjectedPreLiquidated
+    in_transit: ProjectedInTransit
+    projected_balance: Decimal
+
+    @field_serializer("official_balance", "projected_balance")
+    def _number(self, value: Decimal) -> float:
+        return float(value)
+
+
 # ----------------------------------------------------------------------------- entrega D: Seguimiento
 
 class TrackingKgDifference(BaseModel):
@@ -600,16 +659,24 @@ class TrackingItem(BaseModel):
 
 
 class TrackingTotals(BaseModel):
-    """`billed_sales` («Facturado bodega») solo con `sales.view_prices`; `billed_double_entries`
+    """`billed_sales*` («Facturado bodega») solo con `sales.view_prices`; `billed_double_entries*`
     («Facturado pasa mano») solo con `double_entries.view_values`. Cada (documento, material) cuenta
-    una vez; incluyen documentos registrados y liquidados; el ultimo pactado no entra."""
+    una vez; el ultimo pactado no entra. `*_registered` es el pre-liquidado (documento registrado),
+    `*_liquidated` el liquidado, y el total sin sufijo es exactamente su suma."""
     rows: int
     kg: Decimal
     lines_no_weight: int
     billed_sales: Optional[Decimal] = None
+    billed_sales_registered: Optional[Decimal] = None
+    billed_sales_liquidated: Optional[Decimal] = None
     billed_double_entries: Optional[Decimal] = None
+    billed_double_entries_registered: Optional[Decimal] = None
+    billed_double_entries_liquidated: Optional[Decimal] = None
 
-    @field_serializer("kg", "billed_sales", "billed_double_entries")
+    @field_serializer(
+        "kg", "billed_sales", "billed_sales_registered", "billed_sales_liquidated",
+        "billed_double_entries", "billed_double_entries_registered", "billed_double_entries_liquidated",
+    )
     def _number(self, value: Optional[Decimal]) -> Optional[float]:
         return None if value is None else float(value)
 

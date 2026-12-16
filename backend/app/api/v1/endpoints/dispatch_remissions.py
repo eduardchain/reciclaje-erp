@@ -21,6 +21,7 @@ from app.models.double_entry import DoubleEntry
 from app.models.sale import Sale
 from app.models.user import User
 from app.schemas.dispatch_remission import (
+    ProjectedBalanceResponse,
     AttachSaleRequest,
     BillingCompanyCreate,
     BillingCompanyResponse,
@@ -81,6 +82,7 @@ VIEW = "dispatch_remissions.view"
 MANAGE = "dispatch_remissions.manage"
 ANNUL = "dispatch_remissions.annul"
 CONFIGURE = "dispatch_remissions.configure"
+PROJECTED_BALANCE = "dispatch_remissions.view_projected_balance"
 
 
 def _names(db: Session, rows: list[DispatchRemission]) -> dict:
@@ -312,6 +314,21 @@ def get_in_transit(
     if not with_values:
         totals.pop("value")
     return InTransitResponse(suppliers=suppliers, totals=InTransitTotals(**totals))
+
+
+@router.get("/projected-balance", response_model=ProjectedBalanceResponse)
+def get_projected_balance(
+    third_party_id: UUID = Query(...),
+    db: Session = Depends(get_db),
+    context=Depends(require_permission(PROJECTED_BALANCE, "double_entries.view_values")),
+):
+    """Saldo proyectado del proveedor para el estado de cuenta (pedido de Gustavo, 15-dic).
+
+    Exige el permiso propio Y `double_entries.view_values` (C3 de QA 2): la respuesta lleva montos de
+    compra de pasa mano y el valor en camino, que en el resto del sistema solo se ven con ese permiso.
+    No entra a `SCOPED_ENDPOINTS`: con alcance de recolector, 403.
+    """
+    return ProjectedBalanceResponse(**service.projected_balance(db, context["organization_id"], third_party_id))
 
 
 @router.get("/tracking", response_model=TrackingResponse, response_model_exclude_unset=True)

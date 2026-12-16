@@ -10,8 +10,12 @@ import { SuperuserGate } from "@/components/auth/SuperuserGate";
 import Dashboard from "@/pages/Dashboard";
 import Login from "@/pages/Login";
 import NotFound from "@/pages/NotFound";
-import { ROUTES } from "@/utils/constants";
+import NoScreensPage from "@/pages/NoScreensPage";
+import { firstNavPath, useVisibleNavItems } from "@/components/layout/Sidebar";
+import { DASHBOARD_PERMISSIONS, ROUTES } from "@/utils/constants";
 import { usePermissions } from "@/hooks/usePermissions";
+import { useOrgSettings } from "@/hooks/useOrgSettings";
+import { useAuthStore } from "@/stores/authStore";
 
 // Code-splitting: cada pagina se descarga on-demand al navegar.
 // Login/Dashboard/NotFound/Layout quedan eager (estan en el critical path).
@@ -148,14 +152,32 @@ function FP({ flag, permission, children }: { flag: string; permission: string |
   );
 }
 
-// Alcance de recolector (SAC, plan §8): su inicio es Entradas — el Dashboard
-// pide /reports/dashboard, fuera de su lista blanca. Sin alcance, el Dashboard
-// de siempre (espera al query de permisos, que el Sidebar ya pide).
+// Pantalla de inicio (`/`). Sigue al menu: quien tiene el permiso del Dashboard lo
+// ve; quien no, entra a la primera hoja que su menu le muestra (el Dashboard ya no
+// sale en su menu); y si no le queda ninguna, `NoScreensPage`. Orden (plan
+// dashboard-sin-reportes D4); todos los hooks van antes de cualquier return.
 function Home() {
-  const { collectorScope, isLoading } = usePermissions();
+  const { collectorScope, isLoading, hasAnyPermission } = usePermissions();
+  const { isLoading: settingsLoading } = useOrgSettings();
+  const organizationId = useAuthStore((s) => s.organizationId);
+  const navItems = useVisibleNavItems();
+
+  // 1. Permisos cargando: nada, como siempre (el Sidebar ya pide el query)
   if (isLoading) return null;
+  // 2. Alcance de recolector (SAC, plan §8): su inicio es Entradas — el Dashboard
+  // pide /reports/dashboard, fuera de su lista blanca
   if (collectorScope) return <Navigate to={ROUTES.INBOUND} replace />;
-  return <Dashboard />;
+  const first = firstNavPath(navItems);
+  // 3. Modo sistema (superusuario): primera hoja del menu de sistema
+  if (organizationId === "system") {
+    return first ? <Navigate to={first} replace /> : <NoScreensPage />;
+  }
+  // 4. Con el permiso del Dashboard: el Dashboard, sin esperar los ajustes de la org
+  if (hasAnyPermission(DASHBOARD_PERMISSIONS)) return <Dashboard />;
+  // 5. Sin el: espera los ajustes (los flags deciden que hojas ve) y va a la primera
+  if (settingsLoading) return null;
+  // 6. Sin ninguna hoja: aviso, sin redirigir (redirigir a `/` haria bucle)
+  return first ? <Navigate to={first} replace /> : <NoScreensPage />;
 }
 
 function App() {

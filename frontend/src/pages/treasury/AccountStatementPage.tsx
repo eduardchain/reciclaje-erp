@@ -26,6 +26,9 @@ import { exportAccountStatementPDF, type AccountStatementPdfFormat } from "@/uti
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { exportAccountStatementExcel } from "@/utils/excelExport";
 import { InTransitCard } from "@/components/dispatch-remissions/InTransitCard";
+import { ProjectedBalanceCard } from "@/components/dispatch-remissions/ProjectedBalanceCard";
+import { useProjectedBalance } from "@/hooks/useDispatchRemissions";
+import { hasProjectedContent, toProjectedExport } from "@/utils/projectedBalance";
 
 const PDF_FORMAT_STORAGE_KEY = "account_statement_pdf_format_v1";
 
@@ -254,6 +257,9 @@ export default function AccountStatementPage() {
     ?? selectedThirdParty?.current_balance ?? 0;
 
   const canExport = !!thirdPartyId && movements.length > 0;
+  // Saldo proyectado (pedido de Gustavo): la misma consulta que la tarjeta; sin bandera o permisos no pide nada.
+  const { data: projectedData } = useProjectedBalance(thirdPartyId || null);
+  const projected = projectedData && hasProjectedContent(projectedData) ? toProjectedExport(projectedData) : undefined;
 
   const buildExportData = () => ({
     thirdPartyName: selectedThirdParty?.name ?? "",
@@ -264,6 +270,7 @@ export default function AccountStatementPage() {
     totalCredit,
     openingBalance,
     viewMode: viewMode as "financial" | "operations",
+    projected,
     movements: movements.filter((m) => m.status !== "annulled" && m.status !== "cancelled").map((m) => ({
       movement_number: m.movement_number ?? "",
       date: m.date,
@@ -370,6 +377,9 @@ export default function AccountStatementPage() {
 
       {/* En camino (fase 3a): solo con la bandera de remisiones y `dispatch_remissions.view`; sin eso no pide nada */}
       {thirdPartyId && <InTransitCard supplierId={thirdPartyId} />}
+
+      {/* Saldo proyectado del proveedor (Daniel, 15-dic: arriba, bajo «En camino»): solo con la bandera, el permiso propio y view_values */}
+      {thirdPartyId && <ProjectedBalanceCard thirdPartyId={thirdPartyId} />}
 
       {/* Tabla de movimientos */}
       {thirdPartyId && (

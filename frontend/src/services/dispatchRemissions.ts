@@ -1,4 +1,5 @@
 import apiClient from "./api";
+import { num } from "@/types/willard-delivery";
 import type {
   BillingCompany,
   DeadFreight,
@@ -8,6 +9,7 @@ import type {
   DeliveryDestinationInput,
   DoubleEntryCandidate,
   InTransitResponse,
+  ProjectedBalance,
   NoRemissionInfo,
   NoRemissionReason,
   PairPricesResponse,
@@ -106,6 +108,28 @@ export const dispatchRemissionService = {
     (await apiClient.delete<Remission>(`${BASE}/${id}/double-entries/${doubleEntryId}`)).data,
 
   /** Valor en camino (fase 3a). Solo lectura; los kilos con `dispatch_remissions.view`, el valor con `double_entries.view_values`. */
+  /** Saldo proyectado del proveedor. Los montos se coercionan al entrar (#107). */
+  projectedBalance: async (thirdPartyId: string): Promise<ProjectedBalance> => {
+    const d = (await apiClient.get<ProjectedBalance>(`${BASE}/projected-balance`, {
+      params: { third_party_id: thirdPartyId },
+    })).data;
+    return {
+      ...d,
+      official_balance: num(d.official_balance),
+      projected_balance: num(d.projected_balance),
+      pre_liquidated: {
+        ...d.pre_liquidated,
+        amount: num(d.pre_liquidated.amount),
+        items: d.pre_liquidated.items.map((i) => ({ ...i, amount: num(i.amount) })),
+      },
+      in_transit: {
+        ...d.in_transit,
+        amount: num(d.in_transit.amount),
+        kg: num(d.in_transit.kg),
+        kg_unvalued: num(d.in_transit.kg_unvalued),
+      },
+    };
+  },
   inTransit: async (supplierId?: string): Promise<InTransitResponse> =>
     (await apiClient.get<InTransitResponse>(`${BASE}/in-transit`, { params: supplierId ? { supplier_id: supplierId } : {} })).data,
 

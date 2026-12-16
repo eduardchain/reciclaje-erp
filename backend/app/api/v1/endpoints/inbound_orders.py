@@ -183,6 +183,21 @@ def _enrich(
                 allocated_quantity=allocated_qty,
                 discrepancy=discrepancy,
                 is_control=line.material_id in control,
+                # Cobro del faltante v2 (plan D5/D1), a mano (trampa #95). Lo
+                # cobrado solo viaja si quien pide puede ver los cobros (sin
+                # alcance de recolector, como `shortage_charges`). El promedio
+                # sale de las asignaciones que el joinedload ya trajo: cero
+                # consultas nuevas (C4).
+                shortage_charge_quantity=(
+                    line.shortage_charge_quantity if ctx.get("show_shortage") else None
+                ),
+                shortage_charge_unit_price=(
+                    line.shortage_charge_unit_price if ctx.get("show_shortage") else None
+                ),
+                average_unit_price=(
+                    inbound_order_service.allocation_average_price(line.allocations)
+                    if is_purchase_type else None
+                ),
             )
         )
 
@@ -284,6 +299,7 @@ def _enrich(
         purchases=purchase_summaries,
         discrepancy_adjustments=ctx.get("discrepancies", {}).get(order.id, []),
         shortage_charges=ctx.get("shortage", {}).get(order.id, []),
+        shortage_charge_status=ctx.get("shortage_status", {}).get(order.id),
         live_shortage_cash=ctx.get("live_cash", {}).get(order.id, []),
         reviewed_by_name=names.get(order.reviewed_by),
         reviewed_at=order.reviewed_at,
@@ -326,8 +342,12 @@ def _enrich_one(
     # (empleados) fuera de su alcance (lista blanca de campos, #129). Sin
     # org_context (crear, editar) no se piden.
     if org_context is not None and scope_of(org_context) is None:
-        ctx["shortage"] = {
-            order.id: inbound_order_service.shortage_charges_batch(db, org_id, order.id)
+        batch = inbound_order_service.shortage_charges_batch(db, org_id, order.id)
+        ctx["shortage"] = {order.id: batch}
+        ctx["show_shortage"] = True
+        # v2 C3: si el cobro de la ultima liquidacion sigue vivo
+        ctx["shortage_status"] = {
+            order.id: inbound_order_service.shortage_charge_status(order, batch)
         }
         ctx["live_cash"] = {
             order.id: inbound_order_service.live_shortage_cash(db, org_id, order.id)
@@ -437,7 +457,11 @@ def _scoped_liquidation_payload(
 
     # Q-84 D6: con alcance no hay descuadre (9g), asi que no hay faltante que
     # cobrar; el rechazo explicito dice que hacer mejor que el de 9g.
-    if payload.shortage_charges:
+    # v2 D7: tambien los campos de cobro de una linea (fila 0 de §3)
+    if payload.shortage_charges or any(
+        line.charge_quantity is not None or line.charge_unit_price is not None
+        for line in payload.lines
+    ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Con tu usuario no se cobran faltantes: si la Entrada tiene faltante, la liquida SAC",
@@ -515,6 +539,8 @@ def list_inbound_orders(
     )
     kg_map = inbound_order_service.kg_deltas_by_movement(db, org_id, [o.id for o in orders])
     ctx = _page_context(db, org_id, list(orders))
+    # v2 D5: lo cobrado por material, como el detalle, solo sin alcance
+    ctx["show_shortage"] = scope_of(org_context) is None
     items = []
     for o in orders:
         movs = inbound_order_service.receipt_movements(db, org_id, o.id)

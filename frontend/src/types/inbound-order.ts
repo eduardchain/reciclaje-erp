@@ -105,6 +105,9 @@ export interface InboundLiquidateLine {
   /** D8: declaración explícita "este material no es de nadie" */
   unallocated_intentional?: boolean;
   allocations: InboundAllocationCreate[];
+  /** Cobro del faltante v2 (D2): cantidad y precio cobrados, los dos o ninguno */
+  charge_quantity?: number;
+  charge_unit_price?: number;
 }
 
 export interface InboundCollectorCommission {
@@ -284,6 +287,12 @@ export interface InboundOrderLineResponse {
   /** Documentos de control: material marcado `control_only`, leído AL
    *  MOMENTO. No se reparte ni se liquida. */
   is_control: boolean;
+  /** Cobro del faltante v2 (D5): lo cobrado en la última liquidación. Los
+   *  Decimal llegan como string: se leen con num(). */
+  shortage_charge_quantity?: number | string | null;
+  shortage_charge_unit_price?: number | string | null;
+  /** D1: promedio ponderado de las compras del material; null sin asignaciones */
+  average_unit_price?: number | string | null;
 }
 
 /** #93 D4: estado ÚNICO visible, columna-driven. registered=Registrada,
@@ -341,6 +350,8 @@ export interface InboundOrderResponse {
   /** Q-84 D8: cobros del faltante del último lote. Solo en una Entrada;
    *  vacío en el listado y para un usuario con alcance de recolector. */
   shortage_charges?: InboundShortageChargeResponse[];
+  /** v2 C3: "live" | "annulled" | null — si lo cobrado por material sigue vivo */
+  shortage_charge_status?: "live" | "annulled" | null;
   /** v1.6 C1: contado VIVO por persona, de todas las liquidaciones. Solo en una
    *  Entrada; vacío con alcance. `amount` llega como string (Decimal). */
   live_shortage_cash?: { third_party_id: string; amount: number | string }[];
