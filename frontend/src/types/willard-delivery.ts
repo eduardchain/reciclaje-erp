@@ -162,6 +162,8 @@ export interface WillardDeliveryLiquidate {
   taxes?: DocumentTaxCreate[];
   /** Descuento por pronto pago (solo `venta`). */
   prompt_payment?: { rate: number; amount: number };
+  /** Fecha de liquidación elegida (R1). La pantalla siempre la manda. */
+  liquidation_date?: string;
 }
 
 // Vista previa de facturación de un ABONO (plan v1.2 D3): POST /billing-preview.

@@ -57,6 +57,7 @@ from app.schemas.willard_delivery import (
     WillardDeliveryUpdate,
 )
 from app.utils.dates import business_today_noon
+from app.utils.liquidation_date import resolve_liquidation_date
 from app.utils.org_settings import get_org_setting
 from app.services.kg_ledger import (
     INTERSEDE_STAGES,
@@ -243,8 +244,10 @@ class WillardDeliveryService:
         """
         Aplica TODOS los efectos, en una sola transaccion (D14 de #93).
 
-        Un solo reloj para el evento entero (D21 de #93): `business_today_noon()`
-        fecha la venta derivada, los ajustes, los kg y los movimientos de dinero.
+        Un solo reloj para el evento entero (D21 de #93): la fecha ELEGIDA
+        (`data.liquidation_date`, plan-sac-fecha-liquidacion R1), o HOY si no
+        viene, fecha la venta derivada, los ajustes, los kg y los movimientos
+        de dinero. `liquidated_ts` sigue siendo el instante real del clic.
         """
         delivery = self._get_or_404(db, delivery_id, organization_id)
         # Hugo, demo 28-ago: en salidas no hay revisor — "esto funciona muy
@@ -256,6 +259,11 @@ class WillardDeliveryService:
         # ese paso, la liquidacion es la unica puerta antes de que se muevan kg y
         # pesos — la certificacion se mueve aqui, no se pierde.
         self._require_scale_weights(db, delivery)
+        # R1 (plan-sac-fecha-liquidacion): fecha de la Salida <= fecha <= hoy,
+        # 422 ANTES de cualquier escritura. Ausente = hoy, byte a byte.
+        liq_dt = resolve_liquidation_date(
+            data.liquidation_date, delivery.date, "la Salida"
+        )
 
         # Fail-fast ANTES de cualquier efecto: sin esto el 422 sale desde adentro
         # de la venta derivada ("El tercero no es cliente"), que es cierto pero no
@@ -270,7 +278,6 @@ class WillardDeliveryService:
             delivery.delivery_type,
             organization_id,
         )
-        liq_dt = business_today_noon()
 
         # Declaracion anticipada de locks (plan advisory-locks D4): la venta
         # numera una Sale (y sus movimientos al liquidar); el abono numera el
