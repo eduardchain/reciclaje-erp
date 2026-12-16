@@ -8,6 +8,8 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { PageHeader } from "@/components/shared/PageHeader";
+import { LiquidationDateField } from "@/components/shared/LiquidationDateField";
+import { docDayOf, liquidationDateProblem } from "@/utils/liquidationDate";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { SaleLink, ThirdPartyLink } from "@/components/shared/EntityLink";
@@ -71,6 +73,9 @@ function WillardDeliveryDetail() {
   // Plantilla: avisos de lo que no se pudo precargar y fila de pronto pago.
   const [templateWarnings, setTemplateWarnings] = useState<string[]>([]);
   const [promptPayment, setPromptPayment] = useState<PromptPaymentRow | null>(null);
+  // Fecha de liquidación (plan-sac-fecha-liquidacion D1): arranca vacía siempre
+  // y es obligatoria. La Salida no tiene borrador.
+  const [liquidationDate, setLiquidationDate] = useState("");
   const appliedFor = useRef<string | null>(null);
 
   // ⚠️ Todos los hooks ANTES del primer return condicional (#93 bloqueante a:
@@ -146,6 +151,11 @@ function WillardDeliveryDetail() {
   if (isLoading) return <div className="p-8 text-center text-slate-500">Cargando…</div>;
   if (!delivery) return <div className="p-8 text-center text-slate-500">Salida no encontrada</div>;
 
+  // Espejo de R1 (el servidor sigue siendo el árbitro): deshabilita «Liquidar».
+  const dateProblem = liquidationDateProblem(
+    liquidationDate, docDayOf(delivery.date), "la Salida",
+  );
+
   const liquidate = () =>
     liquidateMutation.mutate({
       id: delivery.id,
@@ -164,6 +174,8 @@ function WillardDeliveryDetail() {
         // propiedad directa (no spread condicional de claves dinámicas): TS sí
         // revisa la clave. undefined = el JSON la omite = byte a byte como antes.
         prompt_payment: isVenta ? buildPromptPaymentPayload(promptPayment, taxLineAmounts) : undefined,
+        // propiedad directa (#113): la pantalla siempre la manda (D1).
+        liquidation_date: liquidationDate,
       },
     });
 
@@ -177,7 +189,11 @@ function WillardDeliveryDetail() {
           hasPermission("sales.liquidate") && (
           <Button
             onClick={liquidate}
-            disabled={missingPrice || !taxesValid || ppProblems.length > 0 || liquidateMutation.isPending}
+            disabled={
+              !!dateProblem || missingPrice || !taxesValid || ppProblems.length > 0 ||
+              liquidateMutation.isPending
+            }
+            title={dateProblem ?? undefined}
           >
             <CheckCircle2 className="h-4 w-4 mr-2" /> Liquidar
           </Button>
@@ -365,12 +381,35 @@ function WillardDeliveryDetail() {
                 <SaleLink id={delivery.sale_id}>#{delivery.sale_number}</SaleLink>
               </div>
             )}
+            {delivery.liquidated_at && (
+              <div className="flex justify-between gap-3" data-testid="liquidation-date-row">
+                <span className="text-slate-500">Fecha de liquidación</span>
+                <span>{formatDate(delivery.liquidated_at)}</span>
+              </div>
+            )}
             {delivery.liquidated_ts && (
               <div className="flex justify-between gap-3">
-                <span className="text-slate-500">Liquidada</span>
+                <span className="text-slate-500">Registrada</span>
                 <span>{formatDateTime(delivery.liquidated_ts)}</span>
               </div>
             )}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Fecha de liquidación (plan-sac-fecha-liquidacion D1): obligatoria, con
+          el atajo a la fecha de la Salida. Antes de la tarjeta de impuestos. */}
+      {(delivery.status === "draft" || delivery.status === "reviewed") &&
+        hasPermission("sales.liquidate") && (
+        <Card>
+          <CardContent className="p-4">
+            <LiquidationDateField
+              value={liquidationDate}
+              onChange={setLiquidationDate}
+              docDate={delivery.date}
+              docLabel="la Salida"
+              disabled={liquidateMutation.isPending}
+            />
           </CardContent>
         </Card>
       )}
