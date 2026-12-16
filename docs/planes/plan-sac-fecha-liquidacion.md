@@ -595,7 +595,7 @@ Las filas del evento dentro de la BD no se ven por API. Eso lo garantiza la ruta
 | T-C10 | **Log**: trae actor, documento y las dos fechas, y no trae el cuerpo (`caplog`). |
 | T-C11 | **C12**: liquidar, revertir y mover la fecha de una compra (por ORM, simulando el dato previo a C1) a D−8. Re-fechar a D−10 da 422 con el texto que nombra la compra, y nada se escribe. A D−8 pasa. |
 | T-C12 | **`moved`**: la respuesta trae, por tabla, los ids movidos con la fecha vieja y la nueva, y coinciden con lo que se ve en la BD. |
-| T-C2b | **Objetivo distinto del documento** (adenda 1): Entrada y Salida, documento en D−12, re-fechadas a D−9. Solo se mueve la liquidación: `Purchase.date`, los movimientos de inventario de la compra, `order.date` y `delivery.date` quedan en D−12. |
+| T-C2b | **Objetivo distinto del documento** (adenda 1): Entrada y Salida (`venta` y `abono_material`), documento en D−12, re-fechadas a D−9. Cada familia del evento queda en D−9, no vacía. Solo se mueve la liquidación: `Purchase.date`, los movimientos de inventario de la compra, `order.date` y `delivery.date` quedan en D−12. Los pares (tabla, columna) de `moved` son exactamente los de §4.3. |
 | T-C13 | **Liquidada con fecha elegida** (C13): una Entrada liquidada con A a D−3 y una Salida venta liquidada con B a D−3 (las dos con documento en D−12) se re-fechan a D−12. `old_date` es D−3, la instantánea cambia solo en `moved`, T-C3 se cumple con el instante de su liquidación y, en la Salida, el resumen y el estado de cuenta de Willard. Demuestra que la ruta no supone «liquidada hoy». |
 
 `backend/tests/test_refechar_liquidaciones_script.py` (script con un fake del API que se porta como el backend; memoria `fake-mas-permisivo-que-backend`):
@@ -658,7 +658,11 @@ T-S5 suma dos filas: la venta de la Salida cambia `total_amount` (N3 → G2) y u
 | # | Defecto plantado | Debe caer (al menos) |
 |---|---|---|
 | PC22 (re-plantado) | También mueve `Purchase.date` | `test_c2b_entrada_objetivo_distinto_del_documento` |
-| PC22b | También mueve `delivery.date` | `test_c2b_salida_objetivo_distinto_del_documento` |
+| PC22b | También mueve `delivery.date` | `test_c2b_salida_objetivo_distinto_del_documento`, los dos casos (`venta` y `abono_material`) |
+| PC22c | En la Entrada, E3 (el contado) se fecha con `order.date` y no con el objetivo (R3 de QA 1) | `test_c2b_entrada_objetivo_distinto_del_documento` |
+| PC22d | En la Salida, S7 se fecha con `delivery.date` y no con el objetivo (R3 de QA 1) | `test_c2b_salida_objetivo_distinto_del_documento`, los dos casos |
+
+El hueco tiene dos caras, y las dos son invisibles con el objetivo en la fecha del documento: (a) mover algo que nace con esa fecha (PC22, PC22b); (b) dejar una familia en la fecha del documento y no en el objetivo (PC22c, PC22d). Refuerzos de T-C2b (R1, R2 de QA 1): la Salida se parametriza con `venta` y `abono_material`, y afirma en D−9 cada familia no vacía (S3 y S7 en la venta; S4, S5 y S7 en el abono). En los dos tests, el conjunto de pares (tabla, columna) de `moved` es EXACTAMENTE el que declara §4.3: `_assert_only_moved` no tumba PC22, porque la mutación reporta `purchases.date` en `moved` y diff == moved; el conjunto exacto cierra «también mueve X» para cualquier X que se reporte. Alcance del re-plantado y de las corridas (R4): solo PC22, PC22b, PC22c y PC22d, los 2 archivos de C y las 3 guardas, porque el delta solo agrega o endurece asserts: el diff de `backend/app` y `backend/scripts` es el mismo de la pasada 1c, y ningún otro test importa los dos archivos de C.
 
 **Gates de C:**
 - ruff y las tres guardas.
