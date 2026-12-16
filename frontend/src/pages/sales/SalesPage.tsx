@@ -37,6 +37,7 @@ import type { MetricCard } from "@/types/reports";
 import { exportSalePDF } from "@/utils/pdfExport";
 import { exportSalesDetailExcel } from "@/utils/excelExport";
 import { usePermissions } from "@/hooks/usePermissions";
+import { useOrgSettings } from "@/hooks/useOrgSettings";
 import { ThirdPartyLink } from "@/components/shared/EntityLink";
 import { saveScroll, useScrollRestoration } from "@/hooks/useScrollRestoration";
 
@@ -148,7 +149,14 @@ function ActionsCell({ sale }: { sale: SaleResponse }) {
   );
 }
 
-function getColumns(canViewPrices: boolean, canViewProfit: boolean, showCogs: boolean): ColumnDef<SaleResponse, unknown>[] {
+// `showRemission` = la org lleva el talonario de remisiones de SAC (#181). Sin la
+// bandera la columna no existe y la tabla queda como antes (Costa, Meta).
+function getColumns(
+  canViewPrices: boolean,
+  canViewProfit: boolean,
+  showCogs: boolean,
+  showRemission: boolean,
+): ColumnDef<SaleResponse, unknown>[] {
   return [
     {
       accessorKey: "sale_number",
@@ -161,6 +169,16 @@ function getColumns(canViewPrices: boolean, canViewProfit: boolean, showCogs: bo
       meta: { hideOnMobile: true },
       cell: ({ row }) => row.original.invoice_number || "—",
     },
+    ...(showRemission ? [
+      {
+        // `id` y no `accessorKey`: sin accesor la columna no ofrece orden. El backend no
+        // ordena por remisión (SORTABLE_COLUMNS de ventas) y volvería a la fecha sin avisar.
+        id: "remission_number",
+        header: "REMISIÓN",
+        meta: { hideOnMobile: true },
+        cell: ({ row }: { row: { original: SaleResponse } }) => row.original.remission_number || "—",
+      } as ColumnDef<SaleResponse, unknown>,
+    ] : []),
     {
       accessorKey: "date",
       header: "FECHA",
@@ -295,6 +313,8 @@ export default function SalesPage() {
   const { hasPermission } = usePermissions();
   const canViewPrices = hasPermission("sales.view_prices");
   const canViewProfit = hasPermission("sales.view_profit");
+  const { flagEnabled } = useOrgSettings();
+  const showRemission = flagEnabled("kg_ledger_enabled");
   const [searchParams, setSearchParams] = useSearchParams();
   const { dateFrom, dateTo, setDateFrom, setDateTo } = useDateFilter();
 
@@ -323,7 +343,10 @@ export default function SalesPage() {
   const sorting: SortingState = sortField ? [{ id: sortField, desc: sortDesc }] : [];
 
   const showCogs = dpFilter === "exclude" && dateField === "liquidated_at";
-  const columns = useMemo(() => getColumns(canViewPrices, canViewProfit, showCogs), [canViewPrices, canViewProfit, showCogs]);
+  const columns = useMemo(
+    () => getColumns(canViewPrices, canViewProfit, showCogs, showRemission),
+    [canViewPrices, canViewProfit, showCogs, showRemission],
+  );
 
   const setParam = (updates: Record<string, string | null>) => {
     setSearchParams((prev) => {
@@ -554,6 +577,7 @@ export default function SalesPage() {
           exportSalesDetailExcel(rows, {
             canViewPrices,
             canViewProfit,
+            showRemission,
             fileTag: warehouseId ? (cachedWarehouseName(queryClient, warehouseId) ?? "bodega-filtrada") : undefined,
           })
         }
@@ -573,6 +597,12 @@ export default function SalesPage() {
             description={s.lines.length > 0 ? s.lines.map((l) => `${l.material_code} ${formatWeight(l.quantity, l.material_unit)}`).join(" · ") : undefined}
             extras={
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                {showRemission && s.remission_number && (
+                  <span>
+                    <span className="text-slate-400">Rem:</span>{" "}
+                    <span className="font-medium text-slate-700">{s.remission_number}</span>
+                  </span>
+                )}
                 {canViewProfit && (
                   <span>
                     <span className="text-slate-400">Util:</span>{" "}
