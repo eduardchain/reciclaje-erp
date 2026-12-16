@@ -44,7 +44,9 @@ import {
   formatCurrency,
   formatCurrencyDecimals,
   formatDate,
+  formatDateTime,
   formatTime,
+  utcToLocalDateInput,
   formatWeight,
 } from "@/utils/formatters";
 import { buildRoute, ROUTES } from "@/utils/constants";
@@ -108,15 +110,58 @@ function InfoRow({ label, value, long = false }: { label: string; value: React.R
  * Sin nombre (la fila «Anulada» de la tarjeta de efectos) pinta solo
  * «fecha, hora», con el mismo bloque; sin nombre ni fecha, «—».
  */
-function AuditValue({ name, date, time }: { name?: string; date: string | null; time: string | null }) {
+function AuditValue({
+  name,
+  date,
+  time,
+  note,
+}: {
+  name?: string;
+  date: string | null;
+  time: string | null;
+  note?: React.ReactNode;
+}) {
   const when = [date, time].filter(Boolean).join(", ");
   if (!when) return <>{name ?? "—"}</>;
-  if (!name) return <span className="whitespace-nowrap">{when}</span>;
+  // `note` («(registrada el …)», solo en «Liquidada por») va DESPUÉS del
+  // bloque «fecha, hora» y fuera de él, tras un espacio normal (P2 de QA 1:
+  // dentro de ese bloque desbordaba la tarjeta a 390 y a 1440). Su propio
+  // «fecha, hora» trae el nowrap; «(registrada el» se parte como texto.
+  const tail = note ? <>{" "}{note}</> : null;
+  if (!name) return <><span className="whitespace-nowrap">{when}</span>{tail}</>;
   return (
     <>
-      {`${name}\u00A0·`} <span className="whitespace-nowrap">{when}</span>
+      {`${name}\u00A0·`} <span className="whitespace-nowrap">{when}</span>{tail}
     </>
   );
+}
+
+/**
+ * Hora de «Liquidada por» (plan-sac-fecha-liquidacion.md §1.6d). Con la fecha
+ * de liquidación elegida, el día de negocio y el clic pueden ser días
+ * distintos: «03/12/2026, 21:40» juntaría la fecha de uno con la hora del otro.
+ * Si los días LOCALES difieren se dice cuándo se registró; los dos lados pasan
+ * por `utcToLocalDateInput` (nunca `slice`): en una Willard `liquidated_at` es
+ * un instante y de noche su día UTC ya es el siguiente.
+ */
+function liquidatedWhen(
+  liquidatedAt: string | null | undefined,
+  liquidatedTs: string | null | undefined,
+): { date: string | null; time: string | null; note?: React.ReactNode } {
+  const date = liquidatedAt ? formatDate(liquidatedAt) : null;
+  if (!liquidatedTs) return { date, time: null };
+  if (liquidatedAt && utcToLocalDateInput(liquidatedAt) !== utcToLocalDateInput(liquidatedTs)) {
+    return {
+      date,
+      time: null,
+      note: (
+        <>
+          (registrada el <span className="whitespace-nowrap">{`${formatDateTime(liquidatedTs)})`}</span>
+        </>
+      ),
+    };
+  }
+  return { date, time: formatTime(liquidatedTs) };
 }
 
 const MAX_MATERIALS = 3;
@@ -640,8 +685,7 @@ export default function InboundDetailPage() {
                 value={
                   <AuditValue
                     name={order.liquidated_by_name}
-                    date={order.liquidated_at ? formatDate(order.liquidated_at) : null}
-                    time={order.liquidated_ts ? formatTime(order.liquidated_ts) : null}
+                    {...liquidatedWhen(order.liquidated_at, order.liquidated_ts)}
                   />
                 }
                 long

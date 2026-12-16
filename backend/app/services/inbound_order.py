@@ -16,7 +16,9 @@ descuadre pesado-repartido se ajusta al precio de referencia (D5-D7, SIEMPRE
 despues de las N compras — requisito de orden del pool), y la comision del
 recolector se causa UNA vez por entrada sobre lo pesado (D11). Todo el evento
 lleva EL MISMO dia de negocio: el de la liquidacion (D21 — las compras nacen
-con date = fecha de la Entrada pero TODO efecto aterriza en business_today).
+con date = fecha de la Entrada y TODO efecto aterriza en el dia de la
+liquidacion: el que eligio el usuario, o hoy si no viene;
+plan-sac-fecha-liquidacion.md).
 
 Reversa (D20): unliquidate revierte las N compras (helper compartido de
 purchase.py), anula ajustes de descuadre y comision, y vuelve a 'revisada'
@@ -40,7 +42,8 @@ from app.models.inbound_order import (
     InboundOrderLine,
     InboundOrderPurchase,
 )
-from app.utils.dates import business_today, business_today_noon
+from app.utils.dates import business_today
+from app.utils.liquidation_date import resolve_liquidation_date
 from app.models.inventory_adjustment import InventoryAdjustment
 from app.models.inventory_movement import InventoryMovement
 from app.models.kg_ledger import KgLedgerAccount, KgLedgerMovement
@@ -82,6 +85,11 @@ WORLD_LABELS = {
     "postconsumo": "Postconsumo baterias",
     "drosses": "Drosses",
 }
+
+
+def _day_of(value):
+    """Dia de una fecha de negocio (datetime a mediodia UTC o date)."""
+    return value.date() if isinstance(value, datetime) else value
 
 
 def _err(detail: str, code: int = status.HTTP_422_UNPROCESSABLE_ENTITY):
@@ -587,9 +595,11 @@ class InboundOrderService:
         transaccion — falla la compra 7 de 13 => ninguna queda (criterio 27).
 
         D21 — un solo reloj para todo el evento: liquidated_at de las N
-        compras, date de los ajustes, date de la comision y transaction_date
-        de todos los MCH llevan business_today(); las compras nacen con
-        date = fecha de la Entrada (su unico vinculo con el dia de captura).
+        compras, date de los ajustes, del cobro, de los contados y de la
+        comision, y transaction_date de todos los MCH llevan el dia de la
+        liquidacion; las compras nacen con date = fecha de la Entrada (su unico
+        vinculo con el dia de captura). Ese dia es `payload.liquidation_date`
+        (D1 de Daniel, validado por R1) o, si no viene, business_today().
 
         Re-liquidacion (tras unliquidate): sincroniza las compras registradas
         existentes con el reparto nuevo — mismo proveedor con las mismas
@@ -638,6 +648,12 @@ class InboundOrderService:
                     f"{code} es de control: no se reparte ni se liquida — "
                     "quitelo del reparto"
                 )
+
+        # Fecha de liquidacion (plan-sac-fecha-liquidacion.md, R1): se resuelve
+        # ANTES de cualquier escritura, asi un 422 no deja nada. Ausente = hoy.
+        liq_dt = resolve_liquidation_date(
+            payload.liquidation_date, order.date, "la Entrada"
+        )
 
         from app.services.inventory_adjustment import inventory_adjustment
         from app.services.purchase import purchase as purchase_service
@@ -1092,7 +1108,7 @@ class InboundOrderService:
 
         # ---------- Escritura (una transaccion, commit unico al final) ----------
         warnings: list[str] = []
-        liq_dt = business_today_noon()  # D21: el dia del evento, una sola vez
+        # D21: `liq_dt` (el dia del evento, una sola vez) ya se resolvio arriba
 
         # 1. Lineas nuevas (truncamiento) + reparto persistido en las lineas
         for pl, material in new_material_lines:
@@ -1212,8 +1228,16 @@ class InboundOrderService:
                 leftovers.append(existing_p)
                 existing_p = None
             if existing_p is not None:
-                if group_signature(allocs) != purchase_signature(existing_p):
+                # C1 (plan-sac-fecha-liquidacion.md §2.1): la compra reusada se
+                # alinea con la fecha de la Entrada, que se puede editar tras
+                # revertir. Sin esto, `purchase.liquidate` compara la fecha
+                # elegida contra la fecha VIEJA de la compra y el atajo «Usar
+                # fecha de la Entrada» da 422. Las lineas van siempre: asi los
+                # movimientos en transito se recrean con la fecha nueva.
+                same_day = _day_of(existing_p.date) == _day_of(order.date)
+                if group_signature(allocs) != purchase_signature(existing_p) or not same_day:
                     upd = PurchaseFullUpdate(
+                        date=order.date,
                         invoice_number=invoice,
                         lines=[
                             PurchaseLineCreate(
@@ -1280,7 +1304,8 @@ class InboundOrderService:
                 f"La compra #{leftover.purchase_number} salio del reparto y se cancelo"
             )
 
-        # 3. Liquidar las N compras (consecutivas, D21: liquidated_at = HOY).
+        # 3. Liquidar las N compras (consecutivas, D21: liquidated_at = el dia
+        # de la liquidacion — el elegido, o hoy si no viene).
         # Retenciones del proveedor (si las hay) entran por el MISMO camino de
         # #79: proveedor acreditado neto, entidad [Retenciones] X con el pasivo
         for slot, p in purchases_to_liquidate:
