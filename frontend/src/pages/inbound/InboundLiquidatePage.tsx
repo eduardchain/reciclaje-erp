@@ -11,6 +11,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { EntitySelect } from "@/components/shared/EntitySelect";
 import { MoneyInput } from "@/components/shared/MoneyInput";
+import { LiquidationDateField } from "@/components/shared/LiquidationDateField";
+import { docDayOf, liquidationDateProblem } from "@/utils/liquidationDate";
 import { CreateSupplierDialog } from "@/components/inbound/CreateSupplierDialog";
 import { CreatePersonDialog } from "@/components/inbound/CreatePersonDialog";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -649,6 +651,9 @@ export default function InboundLiquidatePage() {
 
   const [lines, setLines] = useState<LineState[]>([]);
   const [cols, setCols] = useState<PurchaseCol[]>([]);
+  // Fecha de liquidación (plan-sac-fecha-liquidacion.md §1.6a): arranca vacía
+  // SIEMPRE y NO va al borrador — revivirla sería ponerla sin que nadie la elija
+  const [liquidationDate, setLiquidationDate] = useState("");
   // QA C9: la consulta de la lista es asíncrona; al volver se mira la
   // columna VIGENTE, no la del momento del clic
   const colsRef = useRef<PurchaseCol[]>(cols);
@@ -1438,6 +1443,11 @@ export default function InboundLiquidatePage() {
     if (shortage.rows.some((r) => r.tpId)) problems.push(...chargeProblems(chargeViewsNow));
   }
 
+  // Fecha de liquidación (R1, espejo del servidor): obligatoria y entre la
+  // fecha de la Entrada y hoy. Va primero en la lista: es lo último del form.
+  const dateProblem = liquidationDateProblem(liquidationDate, docDayOf(order.date), "la Entrada");
+  if (dateProblem) problems.unshift(dateProblem);
+
   // Con alcance la comision no la arma la pantalla (fila 9): no bloquea.
   const collectorValid = scoped || !collectorEnabled || (!!collectorTpId && effCollectorAmount > 0);
   const canSubmit = problems.length === 0 && collectorValid && !liquidateOrder.isPending;
@@ -1522,6 +1532,9 @@ export default function InboundLiquidatePage() {
           purchase_taxes: taxBlocks.length > 0 ? taxBlocks : undefined,
           // Q-84: solo con faltante; ausente si no hay a quién cobrar
           shortage_charges: chargesForPayload.length > 0 ? chargesForPayload : undefined,
+          // Propiedad directa (no spread): TS revisa la clave. canSubmit ya
+          // exige que la fecha sirva.
+          liquidation_date: liquidationDate,
         },
       },
       {
@@ -2661,6 +2674,18 @@ export default function InboundLiquidatePage() {
           </CardContent>
         </Card>
       )}
+
+      <Card className="shadow-sm">
+        <CardContent className="pt-6">
+          <LiquidationDateField
+            value={liquidationDate}
+            onChange={setLiquidationDate}
+            docDate={order.date}
+            docLabel="la Entrada"
+            disabled={liquidateOrder.isPending}
+          />
+        </CardContent>
+      </Card>
 
       {problems.length > 0 && (
         <div className="rounded-md bg-red-50 border border-red-100 px-3 py-2 text-xs text-red-600 space-y-0.5">
