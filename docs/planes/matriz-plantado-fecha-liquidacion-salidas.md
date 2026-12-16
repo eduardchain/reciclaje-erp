@@ -94,3 +94,13 @@ Un defecto por escritor de la tabla B de §1.4, más los del cableado y la panta
 - **Golden no aplica, medido:** `grep -ci "inbound\|willard" backend/scripts/golden_capture.py` y `git diff --name-only bef8299 <sha> -- backend/app/services/reports.py`.
 - **Parity:** no aplica (sin migración).
 - **Suite completa:** diferida al checkpoint del deploy 19.
+
+## Adenda 1 (antes de plantar): R1 y R2 del veredicto de QA 2 (`20c01cfb…3eeb`)
+
+- **R1.** T-B4 queda parametrizado en `venta` y `abono_material`, cada uno con «anterior» (D−13) y «futura» (D+1). En los cuatro casos afirma el texto exacto, las seis tablas sin filas nuevas (`inventory_adjustments` incluida) y la Salida en `draft` sin `liquidated_at` ni `liquidated_ts`. Fila nueva:
+
+| # | Defecto plantado | Debe caer |
+|---|---|---|
+| P17 | el resolver solo en la rama `venta` (en el abono, `liq_dt = data.liquidation_date or business_today_noon()` sin validar) | ≥ T-B4 [abono_material-anterior], T-B4 [abono_material-futura] |
+
+- **R2.** T-B6 afirma también la fecha de los eventos `document_tax`, que siguen a `delivery.liquidated_at`. Por eso P10 cae también en T-B6. La predicción de P10 ya dice «≥», así que esa caída no se cuenta como sorpresa.
