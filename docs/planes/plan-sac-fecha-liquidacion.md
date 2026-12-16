@@ -1,6 +1,23 @@
 # Plan: SAC elige la fecha de liquidación en Entradas y Salidas de Plomo, y lo ya liquidado se re-fecha
 
-v1.0 · Eco Coder 1 · 15-dic-2026 · base develop `bef8299` · nivel **lógica** · sin migración
+v1.1 · Eco Coder 1 · 15-dic-2026 · base develop `bef8299` · nivel **lógica** · sin migración
+
+Cambios desde v1.0: las condiciones C1–C6 y las notas N1–N5 de QA 1 (veredicto `plan_v1.0_veredicto.md`, sha `01ad7129…91bb`), una por una:
+
+| Condición | Dónde quedó |
+|---|---|
+| C1 | §2.1, T-A11 y P13 |
+| C2 | §1.6c, DD1 y §4 |
+| C3 | DD3 |
+| C4 | §2.6 |
+| C5 | T-A6 |
+| C6 | P2b, PF6, P13 y §1.7 |
+| N1 | T-A5 |
+| N2 y N5 | §1.6d y E-A7 |
+| N3 | §1.5 |
+| N4 | T-A7 |
+
+El anexo no cambia: mismos tres sha.
 
 Pedido: Johana (15-dic, 21:30), «todo está saliendo con fecha del 15 de diciembre». Está cargando diciembre hacia atrás y esto la frena.
 Lo autorizó Daniel el 15-dic a las 21:40 con dos decisiones:
@@ -21,7 +38,9 @@ A y B se construyen en paralelo sobre este mismo plan. Lo que comparten (§1) se
 
 ## Decisiones para Daniel
 
-Las técnicas, con una sola respuesta razonable, las tomé yo y van declaradas en §1.6. Quedan dos abiertas, las dos del bloque C. **A y B no dependen de ninguna**: pueden construirse esta noche.
+Las técnicas, con una sola respuesta razonable, las tomé yo y van declaradas en §1.6. Quedan tres abiertas:
+- DD1 y DD2 son del bloque C. **A y B no dependen de ellas**.
+- DD3 (piso del corte) toca el anexo compartido, así que se decide **antes de que B copie el anexo**. A puede arrancar igual: la recomendada no cambia el anexo.
 
 ### DD1 — Cómo se re-fecha lo ya liquidado (bloque C)
 
@@ -29,8 +48,8 @@ Al escribir C aparecieron costos de D2 que no se veían cuando se decidió. El m
 
 | Opción | Qué hace | Qué cuesta |
 |---|---|---|
-| **1. Re-fechar en el lugar (recomendada)** | Una ruta nueva, solo SAC y solo con permiso de admin, cambia **solo las fechas** de una Entrada o Salida ya liquidada. Toca todas las filas del evento (la lista de §1.4) y no cambia montos, cantidades ni números. | Código nuevo de backend (nivel lógica, con su plantado), +1 día. Sale en el deploy 20, no en el 19. Es exacto por construcción: sin consecutivos nuevos, sin mover el promedio ni el P&L, sin anular y recrear pagos. |
-| **2. D2 tal como está** | **Entradas**: revertir y re-liquidar con su fecha, con el contado y el cobro del faltante anulados y recreados. **Salidas**: anular y registrar de nuevo. Es un script sobre el API que ya existe. | Sin código en `app/`. Las 4 Salidas y la venta derivada **toman número nuevo**, que rompe la numeración de Hugo con Willard. Pagos, contados y cobros salen anulados y con movimientos nuevos. El promedio hace ida y vuelta: centavos, y en materiales con stock negativo, líneas de sobreventa en el P&L. La **Venta #2 vuelve a calcular su costo** con el promedio de hoy, porque está ligada a Q-101 (PLO-PUR): el P&L de diciembre se mueve y hay que medirlo antes. Tarifas y fórmulas se releen: si cambiaron, el gate se detiene. Inventario a una fecha (§1.6 c): desde el día del script, el costo de esos materiales queda mal hasta su próximo movimiento. |
+| **1. Re-fechar en el lugar (recomendada)** | Una ruta nueva, solo SAC y solo con permiso de admin, cambia **solo las fechas** de una Entrada o Salida ya liquidada. Toca todas las filas del evento (la lista de §1.4) y no cambia montos, cantidades ni números. | Código nuevo de backend (nivel lógica, con su plantado), +1 día. Sale en el deploy 20, no en el 19. Conserva todos los números, no mueve el promedio vivo ni el P&L y no anula ni recrea pagos. **No es exacto en el inventario a una fecha**: al mover el `transaction_date` de los MCH, el costo unitario en un corte cambia igual que en A (§1.6c, en las dos direcciones). Los saldos de terceros y cuentas a una fecha sí quedan exactos. |
+| **2. D2 tal como está** | **Entradas**: revertir y re-liquidar con su fecha, con el contado y el cobro del faltante anulados y recreados. **Salidas**: anular y registrar de nuevo. Es un script sobre el API que ya existe. | Sin código en `app/`. Las 4 Salidas y la venta derivada **toman número nuevo**, que rompe la numeración de Hugo con Willard. Pagos, contados y cobros salen anulados y con movimientos nuevos. El promedio hace ida y vuelta: centavos, y en materiales con stock negativo, líneas de sobreventa en el P&L. La **Venta #2 vuelve a calcular su costo** con el promedio de hoy, porque está ligada a Q-101 (PLO-PUR): el P&L de diciembre se mueve y hay que medirlo antes. Tarifas y fórmulas se releen: si cambiaron, el gate se detiene. Inventario a una fecha (§1.6c): la reversa queda fechada el día del script y la re-liquidación en la fecha objetivo. Desde ese día, el corte toma el costo de la reversa, que no incluye la compra. Se corrige recién cuando ese material tiene un MCH con fecha igual o posterior, y no con «su próximo movimiento» cualquiera. |
 | **3. Mixto** | Las Entradas por D2 (conservan sus números de Entrada y de compra) y las Salidas en el lugar. | Junta el código nuevo de la opción 1 con los costos de las Entradas de la opción 2. No lo recomiendo: dos mecanismos para un mismo problema. |
 
 ### DD2 — Qué fecha se le pone a cada documento re-fechado (bloque C)
@@ -40,6 +59,23 @@ Al escribir C aparecieron costos de D2 que no se veían cuando se decidió. El m
 | **1. Por origen, y Johana mira la lista (recomendada)** | **Las 45 de la copia** (D-A de #173) llevan su fecha real de liquidación en la SAC archivada; está en el manifiesto del paso 2 (`fecha_liquidacion_real`). **Las 32 de Johana y las 4 Salidas** llevan la fecha del documento. El `--plan` imprime la lista con la fecha propuesta y de dónde sale, Johana la revisa, y cualquier fila se cambia con un CSV. | Johana revisa una lista una vez. |
 | **2. Todas a la fecha del documento** | Es lo mismo que haría el atajo de D1. | Las 45 pierden su fecha real, que sí conocemos. |
 | **3. Johana dicta cada fecha** | La fecha de cada documento la pone ella. | Lo más lento: 81 fechas a mano. |
+
+### DD3 — ¿La fecha puede caer antes del corte del 30-nov? (piso; toca el anexo)
+
+La SAC nueva abre con el balance al 30-nov que se concilió con Johana (#173). R1 deja elegir desde la fecha del documento. Si una Entrada o Salida tiene fecha ≤ 30-nov, la liquidación también puede caer en noviembre y **cambia el balance de apertura** en los cortes.
+
+Un documento así puede existir por dos caminos:
+- una Entrada pendiente que la copia pasó con fecha de noviembre, porque la regla fue por remisión (Q-96);
+- un documento nuevo registrado con fecha de noviembre.
+
+**Medición pedida al Coordinador, por GET en prod:**
+- Entradas no liquidadas y Salidas pendientes de la SAC `309faf92` con fecha ≤ 2026-11-30;
+- las fechas de documento de las 81 del bloque C.
+
+| Opción | Qué hace | Qué cuesta |
+|---|---|---|
+| **1. Sin piso en el deploy 19 (recomendada si la medición da 0)** | R1 queda como está. | La protección es de proceso, no de código. Un documento que se registre con fecha de noviembre se podría liquidar antes del corte. Si después aparecen documentos de noviembre, se le avisa a Johana cuáles son y el piso va en un ciclo propio. |
+| **2. Piso por organización ya (recomendada si la medición da más de 0)** | Un ajuste nuevo de la organización, `liquidation_floor_date`, que en SAC vale 2026-12-01; en las demás organizaciones no hay piso. R1 queda así: máx(fecha del documento, piso) ≤ fecha ≤ hoy, con un 422 propio que nombra el piso. | Cambia el anexo antes de que B lo copie, y suma unas horas a A y a B. El ajuste se agrega a `OrgSettingsPayload`, que es código compartido aunque nace apagado. Hay que escribir el ajuste en prod, una escritura con tu OK. Un documento de noviembre ya no se podría liquidar en su fecha, solo desde el 1-dic. |
 
 ---
 
@@ -128,6 +164,7 @@ Lo que no cambia en A: las compras **nacen** con `date = order.date` (línea 123
 - **El promedio vivo**: depende del **orden** en que se liquida, no de la fecha. Liquidar hoy con fecha 3-dic deja el mismo `current_average_cost` que liquidar hoy sin fecha.
 - **El costo de la venta derivada** se fija con el promedio de hoy (#64), con cualquier fecha.
 - Los consecutivos, `liquidated_by` y `liquidated_ts`.
+- **«Fondos insuficientes» del contado** (`purchase.py:706`) compara contra el saldo **vivo** de la cuenta, no contra el saldo a la fecha elegida. Un contado fechado atrás puede dejar la cuenta negativa en cortes intermedios. Pasa lo mismo en Costa desde #62.
 
 ### 1.6 Decisiones técnicas que tomé (declaradas)
 
@@ -139,16 +176,24 @@ Lo que no cambia en A: las compras **nacen** con `date = order.date` (línea 123
 **b. Re-liquidar (revertir y liquidar) también arranca vacío**, con el atajo solo a la fecha del documento. No hay atajo «usar la fecha de la liquidación anterior»: si Daniel lo quiere, es un agregado chico.
 
 **c. El costo del MCH, el mismo que Costa paga desde #62.**
-- El MCH de la liquidación queda con `transaction_date` en la fecha elegida, pero su `new_cost` es el promedio de hoy.
-- El inventario a una fecha (`_get_inventory_as_of`) elige el último MCH con `transaction_date ≤ corte`, ordenado por `transaction_date` y después `created_at`.
-- Por eso, en los cortes entre la fecha elegida y el próximo MCH de ese material, el costo unitario puede ser el de hoy y no el de ese día.
-- **Los saldos de terceros y de cuentas a una fecha sí quedan exactos**: van por `liquidated_at` y por `MoneyMovement.date`.
+- El MCH de la liquidación queda con `transaction_date` en la fecha elegida, pero su `new_cost` es el promedio del momento en que se liquida.
+- El inventario a una fecha (`_get_inventory_as_of`) elige el último MCH con `transaction_date ≤ corte`, en orden `transaction_date DESC, created_at DESC` (`reports.py:3190-3193`).
+- El costo de un corte se equivoca **en dos direcciones**:
+  - **Hacia atrás.** Un corte entre la fecha elegida y el siguiente MCH de ese material toma el promedio del momento de liquidar, que incluye lo que se liquidó antes con fechas posteriores.
+  - **Hacia adelante.** Si se carga hacia atrás, el MCH con la fecha más tardía se crea **primero**. Un corte posterior a esa fecha usa su `new_cost`, que no incluye lo que se liquidó después con fecha anterior. Ejemplo: E1 (10-dic) se liquida primero → MCH(10-dic, A1); después E2 (3-dic) → MCH(3-dic, A2), con las dos. Al 31-dic la cantidad incluye E1 y E2 y el costo es A1, distinto del vivo A2. Se corrige solo cuando ese material tiene un MCH con fecha igual o posterior al 10-dic.
+- **Consejo práctico para Johana (va en el mensaje de entrega):** liquidar en orden de fecha, de la más vieja a la más nueva, deja los cortes casi exactos. El script de C procesa en ese orden.
+- **Los saldos de terceros y de cuentas a una fecha sí quedan exactos**: van por `liquidated_at` y por `MoneyMovement.date`. El promedio vivo y el P&L tampoco cambian.
 - Arreglarlo exige reconstruir el promedio histórico. Es otro problema y no es de este ciclo.
 
 **d. Detalle de la Entrada.**
 - Hoy «Liquidada por X · 03/12/2026, 21:40» juntaría la fecha de negocio con la hora de **otro** día.
-- Si el día de `liquidated_ts` (local) es distinto de `liquidated_at`, se pinta «X · 03/12/2026 (registrada el 15/12/2026, 21:40)».
+- Si el día LOCAL de `liquidated_ts` es distinto del día LOCAL de `liquidated_at`, se pinta «X · 03/12/2026 (registrada el 15/12/2026, 21:40)».
+  - Los dos lados pasan por `utcToLocalDateInput`; nunca `slice(0, 10)`.
+  - En una Willard, `liquidated_at` es un instante (`willard_confirm_audit`), y un recorte lo daría falso entre las 19:00 y las 24:00 de Colombia (N2).
 - Si coinciden, queda como hoy.
+- Si `liquidated_at` llega nulo, también queda como hoy: solo la hora.
+  - Pasa en una Entrada liquidada sin ninguna compra. Es alcanzable: todas las líneas «sin proveedor», con solo el descuadre (`inbound_order.py:808`).
+  - En ese caso la fecha elegida no se ve en el detalle. Queda en los ajustes y en sus movimientos. Declarado (N5).
 - `AuditValue` solo lo usa ese archivo.
 
 **e. Detalle de la Salida.**
@@ -175,7 +220,10 @@ Lo que no cambia en A: las compras **nacen** con `date = order.date` (línea 123
 
 - Al integrar, git une dos altas idénticas sin conflicto.
 - **Si un bloque necesita cambiar uno de estos archivos**, avisa ANTES de editar. El cambio va a una versión del plan con su sha nuevo y el otro bloque lo copia.
-- **Las pruebas unitarias del helper y del componente las pone A** (`test_liquidation_date.py`); B prueba solo la integración.
+- **Las pruebas unitarias del anexo las pone A**; B prueba solo la integración.
+  - El helper de Python, en `backend/tests/test_liquidation_date.py` (T-A10).
+  - El espejo TS (`liquidationDateProblem`, `docDayOf`) no lo prueba un `.py`. Va con casos **U** ejecutados con `npx tsx` desde la evidencia, sin agregar infraestructura de test al repo (patrón #135/#136).
+  - Los casos U usan los mismos textos y bordes que T-A10: vacío, formato inválido, = fecha del documento, documento − 1, = hoy, hoy + 1, y `docDayOf` con una cadena de solo día y con un `BusinessDate` (mediodía UTC).
 
 ---
 
@@ -190,7 +238,15 @@ Lo que no cambia en A: las compras **nacen** con `date = order.date` (línea 123
   - Se actualizan el docstring de D21 (módulo y `liquidate`) y el comentario del paso 3 («D21: liquidated_at = HOY» pasa a ser «la fecha elegida, o hoy si no viene»).
   - `business_today_noon` sigue importado si otro sitio lo usa; si no, se quita.
 - Endpoint: sin cambios. `_scoped_liquidation_payload` usa `model_copy(update=…)`, que conserva `liquidation_date`. El usuario con alcance (Ingrid) también elige la fecha; T-A8 lo prueba.
-- `purchase.liquidate` vuelve a validar documento ≤ fecha ≤ hoy contra `purchase.date` = `order.date`: es redundante y coincide. No se toca.
+- **C1: la compra que se reusa al re-liquidar se alinea con la fecha de la Entrada.**
+  - `purchase.liquidate` vuelve a validar documento ≤ fecha ≤ hoy contra **`purchase.date`** (`purchase.py:497-505`).
+  - Una compra nueva nace con `order.date` (l.1239). La que se **reusa** en una re-liquidación conserva la fecha con la que nació: la re-sincronización por firma (l.1215-1231) no manda `date`.
+  - Tras revertir, la fecha de la Entrada es editable (l.2343-2345). Si Johana la mueve hacia atrás, el atajo pasa R1 y revienta en `purchase.liquidate` con un 422 que la pantalla no anticipa. Hoy es inalcanzable porque `liq_dt` = hoy.
+  - **Arreglo:** en la rama de reuso, la condición para llamar a `purchase_service.update` pasa a ser «la firma difiere **o** el día de `existing_p.date` ≠ el día de `order.date`».
+  - El `PurchaseFullUpdate` lleva siempre `date=order.date`, `invoice_number` y las `lines` del grupo: es el mismo camino *revert-and-reapply* de registrada (#8) que ya se usa cuando cambia la firma.
+  - Con `lines`, los movimientos de inventario en tránsito se recrean con la fecha nueva (`purchase.py:1457`). Sin `lines`, quedarían con la vieja: por eso van siempre.
+  - Solo por `from_inbound=True`, el mismo kwarg de #134. `purchase.py` no se toca.
+  - El arreglo vale en las dos direcciones: también si la fecha se mueve hacia adelante.
 
 ### 2.2 Pantalla
 
@@ -213,12 +269,13 @@ Escenario base: Entrada del día D−12 con dos compras (una de contado, con ret
 | T-A2 | **Fecha = la de la Entrada (D−12)**: cada escritor de la tabla A queda en D−12. Son ocho grupos: `liquidated_at` de las 2 compras, MCH `purchase_liquidation`, pago de contado, ajustes con su movimiento y su MCH (`adjustment_increase` e `inbound_discrepancy`), cobro, contado del faltante y comisión. `liquidated_ts` es el instante de hoy, no D−12. |
 | T-A3 | **Fecha intermedia (D−5)**: lo mismo con D−5. Distingue «la fecha elegida» de «la fecha de la Entrada». |
 | T-A4 | **Anterior a la Entrada (D−13)**: 422 con el texto exacto de §1.2. **Cero filas nuevas** en `purchases`, `money_movements`, `inventory_adjustments`, `inventory_movements`, `material_cost_history`, `purchase_retentions` y `document_taxes`; la Entrada sigue en `reviewed`. |
-| T-A5 | **Futura (D+1)**, con el reloj congelado en la franja (19:30 COL = 00:30 UTC del día siguiente; se parchea `business_today` en el módulo del helper, patrón #91): D+1 da 422 y D pasa. |
-| T-A6 | **Re-liquidar**: liquidar con D−5, revertir y re-liquidar con D−3. Todo lo vivo queda en D−3. La reversa (MCH `purchase_unliquidation`) queda en HOY. |
-| T-A7 | **Cortes**: balance a la fecha D−6, el proveedor sin la deuda y la entidad `[Retenciones]` sin su saldo. A D−5, con los dos. |
+| T-A5 | **Futura**, con el reloj REAL y sin congelarlo: D+1 = `business_today()` + 1 da 422 con el texto exacto y cero filas; D pasa. No se mezclan mecanismos de reloj (N1): si solo se parchea el helper, `purchase.py` y los validadores de los schemas siguen con el reloj real. La franja nocturna la cubren la guarda del reloj (`test_reloj_de_negocio.py`, que ve el helper porque usa `business_today`) y un caso unitario de T-A10 con `business_today` parcheado **solo** en el módulo del helper. |
+| T-A6 | **Re-liquidar** (C5): liquidar con D−5, revertir y re-liquidar con D−3 **sin contado** (con contado, los candados de #93 y #174 dan 422; eso ya tiene test). Tras revertir siguen **vivos** el contado de la compra y el del faltante: quedan como anticipo (#16/#63), fechados en D−5. Lo nuevo de la re-liquidación queda en D−3: compras, MCH, ajustes, cobro y comisión. La reversa (MCH `purchase_unliquidation`) queda en HOY. |
+| T-A7 | **Cortes** (N4): el Balance Detallado a D−6 no trae la deuda del proveedor, ni la entidad `[Retenciones]`, ni la `[Impuestos]` del IVA (fuente 6), y la cuenta del contado está sin el pago. A D−5 trae todo. Estado de cuenta del proveedor: el saldo corrido de la última fila == el saldo vivo (#55). |
 | T-A8 | **Usuario con alcance**: la fecha pasa por `model_copy` y las compras quedan con ella. |
 | T-A9 | **Lo que llega al usuario** (lección de #100/#112): la respuesta HTTP del POST y el GET de detalle traen `liquidated_at` = D−5 y `liquidated_ts` no nulo. |
-| T-A10 | Unitarios del helper (`test_liquidation_date.py`): los cuatro casos de §1.2 con los bordes incluidos, y el texto exacto. |
+| T-A10 | Unitarios del helper (`test_liquidation_date.py`): los cuatro casos de §1.2 con los dos bordes (= documento y = hoy), los textos exactos, y la franja con `business_today` parcheado en el módulo del helper. |
+| T-A11 | **C1**: liquidar, revertir, editar la fecha de la Entrada hacia **atrás** (PATCH) y re-liquidar con `liquidation_date` = la fecha nueva de la Entrada (el atajo). Da 200; la compra reusada tiene `date` = la nueva `order.date` y conserva su número, y sus movimientos de tránsito llevan la fecha nueva. Lo mismo con la fecha movida hacia **adelante**. |
 
 ### 2.4 e2e (Playwright, 1440 y 390, contra una copia `reciclaje_coder_1_fl`)
 
@@ -230,7 +287,7 @@ Escenario base: Entrada del día D−12 con dos compras (una de contado, con ret
 | E-A4 | Liquidar con fecha D−5: el POST interceptado lleva `liquidation_date`. Por BD, las compras y el pago quedan en D−5 |
 | E-A5 | Recargar con un borrador: el reparto vuelve y la fecha vuelve vacía |
 | E-A6 | Revertir y volver a Liquidar: la fecha arranca vacía |
-| E-A7 | El detalle muestra «(registrada el …)» cuando los días difieren |
+| E-A7 | Detalle (N2): con días distintos se ve «(registrada el …)»; con el mismo día, no. Una Entrada Willard confirmada entre las 19:00 y las 24:00 COL no lo muestra, porque sus dos lados son instantes del mismo día local. |
 
 ### 2.5 Plantado de A (matriz commiteada con este plan, antes de construir)
 
@@ -238,6 +295,7 @@ Escenario base: Entrada del día D−12 con dos compras (una de contado, con ret
 |---|---|---|
 | P1 | El helper sin el chequeo «anterior» | T-A4, T-A10 |
 | P2 | El helper sin el chequeo «futura» | T-A5, T-A10 |
+| P2b | El helper con `>=` en vez de `>` en «futura» (excluye hoy) | T-A5 (D pasa), T-A10 |
 | P3 | El helper con `<=` en vez de `<` en «anterior» (excluye el borde) | T-A2, T-A10 |
 | P4 | `purchase.liquidate(liquidation_date=business_today_noon())` | T-A2, T-A3 (compras, MCH, pago), T-A7, T-A9 |
 | P5 | Ajustes del descuadre con `business_today_noon()` | T-A2, T-A3 (ajustes y MCH) |
@@ -247,12 +305,16 @@ Escenario base: Entrada del día D−12 con dos compras (una de contado, con ret
 | P9 | `liquidated_ts = liq_dt` | T-A2 |
 | P10 | El schema sin el campo | T-A2 (422 de `extra="forbid"`) y todos los que lo mandan |
 | P11 | El alcance reconstruye el payload sin la fecha | T-A8 |
+| P13 | **C1**: la rama de reuso sin `date=order.date` (vuelve la condición de solo firma) | T-A11 (422 de `purchase.liquidate`) |
 | P12 | El resolver después del primer `db.add` (mover la llamada a la línea 1095 sin tocar nada más) | **No cae**: un 422 sin commit deja la transacción sin escribir. Predicción escrita: mutante equivalente. Lo que T-A4 sí cuida es que el 422 no deje nada. |
 | PF1 | La pantalla no manda `liquidation_date` | E-A4 |
 | PF2 | La fecha arranca con la de la Entrada | E-A1 |
 | PF3 | El borrador guarda la fecha | E-A5 |
 | PF4 | El atajo pone hoy | E-A2 |
 | PF5 | El problema de la fecha no entra a `problems` | E-A1 (botón habilitado) |
+| PF6 | «(registrada el …)» siempre, o nunca | E-A7 (los dos casos) |
+| PU1 | El espejo TS con `<=` en «anterior» | Caso U «= fecha del documento» |
+| PU2 | `docDayOf` con `slice(0, 10)` | Caso U de `docDayOf` con un instante de las 02:00 UTC, cuyo día local es el anterior. Con mediodía UTC no cae: predicción escrita. |
 
 Un defecto en una vía compartida cae de más («≥ estos», regla de #105/#111).
 
@@ -267,6 +329,14 @@ Un defecto en una vía compartida cae de más («≥ estos», regla de #105/#111
   ```
 
   más los importadores de esos archivos (memoria `dirigidas-grep-del-simbolo`), y la predicción del conteo escrita antes.
+- **C4: los tests que leen `frontend/`**, porque A agrega dos archivos al front. El comando también va en el log:
+
+  ```
+  grep -rl --include='*.py' frontend backend/tests
+  ```
+
+  En `bef8299` son 10 archivos: clave_sin_constante, dashboard_permiso_front_back, lead_debt_valuation, pdf_share_guard, purchase_retentions, reloj_de_negocio, sac_ajustes_0803, sac_ciclo_b, sac_impuestos_ventas y third_parties.
+- Casos U del espejo TS (§1.7), con `npx tsx`.
 - Plantado (§2.5) y e2e a 1440 y 390.
 - Golden: «no aplica», medido.
 - Parity: no aplica (sin migración).
@@ -320,13 +390,13 @@ Dirigidas por grep:
 grep -rlE "willard-deliveries|willard_delivery|WillardDeliveryLiquidate|liquidation_date" backend/tests
 ```
 
-más las tres guardas.
+más las tres guardas y, como B también agrega los archivos del anexo al front, `grep -rl --include='*.py' frontend backend/tests` (C4).
 
 ---
 
 ## 4. Bloque C — Re-fechado de lo ya liquidado (después del deploy 19)
 
-**Se detalla en v1.1, cuando Daniel decida DD1 y DD2.** Lo que vale para cualquier opción:
+**Se detalla en v1.2, cuando Daniel decida DD1 y DD2.** Lo que vale para cualquier opción:
 
 **Universo.** Medido por el Coordinador en prod con GET, en `~/sac-evidencia/2026-12-15/crisol-como-se-hace/07_salidas.log` y `08_entradas.log`:
 - 4 Salidas: Abono #1, #2, #3 y Venta #2, del 3–4 dic, liquidadas el 15;
@@ -334,6 +404,8 @@ más las tres guardas.
 - 45 Entradas liquidadas el 14-dic por la copia.
 
 El script las relee en `--leer` y **se detiene si el universo cambió**.
+
+**Orden.** Se procesa en orden de fecha objetivo, de la más vieja a la más nueva, para que los cortes de inventario queden lo más cerca posible (§1.6c, C2).
 
 **Forma.** `scripts/refechar_liquidaciones_sac.py` con `--leer`, `--plan`, `--aplicar`, `--retomar` y `--comparar`, como el cargador de tesorería:
 - credenciales solo por entorno;
