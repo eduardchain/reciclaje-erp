@@ -10,6 +10,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_serializer, model_validator
 
+from app.utils.dates import BusinessDate
+
 
 class FixedAssetCreate(BaseModel):
     """Crear un activo fijo."""
@@ -83,19 +85,35 @@ class FixedAssetUpdate(BaseModel):
 class FixedAssetDisposeRequest(BaseModel):
     """Solicitud para dar de baja un activo."""
     reason: str = Field(..., min_length=1, max_length=500)
+    event_date: Optional[BusinessDate] = Field(
+        None,
+        description=(
+            "Fecha del evento (plan-activos-fecha-evento). Ausente = HOY, el "
+            "camino de siempre. Con valor: no futura y no antes de "
+            "event_min_date del activo (422 que nombra el motivo)."
+        ),
+    )
 
 
 class FixedAssetSellRequest(BaseModel):
     """Vender un activo fijo (plan venta-activos-fijos).
 
     Contrapartida XOR: cuenta (entra dinero) o tercero (CxC — nos debe).
-    Sin campo de fecha: el evento es SIEMPRE hoy (anti back-dating, #62).
+    Fecha: `event_date`, o hoy si no viene (plan-activos-fecha-evento, D-1 = C).
     El precio no se restringe al valor en libros — la diferencia va al P&L.
     """
     sale_price: Decimal = Field(..., gt=0)
     account_id: Optional[UUID] = None
     third_party_id: Optional[UUID] = None
     notes: Optional[str] = Field(None, max_length=500)
+    event_date: Optional[BusinessDate] = Field(
+        None,
+        description=(
+            "Fecha del evento (plan-activos-fecha-evento). Ausente = HOY, el "
+            "camino de siempre. Con valor: no futura y no antes de "
+            "event_min_date del activo (422 que nombra el motivo)."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_sell(self):
@@ -117,7 +135,7 @@ class AssetRevaluationRequest(BaseModel):
     """Revalorizar un activo fijo (alza = mejora capitalizable / baja = recuperacion).
 
     Contrapartida XOR: cuenta (dinero sale/entra) o tercero (deuda a favor/en contra).
-    Sin campo de fecha: el evento es SIEMPRE hoy (anti back-dating, #62).
+    Fecha: `event_date`, o hoy si no viene (plan-activos-fecha-evento, D-1 = C).
     """
     revaluation_type: str = Field(..., pattern="^(increase|decrease)$")
     amount: Decimal = Field(..., gt=0)
@@ -125,6 +143,14 @@ class AssetRevaluationRequest(BaseModel):
     source_account_id: Optional[UUID] = None
     third_party_id: Optional[UUID] = None
     reason: Optional[str] = Field(None, max_length=500)
+    event_date: Optional[BusinessDate] = Field(
+        None,
+        description=(
+            "Fecha del evento (plan-activos-fecha-evento). Ausente = HOY, el "
+            "camino de siempre. Con valor: no futura y no antes de "
+            "event_min_date del activo (422 que nombra el motivo)."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_revaluation(self):
@@ -164,6 +190,9 @@ class AssetRevaluationResponse(BaseModel):
     is_active: bool
     annulled_at: Optional[datetime] = None
     annulled_reason: Optional[str] = None
+    # Fecha de negocio del evento = fecha de su movimiento (DT7). `applied_at`
+    # es el instante en que se registro
+    event_date: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
 
@@ -237,6 +266,11 @@ class FixedAssetResponse(BaseModel):
     remaining_months: int = 0
     depreciation_progress: float = 0.0
     revalued_total: float = 0.0  # Σ deltas firmados de revalorizaciones activas
+    # Fecha minima de un evento nuevo y su motivo (plan-activos-fecha-evento
+    # DT7): solo en el detalle (los 8 llamadores con depreciaciones) y si el
+    # activo admite eventos (active / fully_depreciated); si no, null
+    event_min_date: Optional[date] = None
+    event_min_reason: Optional[str] = None
     depreciations: List[AssetDepreciationResponse] = []
     revaluations: List[AssetRevaluationResponse] = []
     warnings: Optional[List[str]] = Field(None, description="Advertencias no bloqueantes")
