@@ -50,16 +50,30 @@ export function typedQuantity(source: TypedSource, line: TypedLine): number | nu
   return r.final == null ? null : r.final;
 }
 
+/**
+ * Factor elegido por línea (plan-sac-factor-en-traslados): SOLO las líneas que
+ * tienen opciones aparecen en el mapa, con lo que se ve en el selector (null = el
+ * defecto). Una línea fuera del mapa no manda la clave, y el servidor conserva lo
+ * escogido antes.
+ */
+export type OptionById = Record<string, string | null>;
+
 /** Líneas completas de la recepción (solo las ya digitadas). */
 export function receivePreviewLines(
   recvQty: Record<string, number>,
-  lines: TypedLine[]
+  lines: TypedLine[],
+  options: OptionById = {}
 ): TransferReceiveLine[] {
   const source: TypedSource = { kind: "receive", recvQty };
   const out: TransferReceiveLine[] = [];
   for (const ln of lines) {
     const typed = typedQuantity(source, ln);
-    if (typed != null) out.push({ transfer_line_id: ln.id, quantity_received: typed });
+    if (typed == null) continue;
+    out.push(
+      ln.id in options
+        ? { transfer_line_id: ln.id, quantity_received: typed, conversion_option: options[ln.id] }
+        : { transfer_line_id: ln.id, quantity_received: typed }
+    );
   }
   return out;
 }
@@ -67,7 +81,8 @@ export function receivePreviewLines(
 /** Líneas completas de la resolución: justificar, o corregir con cantidad final. */
 export function resolvePreviewLines(
   resolutions: Record<string, ResolutionDraft>,
-  heldLines: TypedLine[]
+  heldLines: TypedLine[],
+  options: OptionById = {}
 ): TransferResolveLine[] {
   const source: TypedSource = { kind: "resolve", resolutions };
   const out: TransferResolveLine[] = [];
@@ -75,11 +90,11 @@ export function resolvePreviewLines(
     const typed = typedQuantity(source, ln);
     const r = resolutions[ln.id];
     if (typed == null || !r) continue;
-    out.push(
+    const row: TransferResolveLine =
       r.resolution === "correct"
         ? { transfer_line_id: ln.id, resolution: "correct", final_quantity: typed }
-        : { transfer_line_id: ln.id, resolution: "justify" }
-    );
+        : { transfer_line_id: ln.id, resolution: "justify" };
+    out.push(ln.id in options ? { ...row, conversion_option: options[ln.id] } : row);
   }
   return out;
 }
@@ -94,9 +109,15 @@ const QTY_SCALE = 10_000; // las cantidades del traslado tienen 4 decimales
  */
 export function isFreshPreview(
   preview: TransferEffectsPreviewLine | undefined,
-  typed: number | null
+  typed: number | null,
+  expectedOption?: string | null
 ): boolean {
   if (preview == null || typed == null) return false;
+  // Factor (plan-sac-factor-en-traslados D5): una cifra de otro factor se ve
+  // igual de plausible que la buena. `undefined` = la línea no tiene opciones.
+  if (expectedOption !== undefined && (preview.conversion_option ?? null) !== expectedOption) {
+    return false;
+  }
   return Math.round(preview.effective_quantity * QTY_SCALE) === Math.round(typed * QTY_SCALE);
 }
 
@@ -114,7 +135,8 @@ export function isFreshPreview(
 export function previewTotalLines(
   lines: Pick<TransferLineResponse, "id" | "is_contributor">[],
   previewById: Record<string, TransferEffectsPreviewLine | undefined>,
-  typedById: Record<string, number | null>
+  typedById: Record<string, number | null>,
+  options: OptionById = {}
 ): TotalLine[] {
   return lines.map((ln) => {
     const preview = previewById[ln.id];
@@ -124,7 +146,8 @@ export function previewTotalLines(
       kg_lead_equivalent: null,
       maquila_amount: null,
     };
-    if (!isFreshPreview(preview, typedById[ln.id] ?? null) || preview == null) return pending;
+    if (!isFreshPreview(preview, typedById[ln.id] ?? null, options[ln.id]) || preview == null)
+      return pending;
     switch (preview.outcome) {
       case "emits":
         if (preview.kg_lead_equivalent == null) return pending; // bloqueada por la accion
@@ -161,9 +184,22 @@ export function previewTotalLines(
 export function previewTotals(
   lines: Pick<TransferLineResponse, "id" | "is_contributor">[],
   previewById: Record<string, TransferEffectsPreviewLine | undefined>,
-  typedById: Record<string, number | null>
+  typedById: Record<string, number | null>,
+  options: OptionById = {}
 ) {
-  return transferTotals(previewTotalLines(lines, previewById, typedById));
+  return transferTotals(previewTotalLines(lines, previewById, typedById, options));
+}
+
+/** Opciones de factor de una línea, del snapshot congelado (D6), con los
+ * porcentajes coercionados (el Decimal llega como string). [] sin opciones. */
+export function lineFactorOptions(
+  line: Pick<TransferLineResponse, "factor_choices">
+): { value: string | null; label: string; pct: number }[] {
+  return (line.factor_choices ?? []).map((c) => ({
+    value: c.value ?? null,
+    label: c.label,
+    pct: num(c.lead_percentage),
+  }));
 }
 
 // `0,58 × 100` da 57,99999999999999 y `0,07 × 100` da 7,000000000000001 en JS:
@@ -228,10 +264,11 @@ export function previewLineMessage(
   preview: TransferEffectsPreviewLine | undefined,
   typed: number | null,
   kind: PreviewKind,
-  failed = false
+  failed = false,
+  expectedOption?: string | null
 ): PreviewMessage | null {
   if (typed == null) return null;
-  if (!isFreshPreview(preview, typed) || preview == null) {
+  if (!isFreshPreview(preview, typed, expectedOption) || preview == null) {
     return failed ? null : { tone: "pending", text: PREVIEW_PENDING_TEXT };
   }
   const verb = kind === "receive" ? "confirmar" : "resolver";
@@ -244,7 +281,8 @@ export function previewLineMessage(
         tone: "ok",
         text:
           `Al ${verb}: ${formatWeight(preview.kg_lead_equivalent, "kg")} de plomo ` +
-          `(× ${factorText(preview.formula_type, preview.lead_factor)}) · maquila ${maquila}`,
+          `(× ${factorText(preview.formula_type, preview.lead_factor)}) · maquila ${maquila}` +
+          (preview.converts_to_lingote ? " · entra como lingote" : ""),
       };
     }
     case "held": {

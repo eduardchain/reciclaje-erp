@@ -3,6 +3,8 @@
 export interface TransferLineCreate {
   material_id: string;
   quantity_dispatched: number;
+  /** Factor escogido (plan-sac-factor-en-traslados): nombre de la alternativa; null = el defecto */
+  conversion_option?: string | null;
 }
 
 export interface TransferDispatchCreate {
@@ -23,6 +25,8 @@ export interface TransferRemissionUpdate {
 export interface TransferReceiveLine {
   transfer_line_id: string;
   quantity_received: number;
+  /** Clave ausente = conserva lo escogido al despachar; null = el defecto */
+  conversion_option?: string | null;
 }
 
 export interface TransferReceiveRequest {
@@ -35,6 +39,8 @@ export interface TransferResolveLine {
   transfer_line_id: string;
   resolution: "justify" | "correct";
   final_quantity?: number;
+  /** Clave ausente = conserva lo escogido antes; null = el defecto */
+  conversion_option?: string | null;
 }
 
 export interface TransferResolveRequest {
@@ -77,6 +83,10 @@ export interface TransferEffectsPreviewLine {
   lead_factor: number | null;
   kg_lead_equivalent: number | null;
   maquila_amount: number | null;
+  /** Factor con que se calculó (null = el defecto): la cifra se pinta solo si es el elegido */
+  conversion_option: string | null;
+  /** La acción real convertirá la línea a lingote (traslado a planta; plan del lingote §10) */
+  converts_to_lingote: boolean;
 }
 
 export interface TransferEffectsPreview {
@@ -107,6 +117,26 @@ export interface TransferLineResponse {
   discrepancy_task_id?: string | null;
   effects_emitted: boolean;
   variance_pct?: number | null;
+  /** Factor escogido, derivado del snapshot congelado: null = el defecto */
+  conversion_option?: string | null;
+  /** Decimal del backend (string): coercionar con num() al usarlo */
+  lead_factor_applied?: number | string | null;
+  /** Opciones del snapshot congelado al despachar; [] sin alternativas */
+  factor_choices?: TransferFactorChoice[];
+  /** Conversión a lingote de la línea (solo en el detalle; plan del lingote O3) */
+  transformation_id?: string | null;
+  transformation_number?: number | null;
+  transformation_status?: string | null;
+  lingote_quantity?: number | string | null;
+  lingote_material_code?: string | null;
+}
+
+export interface TransferFactorChoice {
+  /** null = el defecto */
+  value: string | null;
+  label: string;
+  /** Decimal del backend (string): coercionar con num() */
+  lead_percentage: number | string;
 }
 
 export interface TransferResponse {

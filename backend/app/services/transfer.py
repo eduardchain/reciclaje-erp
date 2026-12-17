@@ -18,13 +18,13 @@ se gatea INLINE con internal_maquila_enabled (get_org_setting).
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select, text
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.utils.advisory_locks import next_number, lock_sequences
 from app.models.exception_task import DiscrepancyTask
@@ -33,6 +33,10 @@ from app.models.inventory_movement import InventoryMovement
 from app.models.kg_ledger import KgLedgerAccount, KgLedgerMovement
 from app.services.kg_ledger import add_kg_movement
 from app.models.material import Material
+from app.models.material_transformation import (
+    MaterialTransformation,
+    MaterialTransformationLine,
+)
 from app.models.money_movement import MoneyMovement
 from app.models.service_tariff import ServiceTariff
 from app.models.transfer import Transfer, TransferLine
@@ -40,6 +44,7 @@ from app.models.user import User
 from app.models.warehouse import Warehouse
 from app.schemas.inventory_adjustment import DecreaseCreate, IncreaseCreate
 from app.services.remission_book import duplicate_remission_warning
+from app.services.lead_factor import LeadFactorMessages, resolve_lead_factor
 from app.schemas.transfer import (
     TransferDispatchCreate,
     TransferReceivePreviewRequest,
@@ -55,6 +60,18 @@ logger = logging.getLogger(__name__)
 MAQUILA_TARIFF_CODE = "maquila_intersede_cv_jm"
 MAQUILA_CATEGORY_NAME = "Maquila Intersede"
 KG_SOURCE_TYPE = "intersede_send"
+# plan-sac-lingote-al-recibir §2b (C3): la escala de `inventory_movements.quantity`
+# (Numeric(10,3)). HALF_UP es como Postgres redondea un numeric al guardarlo, asi
+# que la fuente de la conversion redondea igual que el movimiento fisico que el
+# traslado ya escribio con esa misma cantidad.
+LINGOTE_Q = Decimal("0.001")
+
+# C13 de QA 1: el traslado no tiene un campo para elegir el lingote, asi que su
+# 422 de «mas de un crudo» dice donde se arregla, no a que campo mandarlo.
+LINGOTE_MANY_REMEDY = (
+    "Deje un solo material marcado como plomo crudo en Config → Materiales (kg): "
+    "el traslado a planta convierte la materia prima a ese lingote."
+)
 
 
 def validate_not_transit_warehouse(
@@ -160,13 +177,23 @@ def _factor_from_snapshot(snapshot: dict) -> tuple[str, Decimal]:
 
     `battery_to_lead`: kg de plomo por UNIDAD; `drosses_to_lead`: fraccion.
     Cualquier otro tipo → 400 (igual que antes del refactor).
+
+    plan-sac-factor-en-traslados D2: es la UNICA fuente del factor de una
+    linea. En `drosses_to_lead` manda `applied` (el factor escogido, que solo
+    existe si la formula congelada tiene alternativas); sin el, el defecto.
+    Una linea despachada antes del cambio no tiene `applied` y da el defecto,
+    que es lo que emitio.
     """
     params = snapshot.get("parameters") or {}
     ftype = snapshot.get("formula_type")
     if ftype == "battery_to_lead":
         factor = Decimal(str(params["kg_lead_per_unit"]))
     elif ftype == "drosses_to_lead":
-        factor = Decimal(str(params["lead_percentage"]))
+        applied = snapshot.get("applied") or {}
+        pct = applied.get("lead_percentage")
+        if pct is None:
+            pct = params["lead_percentage"]
+        factor = Decimal(str(pct))
     else:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -209,16 +236,92 @@ def kg_from_snapshot(snapshot: dict, qty: Decimal) -> tuple[str, Decimal, Decima
     return ftype, factor, (qty * factor).quantize(KG_Q)
 
 
+# Textos del 422 del factor en traslados (plan-sac-factor-en-traslados D3/D4)
+_TRASLADO_FACTOR_MESSAGES = LeadFactorMessages(
+    not_drosses=(
+        "{code} no tiene factores de conversión que escoger "
+        "(solo los materiales en kg los tienen)"
+    ),
+    no_alternatives=(
+        "{code} no tiene factores de conversión alternativos — "
+        "trasládelo sin escoger factor"
+    ),
+    unknown="El factor «{option}» no está en la lista de {code} — opciones: {options}",
+)
+
+
+def snapshot_with_option(snapshot: dict, option: Optional[str], material_code: str) -> dict:
+    """Snapshot NUEVO con el factor escogido (D2/D4). No toca el original.
+
+    Las opciones salen del snapshot congelado, nunca de la formula vigente
+    (E7). `option` None = el defecto. Sin alternativas y sin opcion, el dict
+    queda con las mismas claves de siempre (sin `applied`)."""
+    _pct, _stored, applied = resolve_lead_factor(
+        snapshot.get("formula_type"), snapshot.get("parameters"),
+        material_code, option, _TRASLADO_FACTOR_MESSAGES,
+    )
+    new = {k: v for k, v in snapshot.items() if k != "applied"}
+    if applied is not None:
+        new["applied"] = applied
+    return new
+
+
+def conversion_option_of(snapshot: Optional[dict]) -> Optional[str]:
+    """Contrato de #140 derivado del snapshot (D2, N2 de QA 2): None = el
+    defecto (o sin `applied`); si no, el nombre canonico de la alternativa.
+    Comparacion exacta: `applied` siempre se escribe con el nombre canonico."""
+    if not snapshot:
+        return None
+    applied = snapshot.get("applied")
+    if not applied:
+        return None
+    if applied.get("label") == (snapshot.get("parameters") or {}).get("label"):
+        return None
+    return applied.get("label")
+
+
+def factor_choices_of(snapshot: Optional[dict]) -> list[dict]:
+    """Opciones de factor del snapshot CONGELADO (D6). [] sin alternativas."""
+    if not snapshot or snapshot.get("formula_type") != "drosses_to_lead":
+        return []
+    params = snapshot.get("parameters") or {}
+    alternatives = params.get("alternatives") or []
+    if not alternatives:
+        return []
+    return [
+        {"value": None, "label": params.get("label") or "Por defecto",
+         "lead_percentage": params.get("lead_percentage")},
+    ] + [
+        {"value": a["label"], "label": a["label"], "lead_percentage": a["lead_percentage"]}
+        for a in alternatives
+    ]
+
+
+def lead_factor_applied_of(snapshot: Optional[dict]) -> Optional[Decimal]:
+    """Factor de plomo que usa la linea (`drosses_to_lead`), por la misma
+    funcion que la emision. None en baterias o sin snapshot."""
+    if not snapshot or snapshot.get("formula_type") != "drosses_to_lead":
+        return None
+    return _factor_from_snapshot(snapshot)[1]
+
+
 def compute_line_effects(
     line: TransferLine,
     effective_qty: Decimal,
     tariff: Optional[ServiceTariff],
     maquila_on: bool,
+    snapshot: Optional[dict] = None,
 ) -> LineEffects:
-    """La regla de kg y maquila de UNA linea. No toca la sesion."""
+    """La regla de kg y maquila de UNA linea. No toca la sesion.
+
+    `snapshot` (plan-sac-factor-en-traslados D5): la vista previa pasa el
+    snapshot con el factor digitado SIN reasignarlo a la linea (el autoflush
+    lo escribiria). Sin el, se lee el de la linea, como siempre.
+    """
     if not line.is_contributor:
         return LineEffects(outcome="not_contributor")
-    snapshot = line.conversion_formula_snapshot
+    if snapshot is None:
+        snapshot = line.conversion_formula_snapshot
     if not snapshot:
         return LineEffects(outcome="formula_missing")
     ftype, factor, kg = kg_from_snapshot(snapshot, effective_qty)
@@ -246,12 +349,52 @@ class PreviewLine:
     lead_factor: Optional[Decimal] = None
     kg_lead_equivalent: Optional[Decimal] = None
     maquila_amount: Optional[Decimal] = None
+    # D5: la opcion con que se calculo (None = defecto). La pantalla pinta la
+    # cifra solo si coincide con lo digitado.
+    conversion_option: Optional[str] = None
+
+    # plan-sac-lingote-al-recibir §10: la accion real convertira esta linea a
+    # lingote (misma regla que `_emit_line_effects`: planta, C8, kg > 0).
+    converts_to_lingote: bool = False
 
 
 @dataclass(frozen=True)
 class PreviewResult:
     blocked_reason: Optional[str]
     lines: list[PreviewLine]
+
+
+def lingote_quantities(
+    effective_qty: Decimal, kg: Decimal, same_unit: bool
+) -> tuple[Decimal, Decimal, Decimal]:
+    """(fuente, lingote, merma) de una conversion a lingote (§2b, C3).
+
+    fuente y lingote a 0,001 con HALF_UP; merma = fuente − lingote solo si la
+    materia prima esta en la misma unidad que el lingote (kg→kg). Con cambio de
+    unidad (baterias: unidad→kg) la merma es 0, que es lo que exige el motor de
+    transformaciones. La diferencia entre el libro kg (4 decimales) y el lingote
+    es como mucho 0,0005 kg por linea."""
+    source_q = effective_qty.quantize(LINGOTE_Q, rounding=ROUND_HALF_UP)
+    lingote_q = kg.quantize(LINGOTE_Q, rounding=ROUND_HALF_UP)
+    waste_q = (source_q - lingote_q) if same_unit else Decimal("0")
+    return source_q, lingote_q, waste_q
+
+
+@dataclass(frozen=True)
+class LingoteResult:
+    """Lo que dejo una conversion a lingote, en valores PLANOS (C4: la vista
+    previa de la conversion unica arma su respuesta antes del rollback)."""
+    transformation_id: UUID
+    transformation_number: int
+    source_quantity: Decimal
+    lingote_quantity: Decimal
+    waste_quantity: Decimal
+    source_value: Decimal
+    lingote_unit_cost: Decimal
+    cost_adjustment: Decimal
+    origin_negative: bool
+    origin_stock: Decimal
+    zero_cost: bool
 
 
 class TransferService:
@@ -302,6 +445,44 @@ class TransferService:
         dispatch_date = data.dispatch_date or self._today_noon()
         self._validate_not_future(dispatch_date, "fecha de despacho")
 
+        # Formulas vigentes en batch (snapshot AL DESPACHO, E7)
+        material_ids = [ln.material_id for ln in data.lines]
+        wanted = set(material_ids)
+        formulas = {
+            f.material_id: f
+            for f in material_conversion_formula.get_current(db, organization_id)
+            if f.material_id in wanted
+        }
+
+        # plan-sac-factor-en-traslados D4: el snapshot de cada linea, con el
+        # factor escogido, se resuelve ANTES de la primera escritura — un 422
+        # en la 2.a linea no deja nada hecho.
+        snapshots: list[Optional[dict]] = []
+        for line_in in data.lines:
+            material = self._validate_material(db, line_in.material_id, organization_id)
+            formula = formulas.get(material.id)
+            snapshot = None
+            if formula is not None:
+                snapshot = {
+                    "formula_id": str(formula.id),
+                    "formula_type": formula.formula_type,
+                    "parameters": formula.parameters,
+                }
+            chose = line_in.conversion_option is not None
+            if chose and not (formula is not None and crosses_sede):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"{material.code}: este traslado no genera plomo — no escoja factor",
+                )
+            if snapshot is not None and crosses_sede:
+                # Solo la linea aportante lleva factor. Con alternativas, `applied`
+                # queda siempre (el defecto si no se escogio); sin ellas, y en un
+                # traslado intra-sede, el snapshot de siempre.
+                snapshot = snapshot_with_option(
+                    snapshot, line_in.conversion_option, material.code
+                )
+            snapshots.append(snapshot)
+
         transfer = Transfer(
             organization_id=organization_id,
             transfer_number=self._generate_transfer_number(db, organization_id),
@@ -328,16 +509,7 @@ class TransferService:
         if dup:
             warnings.append(dup)
 
-        # Formulas vigentes en batch (snapshot AL DESPACHO, E7)
-        material_ids = [ln.material_id for ln in data.lines]
-        wanted = set(material_ids)
-        formulas = {
-            f.material_id: f
-            for f in material_conversion_formula.get_current(db, organization_id)
-            if f.material_id in wanted
-        }
-
-        for line_in in data.lines:
+        for line_in, snapshot in zip(data.lines, snapshots):
             material = self._validate_material(db, line_in.material_id, organization_id)
             qty = line_in.quantity_dispatched
 
@@ -352,13 +524,6 @@ class TransferService:
                 )
 
             formula = formulas.get(material.id)
-            snapshot = None
-            if formula is not None:
-                snapshot = {
-                    "formula_id": str(formula.id),
-                    "formula_type": formula.formula_type,
-                    "parameters": formula.parameters,
-                }
 
             line = TransferLine(
                 organization_id=organization_id,
@@ -436,6 +601,10 @@ class TransferService:
                 detail="La recepción debe incluir todas las líneas del traslado (recepción parcial no soportada)",
             )
 
+        # plan-sac-factor-en-traslados C2: el factor escogido se aplica ANTES
+        # de cualquier lectura de efectos (precondiciones, kg, maquila).
+        self._apply_conversion_options(db, data.lines, lines_by_id, held=False)
+
         # Precondiciones fail-fast (mayor-19): 400 legible ANTES de tocar nada
         contributor_lines = [ln for ln in transfer.lines if ln.is_contributor]
         maquila_on, kg_account, tariff = self._effect_inputs(
@@ -443,16 +612,24 @@ class TransferService:
         )
 
         tolerance = self._tolerance(db, organization_id)
+        # plan-sac-lingote-al-recibir §3: el lingote destino se resuelve ANTES de
+        # escribir (422 si hay 0 o mas de 1 crudo), solo si alguna linea puede
+        # convertir. None = el traslado no convierte (no va a planta, O4, C8).
+        lingote = self._lingote_target(db, transfer, organization_id)
 
         # Declaracion anticipada de locks (plan advisory-locks D4): la recepcion
         # numera ajustes (merma) y movimientos (par de maquila) — por linea, en
-        # ese orden, que es el INVERSO del canonico. Tomandolos aqui en orden
-        # canonico, las adquisiciones de abajo son re-entrantes y ningun otro
-        # flujo (p. ej. una Entrada liquidando con pago inmediato) puede
-        # esperarnos en cruz.
-        lock_sequences(db, organization_id, "movement_number", "adjustment_number")
+        # ese orden, que es el INVERSO del canonico — y transformaciones (la
+        # conversion a lingote, 41). Tomandolos aqui en orden canonico, las
+        # adquisiciones de abajo son re-entrantes y ningun otro flujo (p. ej.
+        # una Entrada liquidando con pago inmediato) puede esperarnos en cruz.
+        lock_sequences(
+            db, organization_id,
+            "movement_number", "adjustment_number", "transformation_number",
+        )
 
         warnings: list[str] = []
+        lingote_warned: set = set()
         for rl in data.lines:
             line = lines_by_id[rl.transfer_line_id]
             self._receive_line(
@@ -468,6 +645,8 @@ class TransferService:
                 organization_id=organization_id,
                 user_id=user_id,
                 warnings=warnings,
+                lingote=lingote,
+                lingote_warned=lingote_warned,
             )
 
         transfer.received_date = receipt_date
@@ -496,6 +675,8 @@ class TransferService:
         organization_id: UUID,
         user_id: Optional[UUID],
         warnings: list[str],
+        lingote: Optional[Material] = None,
+        lingote_warned: Optional[set] = None,
     ) -> None:
         disp = line.quantity_dispatched
         recv = quantity_received
@@ -540,6 +721,7 @@ class TransferService:
                 tariff=tariff, maquila_on=maquila_on,
                 organization_id=organization_id, user_id=user_id,
                 warnings=warnings,
+                lingote=lingote, lingote_warned=lingote_warned,
             )
             line.effects_emitted = True
         else:
@@ -616,8 +798,12 @@ class TransferService:
         organization_id: UUID,
         user_id: Optional[UUID],
         warnings: list[str],
+        lingote: Optional[Material] = None,
+        lingote_warned: Optional[set] = None,
     ) -> None:
-        """Efectos b+c de la linea: intersede_send + par de maquila.
+        """Efectos b+c(+d) de la linea: intersede_send + par de maquila + la
+        conversion a lingote (plan-sac-lingote-al-recibir D1, solo si `lingote`
+        no es None: el traslado va a planta y hay un crudo resuelto).
 
         La regla (que se emite y cuanto) la decide `compute_line_effects`, la
         MISMA funcion que usa la vista previa. En `zero_kg` (kg que cuantiza a
@@ -698,6 +884,16 @@ class TransferService:
                 receipt_date, organization_id, user_id,
             )
 
+        # (d) conversion a lingote (plan-sac-lingote-al-recibir D1): en la MISMA
+        # transaccion y con la MISMA fecha que el kg y la maquila (D5). C8: un
+        # material ya marcado crudo/puro no se convierte.
+        if lingote is not None and self._converts(db, line, organization_id):
+            self._convert_line_to_lingote(
+                db, transfer, line, effective_qty, kg_equiv, receipt_date,
+                lingote, organization_id, user_id, warnings,
+                lingote_warned if lingote_warned is not None else set(),
+            )
+
     def _emit_maquila_pair(
         self,
         db: Session,
@@ -742,6 +938,453 @@ class TransferService:
         )
 
     # ================================================================== #
+    # Conversion a lingote (plan-sac-lingote-al-recibir)                  #
+    # ================================================================== #
+
+    @staticmethod
+    def _plant_warehouse_id(db: Session, organization_id: UUID) -> Optional[str]:
+        """La planta = `willard_sede_drosses` (la bodega del crisol #107 y de las
+        Salidas #100 D8). None = no configurada → no hay conversion (O4)."""
+        plant_id = get_org_setting(db, organization_id, "willard_sede_drosses")
+        return str(plant_id) if plant_id else None
+
+    @staticmethod
+    def _converts(db: Session, line: TransferLine, organization_id: UUID) -> bool:
+        """C8: un material ya marcado como plomo (crudo/puro) no se convierte."""
+        from app.services.lead_material import lead_product_of
+
+        return lead_product_of(db, organization_id, line.material_id) == "none"
+
+    def _goes_to_plant(
+        self, db: Session, transfer: Transfer, organization_id: UUID
+    ) -> bool:
+        plant_id = self._plant_warehouse_id(db, organization_id)
+        return plant_id is not None and str(transfer.to_warehouse_id) == plant_id
+
+    def _lingote_target(
+        self, db: Session, transfer: Transfer, organization_id: UUID
+    ) -> Optional[Material]:
+        """El lingote destino, o None si este traslado no convierte (§2):
+
+        - destino distinto de la planta, o planta sin configurar (O4) → None;
+        - ninguna linea aportante con material sin marca de plomo (C8) → None;
+        - si alguna puede convertir: el unico crudo activo (§3). Cero o mas de
+          uno → 422 con el texto del crisol, ANTES de escribir nada."""
+        from app.services.lead_material import resolve_lead_material
+
+        if not self._goes_to_plant(db, transfer, organization_id):
+            return None
+        if not any(
+            ln.is_contributor and self._converts(db, ln, organization_id)
+            for ln in transfer.lines
+        ):
+            return None
+        return resolve_lead_material(
+            db, organization_id, "crudo", many_remedy=LINGOTE_MANY_REMEDY
+        )
+
+    def lingote_blocked_reason(
+        self, db: Session, transfer: Transfer, organization_id: UUID
+    ) -> Optional[str]:
+        """C9: el 422 de `_lingote_target` como texto, para la vista previa."""
+        try:
+            self._lingote_target(db, transfer, organization_id)
+        except HTTPException as exc:
+            return str(exc.detail)
+        return None
+
+    def _convert_line_to_lingote(
+        self,
+        db: Session,
+        transfer: Transfer,
+        line: TransferLine,
+        effective_qty: Decimal,
+        kg: Decimal,
+        date: datetime,
+        lingote: Material,
+        organization_id: UUID,
+        user_id: Optional[UUID],
+        warnings: list[str],
+        warned: set,
+    ) -> Optional[LingoteResult]:
+        """LA funcion de conversion (C7): la llaman `_emit_line_effects` (rama
+        emits) y la conversion unica. Crea una transformacion enlazada a la
+        linea (patron #109): sale la materia prima de la bodega de planta por la
+        cantidad efectiva y entra el lingote por los kg de plomo; la merma va en
+        kg y SIN valor (`waste_valued=False`, D3), asi que todo el valor del
+        origen pasa al lingote. Devuelve valores planos, o None si el lingote
+        cuantiza a 0 (§2b)."""
+        from app.models.material_transformation import MaterialTransformationLine
+        from app.schemas.material_transformation import (
+            MaterialTransformationCreate,
+            TransformationLineCreate,
+        )
+        from app.services.material_transformation import material_transformation
+
+        material = db.get(Material, line.material_id)
+        same_unit = (
+            (material.default_unit or "kg").strip().lower()
+            == (lingote.default_unit or "kg").strip().lower()
+        )
+        source_q, lingote_q, waste_q = lingote_quantities(effective_qty, kg, same_unit)
+        if lingote_q <= 0 or source_q <= 0:
+            return None
+
+        # D10 (O5 de Daniel): dos avisos, ninguno bloquea, uno por material.
+        origin_stock = self._warehouse_stock(
+            db, line.material_id, transfer.from_warehouse_id, organization_id
+        )
+        avg = material.current_average_cost or Decimal("0")
+        origin_negative = origin_stock < 0
+        zero_cost = avg == 0
+        if origin_negative and ("origin", line.material_id) not in warned:
+            warned.add(("origin", line.material_id))
+            origin = db.get(Warehouse, transfer.from_warehouse_id)
+            warnings.append(
+                f"La materia prima {material.code} salió de {origin.name} sin "
+                f"existencia (quedó en {float(origin_stock):g} "
+                f"{material.default_unit or 'kg'}). El lingote entra "
+                f"al promedio de la organización (${avg:,.2f}/{material.default_unit or 'kg'}). "
+                "Revise de dónde "
+                "salió ese material."
+            )
+        if zero_cost and ("zero", line.material_id) not in warned:
+            warned.add(("zero", line.material_id))
+            warnings.append(
+                f"El lingote de {material.code} entra a $0: el material no tiene "
+                "costo promedio."
+            )
+
+        rem = f" (rem. {transfer.remission_number})" if transfer.remission_number else ""
+        transformation, _t_warnings = material_transformation.create(
+            db,
+            MaterialTransformationCreate(
+                source_material_id=line.material_id,
+                source_warehouse_id=transfer.to_warehouse_id,
+                source_quantity=source_q,
+                waste_quantity=waste_q,
+                cost_distribution="proportional_weight",
+                lines=[
+                    TransformationLineCreate(
+                        destination_material_id=lingote.id,
+                        destination_warehouse_id=transfer.to_warehouse_id,
+                        quantity=lingote_q,
+                    )
+                ],
+                date=date,
+                reason=f"Conversión a lingote — Traslado #{transfer.transfer_number}{rem}",
+            ),
+            organization_id,
+            user_id=user_id,
+            commit=False,
+            waste_valued=False,
+        )
+        # Los avisos de stock del motor (V-TRANS-02) miran el stock de TODA la
+        # organizacion y repiten, peor, lo que dice el aviso 1 de D10 (que mira la
+        # bodega de origen): no se entregan a proposito.
+        line.transformation_id = transformation.id
+        t_line = db.execute(
+            select(MaterialTransformationLine).where(
+                MaterialTransformationLine.transformation_id == transformation.id
+            )
+        ).scalar_one()
+        return LingoteResult(
+            transformation_id=transformation.id,
+            transformation_number=transformation.transformation_number,
+            source_quantity=source_q,
+            lingote_quantity=lingote_q,
+            waste_quantity=waste_q,
+            source_value=Decimal(str(transformation.source_total_value)),
+            lingote_unit_cost=Decimal(str(t_line.unit_cost)),
+            cost_adjustment=Decimal(str(t_line.cost_adjustment or 0)),
+            origin_negative=origin_negative,
+            origin_stock=origin_stock,
+            zero_cost=zero_cost,
+        )
+
+    def _annul_lingote_conversions(
+        self,
+        db: Session,
+        transfer: Transfer,
+        reason: str,
+        organization_id: UUID,
+        user_id: Optional[UUID],
+        warnings: list[str],
+    ) -> None:
+        """Anula las transformaciones de conversion de las lineas del traslado.
+        Avisa (no bloquea, #76) si el lingote ya salio de la planta y queda en
+        negativo — el patron del aviso del crisol (#109)."""
+        from app.models.material_transformation import MaterialTransformation
+        from app.services.material_transformation import material_transformation
+
+        for line in transfer.lines:
+            if line.transformation_id is None:
+                continue
+            transformation = db.execute(
+                select(MaterialTransformation)
+                .options(joinedload(MaterialTransformation.lines))
+                .where(MaterialTransformation.id == line.transformation_id)
+            ).unique().scalar_one()
+            if transformation.status != "confirmed":
+                continue
+            for t_line in transformation.lines:
+                dest = db.get(Material, t_line.destination_material_id)
+                left = self._warehouse_stock(
+                    db, dest.id, t_line.destination_warehouse_id, organization_id
+                ) - t_line.quantity
+                if left < 0:
+                    warnings.append(
+                        f"'{dest.code} {dest.name}' queda en {float(left):g} kg en la "
+                        f"planta tras la anulacion: parte del lingote que entro con el "
+                        f"Traslado #{transfer.transfer_number} ya salio."
+                    )
+            material_transformation.annul(
+                db,
+                transformation.id,
+                f"Anulación traslado #{transfer.transfer_number}: {reason}"[:500],
+                organization_id,
+                user_id=user_id,
+                commit=False,
+                from_module=True,
+            )
+
+    # ------------------------------------------------------------------ #
+    # Conversion unica de lo que ya esta en la planta (§7, D8)            #
+    # ------------------------------------------------------------------ #
+
+    def backfill_lingote(
+        self,
+        db: Session,
+        organization_id: UUID,
+        *,
+        dry_run: bool,
+        exclude_transfer_ids: Optional[list[UUID]] = None,
+        user_id: Optional[UUID] = None,
+    ) -> dict:
+        """Convierte a lingote las lineas ya procesadas que la regla de §2
+        habria convertido y no tienen `transformation_id` (O2 de Daniel: por
+        traslado, con la fecha de su recepcion).
+
+        - UNA transaccion: todas las lineas o ninguna (C4).
+        - Usa LA funcion de conversion (C7) y nunca `_emit_line_effects`: el kg y
+          la maquila ya estan escritos. Lee el dato persistido: kg_lead_equivalent
+          y la cantidad efectiva (resolved_quantity, si no quantity_received).
+        - 409 SIN escribir nada si: algun traslado a planta esta retenido
+          (held_discrepancy); algun kg persistido no coincide con
+          kg_from_snapshot; o el stock de planta de un material no alcanza para
+          sus candidatas (la materia prima ya se movio).
+        - dry_run: corre exactamente lo mismo y hace rollback. La respuesta se
+          arma con valores planos ANTES del rollback (C4).
+        - Idempotente: una segunda corrida no tiene candidatas."""
+        from app.services.lead_material import resolve_lead_material
+
+        excluded = {str(x) for x in (exclude_transfer_ids or [])}
+        # C14 de QA 1: la exclusion falla CERRADO. Un id que no es traslado de
+        # esta organizacion (un error al tipearlo) da 422 antes de escribir; si
+        # se ignorara, el traslado que se queria excluir se convertiria sin aviso.
+        excluded_rows = {}
+        if excluded:
+            excluded_rows = {
+                str(t.id): t
+                for t in db.execute(
+                    select(Transfer).where(
+                        Transfer.organization_id == organization_id,
+                        Transfer.id.in_([UUID(x) for x in excluded]),
+                    )
+                ).scalars()
+            }
+            unknown = sorted(excluded - set(excluded_rows))
+            if unknown:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=(
+                        "Estos ids no son traslados de la organización: "
+                        + ", ".join(unknown)
+                        + ". Revise exclude_transfer_ids; no se convirtió nada."
+                    ),
+                )
+        plant_id = self._plant_warehouse_id(db, organization_id)
+        if plant_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="La organización no tiene planta configurada (willard_sede_drosses): no hay nada que convertir.",
+            )
+
+        held = db.execute(
+            select(Transfer.transfer_number).where(
+                Transfer.organization_id == organization_id,
+                Transfer.to_warehouse_id == UUID(plant_id),
+                Transfer.status == "held_discrepancy",
+            ).order_by(Transfer.transfer_number)
+        ).scalars().all()
+        if held:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Hay traslados a planta retenidos sin resolver: "
+                    + ", ".join(f"#{n}" for n in held)
+                    + ". Resuélvalos antes de la conversión única."
+                ),
+            )
+
+        rows = db.execute(
+            select(TransferLine, Transfer)
+            .join(Transfer, Transfer.id == TransferLine.transfer_id)
+            .where(
+                Transfer.organization_id == organization_id,
+                Transfer.to_warehouse_id == UUID(plant_id),
+                Transfer.status == "received",
+                TransferLine.is_contributor.is_(True),
+                TransferLine.effects_emitted.is_(True),
+                TransferLine.transformation_id.is_(None),
+                TransferLine.kg_lead_equivalent.is_not(None),
+                TransferLine.kg_lead_equivalent > 0,
+            )
+            .order_by(
+                Transfer.received_date, Transfer.transfer_number,
+                TransferLine.created_at, TransferLine.id,
+            )
+        ).all()
+
+        candidates = []
+        skipped = []
+        mismatches = []
+        for line, transfer in rows:
+            if str(transfer.id) in excluded:
+                skipped.append({"transfer_number": transfer.transfer_number, "transfer_id": str(transfer.id), "line_id": str(line.id), "reason": "excluido"})
+                continue
+            if not self._converts(db, line, organization_id):
+                skipped.append({"transfer_number": transfer.transfer_number, "line_id": str(line.id), "reason": "ya es plomo (C8)"})
+                continue
+            eff = (
+                line.resolved_quantity
+                if line.resolved_quantity is not None
+                else line.quantity_received
+            )
+            expected = kg_from_snapshot(line.conversion_formula_snapshot or {}, eff)[2]
+            if expected != line.kg_lead_equivalent:
+                mismatches.append(
+                    f"Traslado #{transfer.transfer_number} línea {line.id}: kg guardado "
+                    f"{line.kg_lead_equivalent} ≠ {expected}"
+                )
+                continue
+            candidates.append((line, transfer, eff))
+        if mismatches:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="El kg guardado no coincide con la fórmula del despacho: " + "; ".join(mismatches),
+            )
+
+        # Stock de planta por material contra la suma de sus candidatas.
+        need: dict = {}
+        for line, transfer, eff in candidates:
+            need[line.material_id] = need.get(line.material_id, Decimal("0")) + eff.quantize(
+                LINGOTE_Q, rounding=ROUND_HALF_UP
+            )
+        short = []
+        for material_id, qty in need.items():
+            have = self._warehouse_stock(db, material_id, UUID(plant_id), organization_id)
+            if have < qty:
+                mat = db.get(Material, material_id)
+                short.append(f"{mat.code}: planta {float(have):g} < candidatas {float(qty):g}")
+        if short:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="La materia prima de la planta no alcanza para convertir: " + "; ".join(short),
+            )
+
+        lines_out: list[dict] = []
+        warnings: list[str] = []
+        if candidates:
+            lingote = resolve_lead_material(
+                db, organization_id, "crudo", many_remedy=LINGOTE_MANY_REMEDY
+            )
+            lock_sequences(db, organization_id, "transformation_number")
+            warned: set = set()
+            for line, transfer, eff in candidates:
+                material = db.get(Material, line.material_id)
+                res = self._convert_line_to_lingote(
+                    db, transfer, line, eff, line.kg_lead_equivalent,
+                    transfer.received_date, lingote, organization_id, user_id,
+                    warnings, warned,
+                )
+                if res is None:
+                    skipped.append({"transfer_number": transfer.transfer_number, "line_id": str(line.id), "reason": "lingote en 0"})
+                    continue
+                lines_out.append({
+                    "transfer_number": transfer.transfer_number,
+                    "remission_number": transfer.remission_number,
+                    "received_date": transfer.received_date.date().isoformat(),
+                    "line_id": str(line.id),
+                    "material_code": material.code,
+                    "effective_quantity": res.source_quantity,
+                    "kg_lead_equivalent": line.kg_lead_equivalent,
+                    "lingote_quantity": res.lingote_quantity,
+                    "waste_quantity": res.waste_quantity,
+                    "source_value": res.source_value,
+                    "lingote_unit_cost": res.lingote_unit_cost,
+                    "cost_adjustment": res.cost_adjustment,
+                    "transformation_number": res.transformation_number,
+                    "origin_negative": res.origin_negative,
+                    "origin_stock": res.origin_stock,
+                    "zero_cost": res.zero_cost,
+                })
+            db.flush()
+            lingote_after = {
+                "material_code": lingote.code,
+                "stock": Decimal(str(lingote.current_stock_liquidated)),
+                "average_cost": Decimal(str(lingote.current_average_cost)).quantize(Decimal("0.0001")),
+            }
+        else:
+            lingote_after = None
+
+        excluded_count: dict[str, int] = {}
+        for sk in skipped:
+            if sk["reason"] == "excluido":
+                tid = sk["transfer_id"]
+                excluded_count[tid] = excluded_count.get(tid, 0) + 1
+        exclusions = []
+        for tid, t in sorted(excluded_rows.items(), key=lambda kv: kv[1].transfer_number):
+            n = excluded_count.get(tid, 0)
+            outcome = (
+                "anulado" if t.status == "annulled"
+                else "excluido" if n > 0
+                else "sin_candidatas"
+            )
+            exclusions.append({
+                "transfer_id": tid,
+                "transfer_number": t.transfer_number,
+                "status": t.status,
+                "outcome": outcome,
+                "excluded_lines": n,
+            })
+        for sk in skipped:
+            sk.pop("transfer_id", None)
+
+        result = {
+            "dry_run": dry_run,
+            "excluded_transfer_ids": sorted(excluded),
+            "exclusions": exclusions,
+            "lines": lines_out,
+            "skipped": skipped,
+            "warnings": warnings,
+            "totals": {
+                "lines": len(lines_out),
+                "effective_quantity": sum((ln["effective_quantity"] for ln in lines_out), Decimal("0")),
+                "lingote_quantity": sum((ln["lingote_quantity"] for ln in lines_out), Decimal("0")),
+                "waste_quantity": sum((ln["waste_quantity"] for ln in lines_out), Decimal("0")),
+                "source_value": sum((ln["source_value"] for ln in lines_out), Decimal("0")),
+                "cost_adjustment": sum((ln["cost_adjustment"] for ln in lines_out), Decimal("0")),
+            },
+            "lingote_after": lingote_after,
+        }
+        if dry_run:
+            db.rollback()
+        else:
+            db.commit()
+        return result
+
+    # ================================================================== #
     # Resolucion de discrepancias                                         #
     # ================================================================== #
 
@@ -764,14 +1407,25 @@ class TransferService:
         self._require_held_transfer(transfer)
 
         lines_by_id = {ln.id: ln for ln in transfer.lines}
+        # plan-sac-factor-en-traslados C2: el factor escogido se aplica ANTES
+        # de cualquier efecto de la resolucion.
+        self._apply_conversion_options(db, data.lines, lines_by_id, held=True)
         warnings: list[str] = []
         now = datetime.now(timezone.utc)
         receipt_date = transfer.received_date or self._today_noon()
 
+        # plan-sac-lingote-al-recibir §3: el lingote se resuelve antes de escribir.
+        lingote = self._lingote_target(db, transfer, organization_id)
+        lingote_warned: set = set()
+
         # Declaracion anticipada de locks (plan advisory-locks D4): resolver
         # numera merma (decrease) y excedente (increase) ANTES del par de
-        # maquila de la linea liberada — mismo orden inverso que receive.
-        lock_sequences(db, organization_id, "movement_number", "adjustment_number")
+        # maquila de la linea liberada — mismo orden inverso que receive — y la
+        # conversion a lingote numera una transformacion (41).
+        lock_sequences(
+            db, organization_id,
+            "movement_number", "adjustment_number", "transformation_number",
+        )
 
         for rl in data.lines:
             line = self._require_held_line(lines_by_id, rl.transfer_line_id)
@@ -827,6 +1481,7 @@ class TransferService:
                 tariff=tariff, maquila_on=maquila_on,
                 organization_id=organization_id, user_id=user_id,
                 warnings=warnings,
+                lingote=lingote, lingote_warned=lingote_warned,
             )
             line.effects_emitted = True
 
@@ -913,8 +1568,14 @@ class TransferService:
         blocked_reason: Optional[str],
         variance: Optional[Decimal] = None,
         tolerance: Optional[Decimal] = None,
+        snapshot: Optional[dict] = None,
+        to_lingote: bool = False,
     ) -> PreviewLine:
-        fx = compute_line_effects(line, qty, tariff, maquila_on)
+        # D5: el snapshot con el factor digitado llega por kwarg; la linea NO
+        # se toca (el autoflush de la consulta siguiente la escribiria).
+        if snapshot is None:
+            snapshot = line.conversion_formula_snapshot
+        fx = compute_line_effects(line, qty, tariff, maquila_on, snapshot=snapshot)
         # Llevan cifra `emits` y `zero_kg` (kg 0,0000 y maquila None: lo que la
         # accion deja en la linea), y solo si la accion no esta bloqueada. En
         # `formula_missing` no hay kg: ahi una cifra seria inventada.
@@ -929,6 +1590,13 @@ class TransferService:
             lead_factor=fx.factor,
             kg_lead_equivalent=fx.kg if show else None,
             maquila_amount=fx.maquila if show else None,
+            conversion_option=conversion_option_of(snapshot),
+            converts_to_lingote=(
+                to_lingote
+                and blocked_reason is None
+                and fx.outcome == "emits"
+                and fx.kg.quantize(LINGOTE_Q, rounding=ROUND_HALF_UP) > 0
+            ),
         )
 
     def preview_receive(
@@ -958,7 +1626,19 @@ class TransferService:
         blocked_reason, maquila_on, tariff = self._preview_inputs(
             db, organization_id, need_account=bool(contributor_lines)
         )
+        # C9: el 422 del lingote (0 o mas de 1 crudo) con su mismo texto, en el
+        # mismo orden que `receive` (primero cuenta y tarifa, despues lingote).
+        if blocked_reason is None:
+            blocked_reason = self.lingote_blocked_reason(db, transfer, organization_id)
         tolerance = self._tolerance(db, organization_id)
+        to_plant = self._goes_to_plant(db, transfer, organization_id)
+
+        # D5: el factor digitado se valida y se calcula igual que en receive,
+        # sin reasignar la linea.
+        snaps = {
+            rl.transfer_line_id: self._snapshot_for(db, lines_by_id[rl.transfer_line_id], rl)
+            for rl in data.lines
+        }
 
         out: list[PreviewLine] = []
         for rl in data.lines:
@@ -983,6 +1663,8 @@ class TransferService:
                 self._preview_line(
                     line, recv, tariff, maquila_on, blocked_reason,
                     variance=cls.variance, tolerance=tolerance,
+                    snapshot=snaps[rl.transfer_line_id],
+                    to_lingote=to_plant and self._converts(db, line, organization_id),
                 )
             )
         return PreviewResult(blocked_reason=blocked_reason, lines=out)
@@ -1004,18 +1686,30 @@ class TransferService:
         self._require_held_transfer(transfer)
 
         lines_by_id = {ln.id: ln for ln in transfer.lines}
-        resolved: list[tuple[TransferLine, Decimal]] = []
+        resolved: list[tuple[TransferLine, Decimal, Optional[dict]]] = []
         for rl in data.lines:
             line = self._require_held_line(lines_by_id, rl.transfer_line_id)
-            resolved.append((line, self._resolution_quantity(line, rl)))
+            resolved.append(
+                (line, self._resolution_quantity(line, rl), self._snapshot_for(db, line, rl))
+            )
 
+        # C9: `resolve` resuelve el lingote ANTES que cuenta y tarifa (estas se
+        # piden por linea dentro del bucle), asi que aqui va primero.
+        lingote_reason = self.lingote_blocked_reason(db, transfer, organization_id)
         blocked_reason, maquila_on, tariff = self._preview_inputs(
             db, organization_id,
-            need_account=any(line.is_contributor for line, _ in resolved),
+            need_account=any(line.is_contributor for line, _, _ in resolved),
         )
+        if lingote_reason is not None:
+            blocked_reason = lingote_reason
+        to_plant = self._goes_to_plant(db, transfer, organization_id)
         out = [
-            self._preview_line(line, qty, tariff, maquila_on, blocked_reason)
-            for line, qty in resolved
+            self._preview_line(
+                line, qty, tariff, maquila_on, blocked_reason,
+                snapshot=snap,
+                to_lingote=to_plant and self._converts(db, line, organization_id),
+            )
+            for line, qty, snap in resolved
         ]
         return PreviewResult(blocked_reason=blocked_reason, lines=out)
 
@@ -1100,6 +1794,14 @@ class TransferService:
         warnings: list[str] = []
         now = datetime.now(timezone.utc)
         today = self._today_noon()
+
+        # 0. Conversion a lingote (plan-sac-lingote-al-recibir D6): se anula
+        # ANTES del espejo fisico, con el annul canonico (#66: la materia prima
+        # vuelve a la planta y el lingote sale por remocion ponderada). Despues
+        # el espejo devuelve la materia prima al origen. El espejo solo mira
+        # `reference_type='transfer'`, asi que los movimientos de la
+        # transformacion ('transformation') no se reflejan dos veces.
+        self._annul_lingote_conversions(db, transfer, reason, organization_id, user_id, warnings)
 
         # 1a. Reversa fisica append-only (#66): espejo de cada movimiento
         movements = db.execute(
@@ -1442,6 +2144,50 @@ class TransferService:
     # Helpers compartidos por receive / resolve / vista previa            #
     # ------------------------------------------------------------------ #
 
+    def _snapshot_for(self, db: Session, line: TransferLine, rl) -> Optional[dict]:
+        """Snapshot con el que se calcula la linea (D4/D5). La clave
+        `conversion_option` ausente conserva lo escogido al despachar; en
+        `null` vuelve al defecto. Valida igual que la accion (mismos 422) y no
+        toca la linea."""
+        if "conversion_option" not in rl.model_fields_set:
+            return line.conversion_formula_snapshot
+        if rl.conversion_option is None and not line.is_contributor:
+            # N1 de QA 2: `null` (el defecto) en una linea que no genera plomo no
+            # pide nada; el despacho tampoco lo rechaza. Solo un nombre da 422.
+            return line.conversion_formula_snapshot
+        material = db.get(Material, line.material_id)
+        if not line.is_contributor:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{material.code}: este traslado no genera plomo — no escoja factor",
+            )
+        if not line.conversion_formula_snapshot:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{material.code}: la línea no tiene fórmula de conversión — no escoja factor",
+            )
+        return snapshot_with_option(
+            line.conversion_formula_snapshot, rl.conversion_option, material.code
+        )
+
+    def _apply_conversion_options(
+        self, db: Session, lines_in, lines_by_id: dict, *, held: bool
+    ) -> None:
+        """plan-sac-factor-en-traslados D4: resuelve TODAS las opciones antes de
+        tocar nada y despues REASIGNA el snapshot de cada linea (la columna no
+        es MutableDict: mutarla en el lugar no persiste, trampa de #87c)."""
+        pending: list[tuple[TransferLine, dict]] = []
+        for rl in lines_in:
+            if "conversion_option" not in rl.model_fields_set:
+                continue
+            line = (
+                self._require_held_line(lines_by_id, rl.transfer_line_id)
+                if held else lines_by_id[rl.transfer_line_id]
+            )
+            pending.append((line, self._snapshot_for(db, line, rl)))
+        for line, snap in pending:
+            line.conversion_formula_snapshot = snap
+
     @staticmethod
     def _require_dispatched(transfer: Transfer) -> None:
         """Guard de estado de `receive` (y de su vista previa): mismos 400."""
@@ -1641,6 +2387,15 @@ class TransferService:
                 select(Transfer)
                 .options(
                     joinedload(Transfer.lines).joinedload(TransferLine.material),
+                    # O3: la conversion a lingote de cada linea (detalle).
+                    # selectinload y no joinedload: sumar JOINs a la consulta
+                    # principal cambia el plan y, con lineas que empatan en
+                    # created_at (todas las de un despacho), cambia su ORDEN
+                    # en la respuesta (lo destapo test_receive_multiline_*).
+                    joinedload(Transfer.lines)
+                    .selectinload(TransferLine.transformation)
+                    .selectinload(MaterialTransformation.lines)
+                    .joinedload(MaterialTransformationLine.destination_material),
                     joinedload(Transfer.from_warehouse),
                     joinedload(Transfer.to_warehouse),
                     joinedload(Transfer.transit_warehouse),

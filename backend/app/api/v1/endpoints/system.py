@@ -25,6 +25,10 @@ from app.schemas.tax_provision import (
     TaxProvisionTransferRequest,
     TaxProvisionTransferResponse,
 )
+from app.schemas.lingote_backfill import (
+    LingoteBackfillRequest,
+    LingoteBackfillResponse,
+)
 from app.services.organization import create_organization, add_member
 
 router = APIRouter()
@@ -442,4 +446,38 @@ def apply_tax_provision_transfer(
         "tax_provision_transfer actor_id=%s org_id=%s provision_id=%s target=%s amount=%s",
         _su.id, org_id, result["provision_id"], result["target"], result["amount"],
     )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Conversion unica a lingote (SAC, plan-sac-lingote-al-recibir §7, D8)
+# ---------------------------------------------------------------------------
+
+@router.post(
+    "/organizations/{org_id}/transfer-lingote-backfill",
+    response_model=LingoteBackfillResponse,
+)
+def transfer_lingote_backfill(
+    org_id: UUID,
+    data: LingoteBackfillRequest,
+    db: Session = Depends(get_db),
+    _su: User = Depends(get_current_superuser),
+):
+    """Convierte a lingote lo ya recibido en la planta que la regla de recibir
+    habria convertido. `dry_run=True` corre exactamente lo mismo y hace rollback.
+    Solo superusuario; en produccion la corre el Coordinador con el OK de Daniel."""
+    from app.services.transfer import transfer_service
+
+    result = transfer_service.backfill_lingote(
+        db, org_id,
+        dry_run=data.dry_run,
+        exclude_transfer_ids=data.exclude_transfer_ids,
+        user_id=_su.id,
+    )
+    if not data.dry_run:
+        logger.warning(
+            "transfer_lingote_backfill actor_id=%s org_id=%s lines=%s lingote_kg=%s cost_adjustment=%s",
+            _su.id, org_id, result["totals"]["lines"],
+            result["totals"]["lingote_quantity"], result["totals"]["cost_adjustment"],
+        )
     return result

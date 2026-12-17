@@ -548,42 +548,11 @@ class CrucibleChargeService:
         db: Session, organization_id: UUID, lead: str, explicit_id: Optional[UUID]
     ) -> Material:
         """El material que entra o sale del inventario lo decide `lead_product`
-        (#103), no un nombre: el unico activo marcado. Cero -> 422 que dice donde
-        marcarlo; mas de uno -> hay que decir cual (`puro_material_id` /
-        `crudo_material_id` en el payload)."""
-        candidates = db.execute(
-            select(Material)
-            .join(MaterialKgProfile, MaterialKgProfile.material_id == Material.id)
-            .where(
-                Material.organization_id == organization_id,
-                Material.is_active.is_(True),
-                MaterialKgProfile.organization_id == organization_id,
-                MaterialKgProfile.lead_product == lead,
-            )
-            .order_by(Material.code)
-        ).scalars().all()
-        if explicit_id is not None:
-            chosen = next((m for m in candidates if m.id == explicit_id), None)
-            if chosen is None:
-                raise _err(
-                    f"El material indicado no esta marcado como plomo {lead}.",
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
-                )
-            return chosen
-        if not candidates:
-            raise _err(
-                f"Ningun material activo esta marcado como plomo {lead}: el documento "
-                "no sabria que mover en el inventario. Marquelo en Config → Materiales (kg).",
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-            )
-        if len(candidates) > 1:
-            codes = ", ".join(m.code for m in candidates)
-            raise _err(
-                f"Hay mas de un material marcado como plomo {lead} ({codes}). "
-                f"Indique cual con '{lead}_material_id'.",
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-            )
-        return candidates[0]
+        (#103). Vive en `services/lead_material.py` desde el plan del lingote
+        (lo comparte el traslado a planta); aqui solo delega."""
+        from app.services.lead_material import resolve_lead_material
+
+        return resolve_lead_material(db, organization_id, lead, explicit_id)
 
     # ================================================================== #
     # Validaciones                                                        #

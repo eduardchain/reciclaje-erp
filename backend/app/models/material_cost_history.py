@@ -14,13 +14,17 @@ from decimal import Decimal
 from typing import Optional, TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, Date, ForeignKey, Index, Numeric, String
+from sqlalchemy import BigInteger, DateTime, Date, ForeignKey, Index, Numeric, Sequence, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, GUID
 
 if TYPE_CHECKING:
     from app.models.material import Material
+
+
+#: Secuencia del desempate (§6c). OWNED BY la columna en la migracion.
+_WRITE_SEQ = Sequence("material_cost_histories_write_seq_seq", metadata=Base.metadata)
 
 
 class MaterialCostHistory(Base, TimestampMixin):
@@ -120,6 +124,21 @@ class MaterialCostHistory(Base, TimestampMixin):
         Date,
         nullable=True,
         comment="Fecha de negocio de la operacion (business date, no timestamp servidor)",
+    )
+
+    # Desempate determinista entre filas de la MISMA transaccion (C1 de QA 1,
+    # plan-sac-lingote-al-recibir §6c): `created_at` es now(), igual para todas
+    # las filas de una transaccion, y el corte historico elegia entre ellas al
+    # azar. Numero creciente por INSERT; las filas anteriores a la migracion
+    # quedan en NULL (su orden no cambia). El `server_default` es el mismo que
+    # fija la migracion, para que la BD de test (create_all) tambien numere: el
+    # parity NO compara defaults, lo verifica T17 (C11 de QA 1).
+    write_seq: Mapped[Optional[int]] = mapped_column(
+        BigInteger,
+        _WRITE_SEQ,
+        server_default=_WRITE_SEQ.next_value(),
+        nullable=True,
+        comment="Orden de escritura (desempate del corte historico); NULL = fila previa a la columna",
     )
 
     # Relationships
