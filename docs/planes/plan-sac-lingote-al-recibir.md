@@ -1,4 +1,15 @@
-# Plan — SAC: el traslado a planta convierte a lingote al recibir (v1.2)
+# Plan — SAC: el traslado a planta convierte a lingote al recibir (v1.3)
+
+v1.3 (17-dic): responde el veredicto de QA 1 sobre la v1.1/v1.2 (`qa-1-lingote/plan_v1_1_veredicto.md`, 269c5d24…). Cambia:
+- C1 (bloqueaba): nuevo §6c, desempate determinista del MCH con columna `write_seq`. El golden pasa a aplicar.
+- C2: §8, recepciones en vivo fechadas atrás.
+- C3: §2b, cuantización.
+- C4 y C7: §7, vista previa, transacción única y función única.
+- C5: §12, orden en prod.
+- C6: §7, qué es el +220 M, con su descomposición.
+- C8: §2, el origen ya es plomo.
+- O5 la decidió Daniel (§13).
+- Tests T14 (ampliado) y T17–T20; C9 y N1–N4 aceptadas para la construcción.
 
 v1.2 (17-dic): anota en §13 que Daniel decidió O2, O3 y O4 (las recomendadas); el resto queda igual que en la v1.1 (25d3753).
 
@@ -26,11 +37,12 @@ Medido en la copia (`03_stock_jm_por_origen.log`, `04_traslados.log`):
 
 ## 2. Regla (D1)
 
-Una línea se convierte si y solo si cumple las cuatro:
+Una línea se convierte si y solo si cumple las cinco:
 1. es **aportante** (`is_contributor`, decidido al despachar, #94);
 2. su resultado es **`emits`** (#146/#157): ni `zero_kg`, ni `formula_missing`, ni `not_contributor`;
 3. el destino del traslado es **la planta**: `to_warehouse_id == willard_sede_drosses`, la misma bodega donde viven el crisol (#107) y las Salidas (#100 D8);
-4. se procesa en `receive` (dentro de tolerancia) o en `resolve`. Una línea retenida queda como materia prima en JM hasta resolverse, y se convierte con la cantidad final.
+4. se procesa en `receive` (dentro de tolerancia) o en `resolve`. Una línea retenida queda como materia prima en JM hasta resolverse, y se convierte con la cantidad final;
+5. **(C8)** el material de la línea NO está marcado como plomo (`lead_product` = `none` o sin perfil). Un material ya marcado `crudo`/`puro` no se convierte: ya es lingote o puro. Se recibe como hoy, con kg y maquila sin cambio, sin 422 y sin transformación. No se pasa `from_crucible=True`, así que la guarda D5 de #109 sigue viva para las transformaciones manuales. Hoy ningún aportante está marcado (`02_bodegas_materiales.log`). Lo cubre T20.
 
 La conversión va **en la misma transacción** y en el mismo punto que el kg intersede y la maquila (`_emit_line_effects`, rama `emits`), así que no hay una tercera puerta.
 
@@ -44,7 +56,25 @@ Casos fuera:
 - **No van a planta.** Los traslados intra-sede (no son aportantes, #94) y los que cruzan de sede hacia otra bodega (p. ej. JM→CV) no convierten. El kg y la maquila siguen su regla de hoy, sin cambio.
 - **`zero_kg`:** no convierte; lo poco que entró queda como materia prima, con el aviso de #157.
 - **`formula_missing`:** no convierte; queda la tarea de siempre.
-- **Planta no configurada:** si `willard_sede_drosses` es None, no hay conversión (inerte, como #100 D4c). **O4** para Daniel.
+- **Planta no configurada:** si `willard_sede_drosses` es None, no hay conversión (inerte, como #100 D4c). Lo decidió Daniel (O4, §13).
+
+## 2b. Cuantización (C3, la F1 de #109)
+
+Las escalas no coinciden:
+- `kg_lead_equivalent`: 4 decimales.
+- `transfer_lines.quantity_*`: 4 decimales.
+- La transformación y `materials.current_stock`: 4 decimales.
+- `inventory_movements.quantity`: **3** (`10_precisiones.log`).
+
+Si la transformación usara una cifra de 4 decimales, el movimiento la redondearía y el stock no, así que dejarían de coincidir.
+
+Regla, escrita una vez en la función de conversión:
+- `fuente = cantidad_efectiva.quantize(0.001, ROUND_HALF_UP)`. `ROUND_HALF_UP` es como Postgres redondea al guardar un numeric (medido: `1,0005 → 1,001` y `−1,0005 → −1,001`). Así la fuente redondea igual que el movimiento físico que el traslado ya escribió con esa misma cantidad.
+- `lingote = kg_lead_equivalent.quantize(0.001, ROUND_HALF_UP)`.
+- `merma = fuente − lingote` (solo kg→kg; con cambio de unidad la merma es 0).
+- El libro kg conserva sus 4 decimales sin tocarse. La diferencia máxima entre libro kg y lingote es **0,0005 kg por línea**; queda declarada y T18 la afirma.
+- Si `lingote` cuantiza a 0 (kg < 0,0005) no se convierte, igual que `zero_kg`.
+- Hoy 0 de las 87 líneas tienen el 4.º decimal (`06_plo_lin_y_fechas.log`), pero factor × cantidad lo puede producir. T18 usa una cantidad que lo produce.
 
 ## 3. Cómo se elige el lingote (D2)
 
@@ -92,6 +122,36 @@ Si el lingote ya salió (crisol, Salidas) y PLO-LIN queda negativo en JM, la anu
 
 **Enlace.** Columna `transfer_lines.transformation_id` (FK RESTRICT a `material_transformations`, nullable, con índice). Migración aditiva con `down_revision` `c3e5a7b9d1f4`. `transfer_lines` es tabla exclusiva SAC (0 filas fuera de SAC), así que la tabla compartida `material_transformations` no cambia.
 
+## 6c. Desempate del MCH (C1, bloqueaba)
+
+**El defecto.** `_get_inventory_as_of` toma el promedio de cada material del último MCH con `ORDER BY transaction_date DESC, created_at DESC` (reports.py:3189-3194), sin más desempate. `created_at` es `now()`, el inicio de la transacción, así que todas las filas que escribe una transacción empatan. La conversión única escribe en UNA transacción entre 2 y 16 filas de PLO-LIN por día. Lo mismo pasa en vivo con una recepción de varias líneas. QA 1 midió con mi simulación (`qa-1-lingote/01_empates_mch_por_dia.log`) que el 11-dic las 12 filas van de 3.156,69 a 3.417,62: el valor de PLO-LIN al 11-dic puede variar **hasta 42,8 M** según qué fila elija el `DISTINCT ON`. Es el hallazgo P2 de #182, que aquí se vuelve concreto.
+
+Medido en la copia (`10_precisiones.log`): de 12.528 filas de MCH en todas las orgs, solo hay 10.427 llaves `(org, material, fecha, created_at)` distintas. Los empates ya existen.
+
+**Regla: gana la última fila escrita.** Columna nueva `material_cost_histories.write_seq bigint`:
+- Se toma de una secuencia propia (`material_cost_histories_write_seq_seq`) como `server_default nextval(...)`.
+- La migración agrega la columna **nullable y sin default**, y DESPUÉS fija el default. Así las filas existentes quedan en NULL, sin reescribir la tabla y sin cambiar ningún empate histórico.
+- Las filas nuevas toman un número creciente por INSERT. Dentro de una transacción, el orden de escritura es el orden del número.
+- El modelo declara la columna con su `Sequence`, para que `create_all` (BD de test) y la migración coincidan: lo verifica el parity.
+
+Lectores que cambian, solo `reports.py`:
+- nivel 1 (último ≤ corte): `ORDER BY transaction_date DESC, created_at DESC, write_seq DESC NULLS LAST`;
+- Fallback 1 (primero > corte, `reports.py:3217`): `… created_at ASC, write_seq ASC NULLS FIRST`.
+
+Dos filas que empatan en fecha y `created_at` son de la misma transacción, y por lo tanto tienen las dos `write_seq` (nuevas) o las dos NULL (viejas). Lo viejo se ordena igual que hoy; lo nuevo, de forma determinista.
+
+**Opciones descartadas:**
+- `created_at = clock_timestamp()`: tres lectores cuentan con que el MCH y su movimiento empaten en `created_at`: `liquidation_redate.py:178-217` (ancla por igualdad), `inventory_views.py:742` (bisect, «empates de la misma transacción entran», #83) e `inbound_order.py:3104`. Los rompería.
+- Una columna de identidad con backfill: reescribe la tabla y reordena empates históricos de Costa y Meta, lo que cambiaría cortes ya mostrados.
+
+**No se tocan:** `record_cost_change` (el número lo pone la base) ni los otros lectores de `created_at` (`sale.py:119` `_get_last_known_cost` sigue como está; es otra pregunta).
+
+**Golden: APLICA** (N3: tabla compartida y `reports.py`). Se corre `main` contra develop con `golden_run.sh`.
+- **A:** sobre la BD migrada se esperan **0 diffs**, porque las filas viejas tienen `write_seq` NULL y nada cambia.
+- **B, control positivo:** en una copia de Costa se plantan dos MCH empatados (misma fecha y `created_at`, otro `new_cost`), con la de `write_seq` mayor insertada PRIMERO. Diff solo en las capturas as-of del Balance; la cifra se escribe antes.
+
+T17 lo prueba y la fila de plantado P-C1 quita el desempate.
+
 ## 6b. Materia prima sin existencia o sin costo en el origen (D10)
 
 Caso real: el traslado #74 (rem. 11152, despachado el 16-dic, en tránsito). Lleva 14.246 kg de POL-DUC de Circunvalar a Juan Mina, pero en Circunvalar no había polvoducto. Hoy ese material está en −14.246 en el origen y en +14.246 en JM-Tránsito, y ninguna Entrada ni compra lo explica (medido en prod por el Coordinador). Johana todavía no ha dicho de dónde sale.
@@ -125,13 +185,23 @@ Daniel las ve antes de dar el OK.
 
 **Consecuencia, y por eso O5.** Mientras el proceso del molino no se registre, el aviso 1 saldría en casi toda recepción en vivo: las bodegas de origen ya están en negativo. Es verdad, pero un aviso que sale siempre deja de leerse. Para no llenar la respuesta, los avisos van **uno por material y por recepción**, no uno por línea.
 
-**O5 para Daniel:**
-- (a) **recomendado:** dejar los dos avisos. El 1 es la única señal de que el origen no explica el material.
-- (b) dejar solo el de costo $0, el único que cambia el valor del lingote, hasta que se registre el molino.
+**O5, decidida por Daniel el 17-dic** (ventanita, vía el Coordinador): van los dos avisos, «salió de X sin existencia» y «entra a $0», y ninguno bloquea.
 
 ## 7. Conversión única de lo que ya está en JM (D8)
 
-**O2 (recomendada): por traslado, con la fecha de su recepción.** Se aplica la MISMA función a cada línea que ya cumple la regla y no tiene `transformation_id`. El orden es cronológico: `received_date, transfer_number, created_at, id`.
+**Por traslado, con la fecha de su recepción** (O2, decidida por Daniel). Se aplica a cada línea que ya cumple la regla y no tiene `transformation_id`. El orden es cronológico: `received_date, transfer_number, created_at, id`.
+
+**Una sola función de conversión (C7).** `_convert_line_to_lingote(db, transfer, line, effective_qty, kg, date, lingote_material, …)` crea la transformación, la enlaza y devuelve sus avisos (§6b). La llaman dos sitios:
+- `_emit_line_effects`, en la rama `emits`, después del kg y la maquila;
+- la conversión única.
+
+La conversión única **nunca** llama a `_emit_line_effects`, porque escribiría el kg y la maquila otra vez. Lee el dato persistido:
+- `kg_lead_equivalent`;
+- la cantidad efectiva: `resolved_quantity` si existe, si no `quantity_received`.
+
+Se detiene (fail-closed, 409 con el listado y sin escribir nada) si:
+- en alguna línea candidata `kg_lead_equivalent != kg_from_snapshot(snapshot, cantidad efectiva)[2]`;
+- algún traslado a planta está en `held_discrepancy`. Primero se resuelve: candidatas son solo las líneas de traslados `received`.
 
 Una sola regla para el pasado y el futuro, con estas ventajas:
 - anular un traslado viejo revierte su conversión igual que uno nuevo;
@@ -141,7 +211,12 @@ La alternativa (una transformación agregada por material con fecha de hoy) deja
 
 **Mecanismo:**
 - Ruta **solo superusuario** `POST /system/organizations/{org_id}/transfer-lingote-backfill` con `{"dry_run": bool}`.
-- La vista previa ejecuta exactamente lo mismo y hace `rollback`: un único camino de código, patrón de #184. Devuelve por línea: traslado, remisión, material, cantidad, kg, costo unitario del lingote, `cost_adjustment` y el número de transformación; y los totales.
+- **Vista previa por rollback (C4).** Se ejecuta exactamente lo mismo y al final se hace `rollback`: un único camino de código, patrón de #184.
+  - La respuesta se arma con **valores planos** (Decimal, str, int) copiados ANTES del rollback. Leer objetos del ORM después expiraría atributos y releería la base.
+  - Devuelve por línea: traslado, remisión, material, cantidad, kg, costo unitario del lingote, `cost_adjustment`, número de transformación, `origen_negativo` y `costo_cero`. Y los totales.
+- **Aplicar es UNA sola transacción:** todas las líneas o ninguna. Por eso las filas de MCH empatan en `created_at` y §6c es condición.
+- El 409 (stock insuficiente o C7) se decide **antes de escribir nada**, dentro del mismo camino, con lecturas.
+- El `transformation_number` sale de MAX+1 bajo lock (#106), así que el rollback no consume números. La secuencia de `write_seq` sí avanza con el dry-run: deja huecos, que son inocuos y se declaran.
 - Es idempotente: una segunda corrida tiene 0 candidatos.
 - Salta lo anulado, lo retenido sin resolver y lo ya convertido.
 - Acepta `exclude_transfer_ids` (lista explícita, que se imprime en la respuesta y en el log). Por ahora la usa solo el #70, mientras no esté anulado.
@@ -168,6 +243,21 @@ Simulación independiente del motor: `prediccion_sin70.py`, con `incorporate_int
 - «Ajuste Costo por Sobreventa y Reversiones» = **+220.182.270,31**, fechado del 1 al 6-dic. Es el relleno del hueco de PLO-LIN: los −97.602 kg salieron a 5.543 y se reponen al costo de la materia prima (#65). Con o sin el #70 da lo mismo: el hueco se llena antes del 10-dic.
 - Org-level, $0 por sede.
 
+**Qué es ese +220 M (C6)** (`11_hueco_plo_lin.log`, `12_c6_acumulado_y_hueco.log`). Es comportamiento del Modelo L (#64/#65), no un defecto del ciclo, pero Daniel lo decide con estas cifras.
+- **De dónde sale el hueco:** apertura 220.941 kg (30-nov, a 5.543) menos 318.543 kg de salidas = −97.602:
+
+| Salida de PLO-LIN | kg | % |
+|---|---|---|
+| Crisol → PLO-PUR (documentos #1–#7, 1 al 11-dic) | 151.989 | 47,7 |
+| Abono a batería, Salidas #1, #2, #4, #5 y #6 (3 al 9-dic; la #3 anulada) | 140.324 | 44,1 |
+| Ajuste #161, corrección Q-101 hacia PLO-PUR (15-dic) | 26.230 | 8,2 |
+
+- **No es todo ganancia realizada.** PLO-PUR tiene hoy 89.207 kg en existencia a 5.543, de 178.219 que le entraron (crisol más #162). Repartiendo el relleno en proporción a esas salidas, **~28 % (~61,7 M) corresponde a puro que sigue en inventario** valorado a 5.543. Es una estimación proporcional, no una reconstrucción. El resto corrige costos ya cargados: el COGS de las ventas de puro y el costo de los abonos (`adjustment_net`).
+- **La fecha reparte la ganancia distinto que un día a día.** Con O2, la ganancia queda fechada del 1 al 6-dic, días en que el pool de PLO-LIN era POSITIVO: después del 1-dic quedaban 100.952,5 kg, y el primer negativo es el 10-dic (`06_plo_lin_y_fechas.log`). Pasa porque la conversión corre hoy, con el pool de hoy. Una reconstrucción día a día no tendría hueco: cada salida habría tomado un promedio más bajo. El total del mes es el mismo, pero los cortes intramensuales no.
+  - P&L acumulado predicho por la conversión: al 1-dic +50.101.831,98; al 3-dic +158.643.466,32; al 5-dic +220.201.214,73; al 7, 9 y 11-dic +220.182.270,31.
+  - El Balance (vivo y as-of al 1, 3, 5, 7, 9 y 11-dic) y el P&L acumulado a esas fechas se miden en la copia, antes y después, con la cifra escrita en el log ANTES de correr (gate G-c6). El informe de G-prod lleva la misma tabla.
+- Daniel eligió O2 antes de ver C1 y C6. No se reabre, pero estas cifras le llegan antes del OK de prod (O1).
+
 **Balance:**
 - El inventario sube esos mismos 220,2 M (antes: materia prima 779,9 M y PLO-LIN −541,0 M; después: lingote 459,1 M): se cumple la ecuación de #65.
 - El patrimonio sube 220,2 M. Cierra parte de la brecha de 753 M con el libro (cruce r10).
@@ -180,7 +270,7 @@ Simulación independiente del motor: `prediccion_sin70.py`, con `incorporate_int
 
 **Lo que Daniel tiene que ver antes del OK** (no frena la construcción):
 1. **PLO-RET-F tiene promedio $0** (pool org −777; el molino está en −81.661). Sus 46.530 kg de lingote entran a $0, y eso infla la ganancia del relleno. El problema viene de antes: el molino no registra su proceso (SCR-MOTO 163.347 sigue en Molino mientras LOD-01, PLO-RET y PLO-RET-F salen en negativo, #99 T1). Con el proceso del molino registrado, el costo de esos materiales cambiaría.
-2. El lingote queda al **costo** (3.229/kg); el libro de Johana lo tiene a **5.543** (`RESUMEN.md` fila PLO-LIN: 880.289.373 / 158.811). Las cantidades se acercan, el valor no: es costo promedio contra precio fijo, la diferencia de siempre (#110).
+2. El lingote queda al **costo** (3.331/kg); el libro de Johana lo tiene a **5.543** (`RESUMEN.md` fila PLO-LIN: 880.289.373 / 158.811). Las cantidades se acercan, el valor no: es costo promedio contra precio fijo, la diferencia de siempre (#110).
 
 **La predicción se rehace en G-prod** sobre prod fresca, con el dry-run de la ruta Y el script independiente, que tienen que coincidir al centavo. Después del 14:33Z hubo movimientos: al menos la 16600 y posibles recepciones.
 
@@ -191,7 +281,11 @@ Simulación independiente del motor: `prediccion_sin70.py`, con `incorporate_int
   - Cantidades: la materia prima sale de JM y entra el lingote en la fecha de cada recepción, exacto por `im.date`.
   - Valor del lingote as-of: el nivel 1 lee el último MCH con fecha ≤ corte. Para cortes posteriores al 6-dic, ese es un MCH de la conversión, cuyo `new_cost` es el promedio calculado al correr la conversión con los pools de hoy. Es la clase de la memoria `mch-increase-fecha-atras`, y se declara.
   - El gate de la copia mide el Balance Detallado al 11-dic antes y después, con la cifra escrita antes de correr.
-- **Hacia adelante (recepción en vivo):** el MCH nace el día de la recepción con el pool de ese momento; no hay desfase.
+- **Hacia adelante, en vivo: también hay fechas atrás (C2).** `receive` fecha con `receipt_date`, que en pantalla arranca en la fecha del despacho (#143). `resolve` fecha con `transfer.received_date` (transfer.py:769). Por eso una recepción o resolución en vivo escribe el MCH de PLO-LIN y su `cost_adjustment` **con fecha atrás**, calculados con el pool del momento de registrar. Es la misma clase que `mch-increase-fecha-atras`, y existe hoy con cualquier ajuste fechado atrás. Consecuencias declaradas:
+  - las cantidades as-of siguen exactas por fecha;
+  - el promedio as-of de los días entre la fecha de recepción y el registro toma el `new_cost` calculado al registrar;
+  - un `cost_adjustment` puede caer en un período ya cerrado (la clase G3 de #65).
+  T14 lo cubre con una recepción fechada antes de una salida de PLO-LIN ya registrada.
 - **P&L por sede:** la conversión no cambia nada por sede. La transformación y su `cost_adjustment` son org-level ($0 por sede, #84). El kg y la maquila siguen por sede como hoy.
 
 ## 9. Lo que no cambia
@@ -235,8 +329,16 @@ Tests nuevos en `test_sac_traslado_lingote.py`. Todos leen por HTTP, salvo T13.
   - 409 si el stock no alcanza;
   - **diferencial:** la misma línea convertida en vivo y por la conversión única da filas iguales.
 - **T13** PAR: una transformación manual sigue valorando la merma (sin el kwarg, byte a byte).
-- **T14** as-of: el día anterior a la recepción hay materia prima; desde la recepción, lingote.
+- **T14** as-of: el día anterior a la recepción hay materia prima; desde la recepción, lingote. **(C2)** Además, una recepción en vivo fechada ANTES de una salida de PLO-LIN ya registrada: cantidades as-of exactas por fecha; el promedio as-of de esos días es el `new_cost` calculado al registrar; el `cost_adjustment` queda con la fecha de la recepción.
 - **T15** kg y maquila idénticos al comportamiento previo.
+- **T17** (C1) dos o más conversiones a PLO-LIN el mismo día, en UNA transacción (una recepción con varias líneas y la conversión única): el corte de ese día da el promedio FINAL. Se fuerza el desempate: la fila con `write_seq` mayor se inserta primero por ORM. Par: las filas viejas con `write_seq` NULL se ordenan como antes.
+- **T18** (C3) una cantidad efectiva que da kg con 4.º decimal: fuente y lingote a 0,001 con HALF_UP; `current_stock == Σ movimientos` para fuente y lingote; |libro kg − lingote| ≤ 0,0005; un kg < 0,0005 no convierte.
+- **T19** (C4) vista previa de la conversión única:
+  - después del dry-run, 0 cambios en las tablas y en stock y promedio de los materiales tocados;
+  - el siguiente `transformation_number` no se consumió;
+  - dry-run == aplicar (totales, filas y números) sobre la misma base, sin cambios en medio;
+  - 409 por stock, por kg que no coincide (C7) o por un traslado en `held_discrepancy`, sin escribir nada.
+- **T20** (C8) un aportante cuyo material ya está marcado `crudo`/`puro` se recibe sin convertir, sin 422, con kg y maquila como hoy. Par: el mismo material sin marca convierte.
 - **T16** (D10) materia prima que sale del origen sin existencia:
   - se recibe, convierte y avisa «salió de X sin existencia» con el stock del origen;
   - con promedio 0, avisa «entra a $0» y el lingote queda a $0;
@@ -244,22 +346,23 @@ Tests nuevos en `test_sac_traslado_lingote.py`. Todos leen por HTTP, salvo T13.
   - el PAR, un traslado con existencia en el origen y costo > 0, no avisa nada.
 
 Gates:
-- Dirigidas: grep de la superficie (`transfer`, `material_transformation`, `crucible`, la ruta `/system/`, el sufijo `/annul\b`) más las 3 guardas.
-- Plantado: la matriz se commitea antes de plantar.
-- Parity y migración up/down/up.
+- Dirigidas (N2): grep de la superficie escrito en el log, con su comando. Incluye `transfer`, `material_transformation`, `crucible`, `MaterialCostHistory`, `record_cost_change`, `_get_inventory_as_of` y los sufijos de ruta en f-strings (`/receive\b`, `/resolve\b`, `/annul\b`, la ruta `/system/…`), más las 3 guardas.
+- Plantado: la matriz se commitea antes de plantar, con la fila P-C1 (quitar el desempate) y las de C3, C4, C7 y C8.
+- Parity (con la secuencia de `write_seq`) y migración up/down/up.
+- G-c6: Balance y P&L a las seis fechas de C6 en la copia, con la cifra escrita antes.
 - e2e del detalle a 1440 y 390 (O3 decidida).
+- En la construcción: C9 (el 422 de «0 o 2 crudos» va como `blocked_reason` en la vista previa de #146, con el mismo texto) y N1 (la guarda generalizada se prueba con los dos dueños, crisol y traslado, y su par).
 
-**Golden: no aplica, y se mide en el gate.**
-- `transfer.py` vive detrás de `two_step_transfers_enabled` (403 sin el flag).
-- En `material_transformation.py`, `create` sin el kwarg queda idéntico (T13) y `annul` solo agrega una lectura.
-- Ninguna captura escribe ni lee transformaciones de otra forma (se verifica con grep de `CAPTURES`).
-- No hay cambios en `reports.py`.
+**Golden: APLICA** (C1/N3: `material_cost_histories` es compartida y cambia `reports.py`). Se corre `main` contra develop con `golden_run.sh`, prueba de vida y procedencia:
+- **A:** 0 diffs esperados, porque las filas viejas tienen `write_seq` NULL.
+- **B:** control positivo con el empate plantado en una copia de Costa (§6c). La cifra se escribe antes.
+- Lo demás sigue sin tocar las otras orgs: `transfer.py` está detrás de `two_step_transfers_enabled`, y en `material_transformation.py` `create` sin el kwarg es idéntico (T13) y `annul` solo suma una lectura.
 
 ## 12. G-prod de la conversión única (lo corre el Coordinador)
 
-1. Johana en pausa: sin recepciones, traslados, crisol ni Salidas durante la corrida.
+1. **(C5)** Johana en pausa **desde ANTES del deploy** de este ciclo y hasta `--comparar`: sin recepciones, resoluciones, traslados, crisol ni Salidas. Entre el deploy y la conversión única, cualquier recepción o resolución a planta convertiría en vivo, cambiaría el orden del pool de PLO-LIN y dejaría vieja la predicción. Las 25 líneas en tránsito, más el #74, son exactamente ese riesgo.
 1b. Decidido lo del #70 y la 16600. Si siguen vivos, el #70 va en `exclude_transfer_ids` y el informe lo nombra.
-2. `--leer` (solo GET) e informe con:
+2. `--leer` (solo GET). Se detiene (exit 2) si encuentra algún `transfer_lines.transformation_id` no nulo (cualquier conversión en vivo lo deja así) o si la cantidad de traslados `received` difiere de la escrita al pausar. Su informe trae:
    - los candidatos, con `origen_negativo` y `costo_cero` por línea (D10);
    - el stock de JM por material contra la suma de candidatos (tienen que ser iguales);
    - `min(received_date)` ≥ 1-dic;
@@ -284,7 +387,7 @@ Gates:
 - **O2, decidida por Daniel el 17-dic** (ventanita, vía el Coordinador, la recomendada): la conversión única se hace por traslado, con la fecha de su recepción (§7).
 - **O3, decidida por Daniel el 17-dic** (ventanita, vía el Coordinador, la recomendada): el detalle del traslado muestra «Convertido a lingote: N kg · Transformación #M» (§10). Hay e2e a 1440 y 390.
 - **O4, decidida por Daniel el 17-dic** (ventanita, vía el Coordinador, la recomendada): si la planta no está configurada (`willard_sede_drosses` None), la conversión no hace nada (§2, T6).
-- **O5** (§6b), pendiente: dejar los avisos de «origen sin existencia» y «entra a $0» (recomendada), o solo el de $0. El Coordinador se la está preguntando a Daniel.
+- **O5, decidida por Daniel el 17-dic** (ventanita, vía el Coordinador, la recomendada): van los dos avisos de §6b, ninguno bloquea (T16).
 
 Para Johana, vía el Coordinador, sin frenar nada:
 - los −20.983 kg (§7), o −8.483 si el #70 se queda;
