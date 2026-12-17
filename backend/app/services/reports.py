@@ -3191,6 +3191,11 @@ class ReportService:
                     MaterialCostHistory.material_id,
                     MaterialCostHistory.transaction_date.desc(),
                     MaterialCostHistory.created_at.desc(),
+                    # Desempate entre filas de la MISMA transaccion (empatan en
+                    # created_at = now()): gana la ultima escrita (§6c del plan
+                    # del lingote, C1 de QA 1). Filas previas a la columna: NULL,
+                    # mismo orden que antes.
+                    MaterialCostHistory.write_seq.desc().nulls_last(),
                 )
             ).all()
             for mat_id, cost in cost_rows:
@@ -3215,6 +3220,8 @@ class ReportService:
                         MaterialCostHistory.material_id,
                         MaterialCostHistory.transaction_date.asc(),
                         MaterialCostHistory.created_at.asc(),
+                        # Espejo del desempate del nivel 1 (§6c): la PRIMERA escrita.
+                        MaterialCostHistory.write_seq.asc().nulls_first(),
                     )
                 ).all()
                 for mat_id, cost in fallback_rows:

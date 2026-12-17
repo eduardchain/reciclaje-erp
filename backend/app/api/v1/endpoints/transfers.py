@@ -11,6 +11,7 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_org_flag, require_permission
@@ -44,6 +45,12 @@ def _line_response(line: TransferLine) -> TransferLineResponse:
             abs(recv - line.quantity_dispatched) / line.quantity_dispatched
         ).quantize(Decimal("0.0001"))
     material = line.material
+    # O3: la conversion a lingote, solo si la ruta la cargo (detalle). En el
+    # listado la relacion no esta cargada y leerla seria una consulta por linea.
+    t = None
+    if line.transformation_id is not None and "transformation" not in sa_inspect(line).unloaded:
+        t = line.transformation
+    t_line = t.lines[0] if t is not None and t.lines else None
     return TransferLineResponse(
         id=line.id,
         material_id=line.material_id,
@@ -60,6 +67,15 @@ def _line_response(line: TransferLine) -> TransferLineResponse:
         discrepancy_task_id=line.discrepancy_task_id,
         effects_emitted=line.effects_emitted,
         variance_pct=variance,
+        transformation_id=line.transformation_id,
+        transformation_number=t.transformation_number if t is not None else None,
+        transformation_status=t.status if t is not None else None,
+        lingote_quantity=t_line.quantity if t_line is not None else None,
+        lingote_material_code=(
+            t_line.destination_material.code
+            if t_line is not None and t_line.destination_material is not None
+            else None
+        ),
     )
 
 
@@ -110,6 +126,7 @@ def _preview_response(result: PreviewResult) -> TransferEffectsPreviewResponse:
                 lead_factor=ln.lead_factor,
                 kg_lead_equivalent=ln.kg_lead_equivalent,
                 maquila_amount=ln.maquila_amount,
+                converts_to_lingote=ln.converts_to_lingote,
             )
             for ln in result.lines
         ],

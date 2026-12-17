@@ -45,6 +45,7 @@ interface RawPreviewLine
     | "lead_factor"
     | "kg_lead_equivalent"
     | "maquila_amount"
+    | "converts_to_lingote"
   > {
   effective_quantity: RawNumber;
   variance_pct?: RawNumber;
@@ -52,6 +53,7 @@ interface RawPreviewLine
   lead_factor?: RawNumber;
   kg_lead_equivalent?: RawNumber;
   maquila_amount?: RawNumber;
+  converts_to_lingote?: boolean;
 }
 
 interface RawPreview {
@@ -73,6 +75,7 @@ export function parseEffectsPreview(raw: RawPreview): TransferEffectsPreview {
       lead_factor: numOrNull(ln.lead_factor),
       kg_lead_equivalent: numOrNull(ln.kg_lead_equivalent),
       maquila_amount: numOrNull(ln.maquila_amount),
+      converts_to_lingote: ln.converts_to_lingote ?? false,
     })),
   };
 }

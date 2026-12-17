@@ -1,4 +1,6 @@
-# Plan — SAC: el traslado a planta convierte a lingote al recibir (v1.4)
+# Plan — SAC: el traslado a planta convierte a lingote al recibir (v1.5)
+
+v1.5 (17-dic): solo §12 pasos 2 y 3, por C14–C16 del veredicto de QA 1 a la pasada 1 (`qa-1-lingote/pasada1_veredicto.md`, ffa531db…): `--leer` no es solo GET, la exclusión falla cerrado y el script arma solo el orden y el lingote.
 
 v1.4 (17-dic): solo C12 (§12, paso 0) y la corrección de la frase del parity en §6c (C11 d), del veredicto de QA 1 sobre la v1.3 (`qa-1-lingote/plan_v1_3_veredicto.md`, 815e5e31…).
 
@@ -368,7 +370,12 @@ Gates:
 0. **(C12)** Antes del deploy, 0 traslados a planta en `held_discrepancy` (en la copia hay 0, `04_traslados.log`). Si aparece alguno, se resuelve ANTES de desplegar, dentro de la pausa. Si se resolviera después, convertiría en vivo, dejaría `transformation_id` no nulo y `--leer` saldría con exit 2; la conversión única además daría 409 (C7).
 1. **(C5)** Johana en pausa **desde ANTES del deploy** de este ciclo y hasta `--comparar`: sin recepciones, resoluciones, traslados, crisol ni Salidas. Entre el deploy y la conversión única, cualquier recepción o resolución a planta convertiría en vivo, cambiaría el orden del pool de PLO-LIN y dejaría vieja la predicción. Las 25 líneas en tránsito, más el #74, son exactamente ese riesgo.
 1b. Decidido lo del #70 y la 16600. Si siguen vivos, el #70 va en `exclude_transfer_ids` y el informe lo nombra.
-2. `--leer` (solo GET). Se detiene (exit 2) si encuentra algún `transfer_lines.transformation_id` no nulo (cualquier conversión en vivo lo deja así) o si la cantidad de traslados `received` difiere de la escrita al pausar. Su informe trae:
+2. `--leer`, en dos tiempos (C16 de QA 1 a la pasada 1):
+   - primero SOLO GET, y se escribe `lectura.json`;
+   - después el POST del dry-run. **No es una lectura pura:** corre la conversión dentro de una transacción y hace rollback, así que toma los locks de numeración y consume valores de la secuencia `write_seq` (no deja filas). Su respuesta, 200 o 409, se agrega a `lectura.json`, que se reescribe: un 409 queda escrito con su texto.
+   - Se detiene (exit 2) si el dry-run no dio 200, si encuentra algún `transfer_lines.transformation_id` no nulo (cualquier conversión en vivo lo deja así) o si la cantidad de traslados `received` difiere de la escrita al pausar.
+   - `exclude_transfer_ids` falla cerrado (C14): un id que no es traslado de la organización da 422 sin escribir, y la respuesta dice, por id, si excluyó líneas, si estaba anulado o si no tenía candidatas.
+   Su informe trae:
    - los candidatos, con `origen_negativo` y `costo_cero` por línea (D10);
    - el stock de JM por material contra la suma de candidatos (tienen que ser iguales);
    - `min(received_date)` ≥ 1-dic;
@@ -377,7 +384,7 @@ Gates:
    - el Balance General vivo y al 11-dic;
    - el libro kg (conteo y suma);
    - los movimientos de dinero (conteo y suma).
-3. Predicción escrita: dry-run de la ruta y script independiente, que tienen que coincidir al centavo. Se le muestra a Daniel.
+3. Predicción escrita: dry-run de la ruta y script independiente, que tienen que coincidir al centavo. El script arma por su cuenta, desde los detalles, las candidatas, su orden (fecha de recepción, número de traslado) y el lingote de cada línea (kg del detalle a 0,001 HALF_UP); no los copia del dry-run (C15). Se le muestra a Daniel.
 4. OK de Daniel con las cifras.
 5. `--aplicar`, después `--comparar`, con exit 4 si falla:
    - N transformaciones enlazadas;

@@ -244,7 +244,8 @@ export function previewLineMessage(
         tone: "ok",
         text:
           `Al ${verb}: ${formatWeight(preview.kg_lead_equivalent, "kg")} de plomo ` +
-          `(× ${factorText(preview.formula_type, preview.lead_factor)}) · maquila ${maquila}`,
+          `(× ${factorText(preview.formula_type, preview.lead_factor)}) · maquila ${maquila}` +
+          (preview.converts_to_lingote ? " · entra como lingote" : ""),
       };
     }
     case "held": {

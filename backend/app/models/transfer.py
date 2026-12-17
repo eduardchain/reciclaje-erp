@@ -36,6 +36,7 @@ from app.models.base import Base, GUID, OrganizationMixin, TimestampMixin
 
 if TYPE_CHECKING:
     from app.models.exception_task import DiscrepancyTask
+    from app.models.material_transformation import MaterialTransformation
     from app.models.material import Material
     from app.models.user import User
     from app.models.warehouse import Warehouse
@@ -254,6 +255,17 @@ class TransferLine(Base, OrganizationMixin, TimestampMixin):
         comment="True cuando intersede + par de esta linea ya se emitieron",
     )
 
+    # plan-sac-lingote-al-recibir D1: la transformacion que convirtio la linea a
+    # lingote al recibir/resolver (o la conversion unica). Patron #109
+    # (`crucible_charges.transformation_id`).
+    transformation_id: Mapped[Optional[UUID]] = mapped_column(
+        GUID(),
+        ForeignKey("material_transformations.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+        comment="Transformacion materia prima -> lingote (NULL = no convirtio)",
+    )
+
     __table_args__ = (
         CheckConstraint(
             "quantity_dispatched > 0", name="ck_transfer_lines_qty_dispatched_positive"
@@ -272,6 +284,10 @@ class TransferLine(Base, OrganizationMixin, TimestampMixin):
 
     discrepancy_task: Mapped[Optional["DiscrepancyTask"]] = relationship(
         "DiscrepancyTask", foreign_keys=[discrepancy_task_id]
+    )
+
+    transformation: Mapped[Optional["MaterialTransformation"]] = relationship(
+        "MaterialTransformation", foreign_keys=[transformation_id]
     )
 
     def __repr__(self) -> str:

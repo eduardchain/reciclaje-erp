@@ -77,6 +77,8 @@ export interface TransferEffectsPreviewLine {
   lead_factor: number | null;
   kg_lead_equivalent: number | null;
   maquila_amount: number | null;
+  /** La acción real convertirá la línea a lingote (traslado a planta; plan del lingote §10) */
+  converts_to_lingote: boolean;
 }
 
 export interface TransferEffectsPreview {
@@ -107,6 +109,12 @@ export interface TransferLineResponse {
   discrepancy_task_id?: string | null;
   effects_emitted: boolean;
   variance_pct?: number | null;
+  /** Conversión a lingote de la línea (solo en el detalle; plan del lingote O3) */
+  transformation_id?: string | null;
+  transformation_number?: number | null;
+  transformation_status?: string | null;
+  lingote_quantity?: number | string | null;
+  lingote_material_code?: string | null;
 }
 
 export interface TransferResponse {

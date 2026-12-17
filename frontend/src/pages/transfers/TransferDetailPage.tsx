@@ -23,6 +23,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { PageHeader } from "@/components/shared/PageHeader";
+import { TransformationLink } from "@/components/shared/EntityLink";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -80,6 +81,20 @@ function LineRow({ line }: { line: TransferLineResponse }) {
       <TableCell className="font-medium">
         {line.material_code}
         <span className="hidden lg:inline text-slate-500"> — {line.material_name}</span>
+        {/* Plan del lingote O3: la línea que entró a planta se convirtió a lingote. */}
+        {line.transformation_id != null && line.transformation_number != null && (
+          <span className="block text-xs font-normal text-slate-500">
+            Convertido a lingote:{" "}
+            {line.lingote_quantity != null
+              ? formatWeight(Number(line.lingote_quantity), "kg")
+              : "—"}{" "}
+            {line.lingote_material_code ?? ""} ·{" "}
+            <TransformationLink id={line.transformation_id}>
+              Transformación #{line.transformation_number}
+            </TransformationLink>
+            {line.transformation_status === "annulled" && " (anulada)"}
+          </span>
+        )}
       </TableCell>
       <TableCell className="text-right">
         {formatWeight(line.quantity_dispatched, line.material_unit)}

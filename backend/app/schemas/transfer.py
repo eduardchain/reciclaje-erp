@@ -126,6 +126,13 @@ class TransferLineResponse(BaseModel):
     variance_pct: Optional[Decimal] = Field(
         None, description="|recibido - despachado| / despachado, 4 decimales; NULL sin recibir"
     )
+    # plan-sac-lingote-al-recibir O3: la conversion a lingote de la linea. Solo
+    # en las rutas de DETALLE (el listado no carga la transformacion: None).
+    transformation_id: Optional[UUID] = None
+    transformation_number: Optional[int] = None
+    transformation_status: Optional[str] = None
+    lingote_quantity: Optional[Decimal] = None
+    lingote_material_code: Optional[str] = None
 
 
 class TransferResponse(BaseModel):
@@ -194,6 +201,9 @@ class TransferEffectsPreviewLine(BaseModel):
     )
     maquila_amount: Optional[Decimal] = Field(
         None, description="Solo con outcome = emits; None sin flag, tarifa o monto > 0"
+    )
+    converts_to_lingote: bool = Field(
+        False, description="La accion real convertira la linea a lingote (traslado a planta)"
     )
 
 
