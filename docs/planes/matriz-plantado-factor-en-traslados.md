@@ -48,3 +48,39 @@ T14 y T14b se escriben sobre el árbol rebasado (§4 del plan). Estas dos filas 
 | PF4 | la recepción ignora `factor_choices` (sin selector) | E3 (selector de la recepción) |
 
 PF4 no es literalmente «ofrece la lista vigente». La pantalla de detalle no carga la fórmula vigente, así que ese defecto exigiría código nuevo para plantarlo. Lo que sí se planta es su consecuencia observable: que el selector de la recepción no salga de `factor_choices`.
+
+## Adenda 1 — resultado del plantado sobre 82f9b12 (17-dic)
+
+La matriz de arriba no se reescribe. Esta adenda anota lo que pasó. Evidencia en `~/sac-evidencia/2026-12-17/coder-2-factor-traslados/plantado/` (un log por fila, `plantado_r1_filas1a12.log`, `plantado_r2_filas13y14.log`, `plantado_front_r2.log`). Cada fila se planta sobre una copia detached (`coder-2-factor-plant` y `coder-2-factor-plantf`), borra `__pycache__`, corre con `--tb=line`, restaura con `git checkout` y verifica el hash del árbol contra la base (`05a2d5f765ea9d24`). Los 18 cierres dieron `restaurado=OK`.
+
+**Backend (`test_sac_factor_traslados.py`, más `test_sac_factor_willard.py` en P1 y P11):**
+
+| Fila | Cayeron | Contra lo predicho |
+|---|---|---|
+| P1 | 14 | los 14 previstos, incluido T10 de #140 |
+| P2 | 7 | previstos más t7_despacho (de más) |
+| P3 | 8 | previstos más t7_formula_missing (de más) |
+| P4 | 2 | los 2 previstos |
+| P5 | 3 | **t6 receive, t6 resolve y t6c; NO cayó t7_recepcion** |
+| P6 | 1 | t6c, como estaba escrito |
+| P7 | 2 | t7_despacho y t7_recepcion |
+| P8 | 6 | los 6 previstos |
+| P9 | 1 | t4_e7 |
+| P10 | 4 | previstos más t7b (de más) |
+| P11 | 1 | t9_textos_de_la_entrada |
+| P12 | 0 | **no cae, como se predijo**: mutante equivalente (una sola transacción) |
+| P13 | 1 | t1 |
+| P14 | 1 | t3 |
+
+**La única predicción que falló es P5 con t7_recepcion, y es error de la predicción, no un hueco.** La validación de la opción vive en `_snapshot_for`, que `preview_receive` llama ANTES de `_preview_line`. Quitar el kwarg `snapshot` de `_preview_line` no cambia el 422, así que t7_recepcion, que mide solo la validación, sigue pasando. La fila queda atrapada por t6 receive, t6 resolve y t6c, que miden el cálculo.
+
+**Pantalla (e2e sobre `reciclaje_coder_2_factor_18`, a 1440):** el control sin plantar dio 24 OK / 0 FALLA. Una primera corrida del control dio 3 FALLA y se descartó como inválida (`PF_control_r1_INVALIDA_cors_5217.log`): al backend le faltaba el origen :5217 en CORS, un defecto del instrumento y no del frente.
+
+| Fila | Pasos | Resultado |
+|---|---|---|
+| PF1 | E2 | cae en 3: el selector aparece en CV→Molino, no desaparece, y el POST lleva `conversion_option: null` |
+| PF2 | E5 | cae en 2: el cuerpo de dispatch deja de ser idéntico al de develop y lleva `conversion_option` |
+| PF3 | E3 | cae en 1: tras cambiar el factor queda a la vista la cifra del 70 % |
+| PF4 | E3 | cae: el selector de la recepción no aparece |
+
+Falta, sobre el árbol rebasado con el lingote: P15 y P16 (C1 y C2), T14 y T14b.
