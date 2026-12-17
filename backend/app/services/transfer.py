@@ -2151,6 +2151,10 @@ class TransferService:
         toca la linea."""
         if "conversion_option" not in rl.model_fields_set:
             return line.conversion_formula_snapshot
+        if rl.conversion_option is None and not line.is_contributor:
+            # N1 de QA 2: `null` (el defecto) en una linea que no genera plomo no
+            # pide nada; el despacho tampoco lo rechaza. Solo un nombre da 422.
+            return line.conversion_formula_snapshot
         material = db.get(Material, line.material_id)
         if not line.is_contributor:
             raise HTTPException(

@@ -660,6 +660,17 @@ class TestRechazos:
         assert _counts(db_session) == antes
         assert [_snapshot_fresh(ln["id"]) for ln in t["lines"]] == snaps
 
+    def test_t7b_null_en_linea_no_aportante_no_pide_nada(
+        self, client, org_headers, db_session, base, wh_cv, wh_jm, dross, no_formula,
+    ):
+        """N1 de QA 2: `null` (el defecto) en una linea que no genera plomo se
+        acepta en el despacho, la recepcion y su vista previa; un nombre da 422."""
+        t = _dispatch(client, org_headers, wh_cv, wh_jm,
+                      [_line(dross, 100), _line(no_formula, 300, conversion_option=None)])
+        _preview_receive(client, org_headers, t, [100, 300], options={1: None})
+        r = _receive(client, org_headers, t, [100, 300], options={1: None})
+        assert _dec(_line_by_id(r, t["lines"][0]["id"])["kg_lead_equivalent"]) == Decimal("70.0000")
+
     def test_t7_formula_missing_con_opcion(
         self, client, org_headers, db_session, base, wh_cv, wh_jm, dross,
     ):
@@ -721,10 +732,26 @@ class TestAnular:
     def test_t11_anular_un_traslado_con_alternativa(
         self, client, org_headers, db_session, base, wh_cv, wh_jm, dross, intersede_account,
     ):
+        def saldo_intersede():
+            db_session.expire_all()
+            return db_session.execute(
+                select(func.coalesce(func.sum(KgLedgerMovement.delta_kg), 0)).where(
+                    KgLedgerMovement.account_id == intersede_account.id,
+                    KgLedgerMovement.status == "confirmed",
+                )
+            ).scalar_one()
+
+        # un saldo previo distinto de cero, para que «igual al de antes» no sea 0 == 0
+        previo = _dispatch(client, org_headers, wh_cv, wh_jm, [_line(dross, 500)])
+        _receive(client, org_headers, previo, [500])
+        antes = saldo_intersede()
+        assert antes == Decimal("350.0000")
+
         t = _dispatch(client, org_headers, wh_cv, wh_jm,
                       [_line(dross, 1000, conversion_option="Drosses 100%")])
         _receive(client, org_headers, t, [1000])
         assert _kg_of_transfer(db_session, t["id"]) == Decimal("1000.0000")
+        assert saldo_intersede() == antes + Decimal("1000.0000")
         mm_vivos = db_session.execute(
             select(func.count()).select_from(MoneyMovement).where(
                 MoneyMovement.source_id == t["id"], MoneyMovement.status == "confirmed"
@@ -741,6 +768,7 @@ class TestAnular:
                 MoneyMovement.source_id == t["id"], MoneyMovement.status == "confirmed"
             )
         ).scalar_one() == 0
+        assert saldo_intersede() == antes
 
 
 # ---------------------------------------------------------------------------

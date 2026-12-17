@@ -170,7 +170,7 @@ function FactorSelect({
         value={value ?? DEFAULT_FACTOR}
         onValueChange={(v) => onChange(v === DEFAULT_FACTOR ? null : v)}
       >
-        <SelectTrigger>
+        <SelectTrigger aria-label={`Factor de conversión de ${line.material_code ?? "la línea"}`}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
