@@ -257,6 +257,9 @@ export interface InboundDiscrepancyAdjustment {
   unit_cost: number | null;
   /** con signo: + ganancia (sobrante), − pérdida (faltante) */
   total_value: number;
+  /** plan-sac-entrada-a-cero D7: ajuste de costo del pool (#65/#66), tal como
+   *  lo suma el P&L (> 0 ganancia). Llega como texto (Decimal): `num()`. */
+  cost_adjustment: number;
   status: string;
 }
 

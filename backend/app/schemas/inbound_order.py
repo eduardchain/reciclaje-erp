@@ -195,8 +195,11 @@ class InboundLiquidateLine(BaseModel):
 
     material_id: UUID
     # D6: precio de referencia — obligatorio si la linea queda con descuadre
-    # != 0 (D16, validado en servicio ANTES de empezar a liquidar)
-    reference_unit_price: Optional[Decimal] = Field(None, gt=0)
+    # != 0 (D16, validado en servicio ANTES de empezar a liquidar).
+    # Acepta 0 (plan-sac-entrada-a-cero D1): un 0 explicito solo vale en una
+    # linea SIN asignaciones y con sobrante (el material entra sin costo); el
+    # servicio rechaza cualquier otro 0, y un positivo que se redondea a 0.
+    reference_unit_price: Optional[Decimal] = Field(None, ge=0)
     # D8: declaracion explicita "este material no es de nadie" — sin ella,
     # una linea sin asignaciones bloquea la liquidacion (descuido != descuadre)
     unallocated_intentional: bool = False
@@ -375,6 +378,11 @@ class InboundDiscrepancyAdjustment(BaseModel):
     quantity: Decimal               # SIEMPRE positiva; el signo lo da el tipo
     unit_cost: Optional[Decimal] = None
     total_value: Decimal            # signed: + ganancia, − perdida
+    # plan-sac-entrada-a-cero D7: el ajuste de costo del pool (#65/#66), tal
+    # como lo suma el P&L en «Ajuste Costo por Sobreventa y Reversiones»
+    # (> 0 ganancia). Lo que la Entrada mando a resultados es
+    # total_value + cost_adjustment.
+    cost_adjustment: Decimal = Decimal("0")
     status: str
 
 

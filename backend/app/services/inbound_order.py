@@ -66,7 +66,7 @@ from app.schemas.inbound_order import (
     InboundOrderCreate,
     InboundOrderUpdate,
 )
-from app.schemas.inventory_adjustment import DecreaseCreate, IncreaseCreate
+from app.schemas.inventory_adjustment import DecreaseCreate, IncreaseCreate, IncreaseInternal
 from app.schemas.purchase import PurchaseCreate, PurchaseFullUpdate, PurchaseLineCreate
 from app.services.inventory_costing import incorporate_into_pool, remove_from_pool
 from app.services.material_cost_history import material_cost_history_service
@@ -693,8 +693,13 @@ class InboundOrderService:
             # el numero que valora el descuadre sea el que se persiste, venga
             # de la pantalla o del API.
             if pl.reference_unit_price is not None:
-                pl.reference_unit_price = pl.reference_unit_price.quantize(REF_Q)
-                if pl.reference_unit_price <= 0:
+                # plan-sac-entrada-a-cero D1: un 0 ESCRITO es una intencion (el
+                # material entra sin costo; el lazo de validacion decide si la
+                # linea lo admite). Un positivo que el redondeo lleva a 0 no lo
+                # es: sigue siendo el 422 de siempre. Se compara el valor CRUDO.
+                raw_ref = pl.reference_unit_price
+                pl.reference_unit_price = raw_ref.quantize(REF_Q)
+                if raw_ref > 0 and pl.reference_unit_price <= 0:
                     material = db.get(Material, pl.material_id)
                     code = material.code if material else pl.material_id
                     raise _err(
@@ -835,6 +840,29 @@ class InboundOrderService:
                     f"({disc:+}) y no trae precio de referencia — es "
                     "obligatorio para valorar el descuadre (D6)"
                 )
+            # plan-sac-entrada-a-cero D1/D2: el precio base 0 solo vale en una
+            # linea SIN asignaciones (D8, arriba, ya exige la marca "sin
+            # proveedor") y con SOBRANTE: el material entra sin costo. Con
+            # compras el precio tiene que ser > 0, y un faltante a $0 subiria el
+            # costo promedio de lo que queda.
+            if pl.reference_unit_price is not None and pl.reference_unit_price == 0:
+                if pl.allocations:
+                    if disc < 0:
+                        raise _err(
+                            f"El precio base de {material.code} no puede ser $0: "
+                            "un faltante no se valora a $0 (sacar kilos a $0 "
+                            "sube el costo promedio)"
+                        )
+                    raise _err(
+                        f"El precio base de {material.code} no puede ser $0: "
+                        "tiene compras, y con compras el precio tiene que ser "
+                        "mayor que 0"
+                    )
+                if disc <= 0:
+                    raise _err(
+                        f"El precio base de {material.code} es $0 pero no hay "
+                        "sobrante que valorar"
+                    )
             # Reparto por compra §3.2: una asignacion por (linea, COMPRA) —
             # en una compra un material es UNA linea de compra (UNIQUE en BD,
             # aca el 422 legible). El mismo proveedor SI puede repetirse en la
@@ -1349,7 +1377,33 @@ class InboundOrderService:
             order_line = item["order_line"]
             ref_price = order_line.reference_unit_price
             reason = f"Descuadre de entrada #{order.order_number}"
-            if disc > 0:
+            unit = material.default_unit or "kg"
+            # Stock y promedio del pool ANTES del ajuste: los avisos (a) y (b)
+            # de plan-sac-entrada-a-cero D4 los comparan con el despues.
+            stock_before = material.current_stock_liquidated
+            avg_before = material.current_average_cost
+            if disc > 0 and ref_price == 0:
+                # plan-sac-entrada-a-cero D3: el sobrante entra SIN COSTO. El 0
+                # llega por el kwarg keyword-only (IncreaseCreate exige > 0 y no
+                # se toca); D1 ya garantizo que la linea no tiene compras.
+                adj, a_warnings = inventory_adjustment.increase(
+                    db,
+                    IncreaseInternal(
+                        material_id=material.id,
+                        warehouse_id=order.warehouse_id,
+                        date=liq_dt,  # D21
+                        quantity=disc,
+                        reason=reason,
+                    ),
+                    organization_id, user_id=user_id, commit=False,
+                    unit_cost_override=Decimal("0"),
+                )
+                warnings.append(
+                    f"{material.code}: entran {disc.normalize():f} {unit} sin "
+                    f"costo ($0). El costo promedio pasa de "
+                    f"${avg_before:,.2f} a ${material.current_average_cost:,.2f}"
+                )
+            elif disc > 0:
                 adj, a_warnings = inventory_adjustment.increase(
                     db,
                     IncreaseCreate(
@@ -1377,6 +1431,21 @@ class InboundOrderService:
                 )
             adj.inbound_order_id = order.id  # D7 marcado (guard D17)
             warnings.extend(a_warnings)
+            # plan-sac-entrada-a-cero D4 (b): el ajuste de costo del pool
+            # (#65/#66) entra al P&L tal cual (> 0 ganancia). El texto nombra el
+            # stock antes -> despues y NO dice "estaba en negativo": en un
+            # faltante sale de remove_from_pool en ramas donde no lo estaba (C1).
+            if adj.cost_adjustment != 0:
+                sign = "+" if adj.cost_adjustment > 0 else "−"
+                kind_adj = "ganancia" if adj.cost_adjustment > 0 else "pérdida"
+                warnings.append(
+                    f"{material.code}: el descuadre deja un ajuste de costo de "
+                    f"{sign}${abs(adj.cost_adjustment):,.2f}, {kind_adj} (stock "
+                    f"{stock_before.normalize():f} → "
+                    f"{material.current_stock_liquidated.normalize():f} {unit}). "
+                    "Va al Estado de Resultados en «Ajuste Costo por Sobreventa "
+                    "y Reversiones»"
+                )
 
             # D8: dentro de tolerancia aviso, fuera resaltado — nunca bloqueo
             weighed = item["weighed"]
@@ -1385,7 +1454,6 @@ class InboundOrderService:
             # imprime "10.0000"); normalize() sí, y `:f` evita la notación
             # cientifica que normalize() introduce en enteros grandes
             qty_txt = f"{abs(disc).normalize():f}"
-            unit = material.default_unit or "kg"
             if weighed > 0:
                 pct = abs(disc) / weighed
                 marker = "dentro de" if pct <= tolerance else "FUERA de"
@@ -1482,6 +1550,11 @@ class InboundOrderService:
         # el dia de negocio). Es un instante puro, por eso now(utc) y no el
         # reloj de negocio (#91: la guarda solo prohibe derivar un DIA de aqui)
         order.liquidated_ts = datetime.now(timezone.utc)
+        # plan-sac-entrada-a-cero D5: quien y que dia de NEGOCIO (liq_dt, el
+        # mismo de las compras, D21). Sin compras era el unico registro que
+        # faltaba. Se escriben y se limpian junto a liquidated_ts.
+        order.liquidated_by = user_id
+        order.liquidated_at = liq_dt
         db.commit()
         db.refresh(order)
         return order, warnings
@@ -1514,6 +1587,8 @@ class InboundOrderService:
         warnings = self._revert_entrada_liquidation(db, order, organization_id, user_id)
         order.status = "reviewed"
         order.liquidated_ts = None  # se re-estampa al re-liquidar
+        order.liquidated_by = None  # plan-sac-entrada-a-cero D5
+        order.liquidated_at = None
 
         if commit:
             db.commit()
@@ -3172,6 +3247,7 @@ class InboundOrderService:
                 quantity=abs(a.quantity),
                 unit_cost=a.unit_cost,
                 total_value=signed,
+                cost_adjustment=a.cost_adjustment,
                 status=a.status,
             ))
         return out
