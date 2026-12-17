@@ -84,3 +84,17 @@ La matriz de arriba no se reescribe. Esta adenda anota lo que pasó. Evidencia e
 | PF4 | E3 | cae: el selector de la recepción no aparece |
 
 Falta, sobre el árbol rebasado con el lingote: P15 y P16 (C1 y C2), T14 y T14b.
+
+## Adenda 2 — árbol rebasado sobre 481f3ca, antes de plantar P17 (17-dic)
+
+La matriz y la adenda 1 no se reescriben. El rebase sobre el merge del lingote (481f3ca) dejó la rama en 2594834, con T14/T14b en `test_sac_factor_traslados_lingote.py`. P15 y P16 ya estaban escritas en la matriz (3f2f40d). Esta adenda suma una fila que la pasada 1 no tenía.
+
+**Por qué P17.** C2 de QA 2 pide el orden correcto en `receive` y en `resolve`. P16 solo mueve la llamada de `receive`. La de `resolve` la protege hoy P4, que la quita entera, pero no una que se haya movido de lugar. Se planta aparte, con la predicción escrita antes.
+
+| Fila | Defecto plantado | Debe caer (al menos) |
+|---|---|---|
+| P17 | (C2, `resolve`) `_apply_conversion_options` se mueve al final de `resolve`, después del bucle de efectos | `test_t14_escogido_al_resolver_una_linea_retenida` (el lingote sale con el 70 %: 630 kg en vez de 900), `test_t5_resolver_con_otra_y_con_null` |
+
+**No debe caer:** `test_t14b_resolve_preview_dice_lingote_con_el_factor_escogido`. La vista previa de la resolución no pasa por `resolve`.
+
+Se corre `test_sac_factor_traslados_lingote.py`, `test_sac_factor_traslados.py` y `test_sac_traslado_lingote.py`, con respaldo por ruta y cierre por hash del árbol, como las filas anteriores.
