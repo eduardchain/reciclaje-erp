@@ -295,7 +295,9 @@ export default function AccountStatementPage() {
   const balanceAtDateTo = data?.balance_at_date_to ?? null;
   const showCut = !!dateTo && balanceAtDateTo !== null;
 
-  const canExport = !!thirdPartyId && movements.length > 0;
+  // Mientras llega la lista nueva (placeholder) las filas son las del filtro anterior: un archivo armado ahora
+  // saldría con las filas viejas y el rótulo del filtro nuevo.
+  const canExport = !!thirdPartyId && movements.length > 0 && !isPlaceholderData;
   // Saldo proyectado (pedido de Gustavo): la misma consulta que la tarjeta; sin bandera o permisos no pide nada.
   const { data: projectedData } = useProjectedBalance(thirdPartyId || null);
   const projected = projectedData && hasProjectedContent(projectedData) ? toProjectedExport(projectedData) : undefined;

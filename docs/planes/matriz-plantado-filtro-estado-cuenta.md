@@ -65,3 +65,11 @@ Plan: adenda 2. Se agregan, sin tocar ninguna fila anterior.
 | PF11 | la marca « · inactivo» entra al texto que busca el selector (`value={opt.label + " · inactivo"}`) | E7 (buscar «inactivo» ya encuentra a los inactivos) | |
 | PF12 | `EntitySelect` pinta la marca sin mirar `inactive` (todas las opciones con `is_active=false`, o todas) | E7 (el conteo de marcadas deja de ser 4) | |
 | PF13 | el botón del selector pierde la marca del tercero elegido | E7 (el botón conserva la marca) | |
+
+## Adenda 2 a la matriz (17-dic, antes de plantar): notas de QA 2 y filas que ningún test distinguía
+
+| Fila | Defecto plantado | Cae | Por qué |
+|---|---|---|---|
+| PF14 | `canExport` sin `!isPlaceholderData` | E8 | el botón sigue activo mientras llega la lista nueva |
+
+Dos filas de la matriz original cambian de test sin cambiar de defecto (delta aceptado por QA 2): **B8** cae en `test_t10_no_depende_de_q` con el corte en el 04-05 (antes, con el corte en el 04-04, el defecto daba el mismo número y no caía), y **PF9** cae en E3 con Desde y filtro a la vez y su control sin filtro (antes ningún e2e mezclaba las dos cosas).

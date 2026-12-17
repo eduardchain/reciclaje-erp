@@ -204,3 +204,10 @@ E6 incluía «el scroll queda donde estaba». En la medición salió 0 en vez de
 ## Adenda 3 — 17-dic: aclaración de D4 (qué es «el texto visible de la fila»)
 
 La primera corrida de T11 cayó porque yo esperaba que `q` encontrara la **factura** y la **placa** de una compra en la vista financiera. No las encuentra, y está bien: en la vista financiera la compra es la fila «Compra #N liquidada» y no trae placa ni factura; esos dos datos son texto de la fila solo en **Operaciones** (donde son el concepto de cada línea). D4 dice «el texto visible de la fila» y eso es lo que hace el código. El test estaba mal, no el endpoint: T11 ahora busca factura y placa con `view=operations` y deja el control de que en la vista financiera no hay nada que encontrar. No cambia ninguna decisión de Daniel.
+
+## Adenda 4 — 17-dic: notas de QA 2 en la pasada 1
+
+- **N1.** Mientras llega la lista nueva (`isPlaceholderData`) los botones PDF y Excel quedan **deshabilitados**: `canExport` exige `!isPlaceholderData`. Sin eso, bajar el archivo en ese instante mezclaba las filas del filtro anterior con el rótulo del nuevo. Prueba: E8, con la respuesta del servidor retrasada a propósito (control positivo: antes de escribir y al terminar de cargar los botones están activos). Fila nueva de plantado: PF14.
+- **N2.** E7 mide la marca «inactivo» con un tercero que sale en la lista del propio selector (SAMUEL EL CALI, elegido desde el selector y no por URL).
+- **N3. Dos conteos, y cada uno cuenta lo que muestra.** La nota de la pantalla dice `total`, que **incluye** los anulados que se ven tachados (26 en Green Loop con «comisión recolección»). La leyenda del PDF y del Excel cuenta las filas **del archivo**, que **no** lleva anulados (24). No es un descuadre; E8 lo mide con los dos números.
+- **B8 y PF9** (delta aceptado por QA 2): `test_t10_no_depende_de_q` pasa a un corte en el 04-05, donde la última fila filtrada ya no trae el saldo del cierre; y E3 mira la fila «Saldo de apertura» en pantalla con Desde y filtro, con su control sin filtro.

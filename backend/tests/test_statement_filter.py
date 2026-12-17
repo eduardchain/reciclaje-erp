@@ -284,12 +284,16 @@ class TestSaldoAlCorte:
         assert d["balance_at_date_to"] == d["current_balance"]  # la invariante de #55
 
     def test_t10_no_depende_de_q(self, client, org_headers, esc):
-        a = _stmt(client, org_headers, esc["prov"].id, date_to="2026-04-04")
-        b = _stmt(client, org_headers, esc["prov"].id, date_to="2026-04-04",
+        # Corte el 04-05: el pago REF-ZETA de ese dia NO coincide con el filtro, asi que la ultima
+        # fila filtrada (#50, del 04-04) trae un saldo distinto al del cierre del 04-05. Con un corte
+        # en el 04-04 las dos cifras coincidirian y un saldo calculado sobre lo filtrado pasaria.
+        a = _stmt(client, org_headers, esc["prov"].id, date_to="2026-04-05")
+        b = _stmt(client, org_headers, esc["prov"].id, date_to="2026-04-05",
                   q="comision recoleccion")
         assert a["balance_at_date_to"] == b["balance_at_date_to"]
         # con filtro, la ultima fila visible NO sirve para el saldo: por eso va aparte
         assert b["items"][-1]["description"].endswith("#50")
+        assert b["items"][-1]["balance_after"] != b["balance_at_date_to"]
 
     def test_t10c_el_instante_justo_del_dia_siguiente_no_entra_ni_a_la_ventana_ni_al_saldo(
         self, client, org_headers, esc, db_session,
