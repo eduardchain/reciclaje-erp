@@ -18,6 +18,10 @@ from app.schemas.third_party import (
     RetentionRowResponse,
     TaxEntityRowResponse,
 )
+from app.schemas.tax_provision import (
+    TaxDeclarationAdjustmentCreate,
+    TaxDeclarationAdjustmentResponse,
+)
 from app.services.base import PaginatedResponse
 from app.services.third_party import third_party
 from app.services.collector_scope import (
@@ -329,6 +333,29 @@ def list_tax_entity_rows_endpoint(
     declarada antes de /{third_party_id}."""
     from app.services.tax_entities import list_tax_entity_rows
     return list_tax_entity_rows(db, org_context["organization_id"])
+
+
+@router.post(
+    "/tax-entities/{entity_id}/declaration-adjustment",
+    response_model=TaxDeclarationAdjustmentResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_org_flag("kg_ledger_enabled"))],
+)
+def create_tax_declaration_adjustment(
+    entity_id: UUID,
+    data: TaxDeclarationAdjustmentCreate,
+    org_context: dict = Depends(require_permission("treasury.adjust_balances")),
+    db: Session = Depends(get_db),
+):
+    """Ajuste de la diferencia de una declaración (Q-83; plan traspaso de
+    provisiones §4.2). Solo `[Impuestos] IVA por Pagar` y las `[Retenciones] X`.
+    Ruta ESTÁTICA, declarada antes de /{third_party_id}. Un usuario con alcance
+    de recolector recibe 403 (no está en SCOPED_ENDPOINTS)."""
+    from app.services.tax_declaration_adjustment import adjust_declaration
+    return adjust_declaration(
+        db, org_context["organization_id"], entity_id, data,
+        user_id=org_context["user_id"],
+    )
 
 
 @router.post(

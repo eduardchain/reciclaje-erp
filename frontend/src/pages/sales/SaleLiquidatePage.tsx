@@ -17,7 +17,8 @@ import { useSale, useLiquidateSale } from "@/hooks/useSales";
 import { usePriceSuggestions } from "@/hooks/usePriceSuggestions";
 import { useMaterials, usePayableProviders, useMoneyAccounts, useRetentionRows } from "@/hooks/useMasterData";
 import { MoneyInput } from "@/components/shared/MoneyInput";
-import { formatCurrency, formatDate, formatWeight } from "@/utils/formatters";
+import { formatCurrency, formatCurrencyDecimals, formatDate, formatWeight } from "@/utils/formatters";
+import { derivedUnit, hasCents, lineAmount, lineMode, linePricePayload, sameCents, switchPriceMode, type PriceMode, type PriceModeAnchor } from "@/utils/saleLinePrice";
 import { usePermissions } from "@/hooks/usePermissions";
 import type { SaleCommissionCreate } from "@/types/sale";
 import { useOrgSettings } from "@/hooks/useOrgSettings";
@@ -38,6 +39,12 @@ interface LiquidationLine {
   quantity: number;
   received_quantity: number;
   unit_price: number;
+  // Precio por total (plan-venta-total-exacto, solo SAC): con la bandera, la
+  // linea puede ir por total; el unitario es total ÷ recibido (O2 = R1).
+  total_price: number;
+  price_mode: PriceMode;
+  // D3d: lo que había al pasar de Total a Unitario (solo estado; no viaja en el payload).
+  price_anchor: PriceModeAnchor | null;
   unit_cost: number;
 }
 
@@ -64,6 +71,13 @@ export default function SaleLiquidatePage() {
 
   const materials = materialsData?.items ?? [];
   const payableProviders = payableData?.items ?? [];
+
+  // CC-013 y plan-venta-total-exacto: pantalla COMPARTIDA, todo lo de SAC va
+  // detras de `kg_ledger_enabled`. Las lineas se arman con los settings
+  // RESUELTOS (D3b a, C1): mientras cargan, la bandera da false y una linea por
+  // total abriria por unitario, donde un Tab la redondea a 2 decimales.
+  const { getSetting, isLoading: settingsLoading } = useOrgSettings();
+  const kgEnabled = getSetting("kg_ledger_enabled") === true;
 
   const [lines, setLines] = useState<LiquidationLine[]>([]);
   const [commissions, setCommissions] = useState<CommissionFormData[]>([]);
@@ -92,7 +106,7 @@ export default function SaleLiquidatePage() {
 
   // Inicializar líneas y comisiones desde la venta cargada
   useEffect(() => {
-    if (sale && lines.length === 0 && !waitingRemission) {
+    if (sale && lines.length === 0 && !waitingRemission && !settingsLoading) {
       const fromRemission = !remission
         ? null
         : remission.sale?.id === sale.id
@@ -115,6 +129,10 @@ export default function SaleLiquidatePage() {
             quantity: line.quantity,
             received_quantity: (fromRemission?.ok ? fromRemission.received[line.id] : undefined) ?? line.quantity,
             unit_price: price,
+            total_price: line.total_price,
+            // Abre por total si el unitario tiene mas de 2 decimales (D3).
+            price_mode: lineMode(line.unit_price, kgEnabled),
+            price_anchor: null,
             unit_cost: line.unit_cost,
           };
         }),
@@ -133,7 +151,7 @@ export default function SaleLiquidatePage() {
         );
       }
     }
-  }, [sale, getSuggestedPrice, lines.length, materials, remission, waitingRemission]);
+  }, [sale, getSuggestedPrice, lines.length, materials, remission, waitingRemission, settingsLoading, kgEnabled]);
 
   // Redirigir si la venta no es liquidable
   useEffect(() => {
@@ -142,10 +160,30 @@ export default function SaleLiquidatePage() {
     }
   }, [sale, id, navigate]);
 
+  // D3b b (patrón #124): un blur que no cambia la cifra a centavos no reescribe
+  // el unitario; uno de 8 decimales que nadie tocó sobrevive a un Tab.
   const updatePrice = (lineId: string, price: number) => {
     setLines((prev) =>
-      prev.map((l) => (l.line_id === lineId ? { ...l, unit_price: price } : l)),
+      prev.map((l) => (l.line_id === lineId && !sameCents(price, l.unit_price) ? { ...l, unit_price: price } : l)),
     );
+  };
+
+  const updateTotal = (lineId: string, total: number) => {
+    setLines((prev) =>
+      prev.map((l) => (l.line_id === lineId ? { ...l, total_price: total } : l)),
+    );
+  };
+
+  // Modo efectivo: sin la bandera, siempre por unitario (C2).
+  const modeOf = (l: LiquidationLine): PriceMode => (kgEnabled ? l.price_mode : "unit");
+  // Unitario efectivo: en modo total, total ÷ recibido (lo que guardara el servidor).
+  const unitOf = (l: LiquidationLine): number =>
+    modeOf(l) === "total" ? (derivedUnit(l.total_price, l.received_quantity) ?? 0) : l.unit_price;
+  // Cambiar de modo no pierde el número (#101; D3d). La cantidad facturada es el recibido (R1).
+  const toggleMode = (lineId: string) => {
+    setLines((prev) => prev.map((l) =>
+      l.line_id !== lineId ? l : { ...l, ...switchPriceMode(l.price_mode, l.received_quantity, l.unit_price, l.total_price, l.price_anchor) },
+    ));
   };
 
   const updateReceivedQuantity = (lineId: string, qty: number) => {
@@ -167,8 +205,7 @@ export default function SaleLiquidatePage() {
   // muestra la tarjeta, no se pide el catalogo (el hook va con `enabled`) y el
   // payload no lleva `taxes`. Es la leccion de #98 D10: lo que decide la
   // no-regresion de las otras seis organizaciones es que no manden nada nuevo.
-  const { getSetting } = useOrgSettings();
-  const taxesEnabled = getSetting("kg_ledger_enabled") === true;
+  const taxesEnabled = kgEnabled;
   const ivaRatePct = Number(getSetting("iva_rate_pct") ?? 19);
   const { data: retentionRows } = useRetentionRows(taxesEnabled);
   const taxConfigs = useMemo(() => retentionRows ?? [], [retentionRows]);
@@ -176,8 +213,8 @@ export default function SaleLiquidatePage() {
 
   // Cálculos — subtotal usa received_quantity para facturación
   const lineAmounts = useMemo(
-    () => lines.map((l) => l.received_quantity * l.unit_price),
-    [lines],
+    () => lines.map((l) => lineAmount(kgEnabled ? l.price_mode : "unit", l.received_quantity, l.unit_price, l.total_price)),
+    [lines, kgEnabled],
   );
   const subtotal = lineAmounts.reduce((sum, a) => sum + a, 0);
   const totalCost = lines.reduce((sum, l) => sum + l.unit_cost * l.quantity, 0);
@@ -189,8 +226,10 @@ export default function SaleLiquidatePage() {
     lines.reduce((sum, l) => sum + (l.received_quantity - l.quantity), 0),
   [lines]);
   const totalAmountDifference = useMemo(() =>
-    lines.reduce((sum, l) => sum + (l.received_quantity - l.quantity) * l.unit_price, 0),
-  [lines]);
+    lines.reduce((sum, l) => sum + (l.received_quantity - l.quantity) * (
+      kgEnabled && l.price_mode === "total" ? (derivedUnit(l.total_price, l.received_quantity) ?? 0) : l.unit_price
+    ), 0),
+  [lines, kgEnabled]);
   const hasDifference = Math.abs(totalQtyDifference) > 0.001;
   // Unidad del total: solo si todas las lineas comparten unidad (sino es ambiguo sumar kg + unidad).
   const diffUnit = lines.length > 0 && lines.every((l) => l.material_unit === lines[0].material_unit) ? (lines[0].material_unit || "kg") : "";
@@ -205,7 +244,7 @@ export default function SaleLiquidatePage() {
   const netProfit = totalProfit - totalCommissions;
   const netMarginPct = subtotal > 0 ? (netProfit / subtotal) * 100 : 0;
 
-  const allPricesValid = lines.every((l) => l.unit_price > 0);
+  const allPricesValid = lines.every((l) => (modeOf(l) === "total" ? l.total_price > 0 : l.unit_price > 0));
   const allReceivedValid = lines.every((l) => l.received_quantity > 0);
   // El neto es lo que el cliente termina debiendo: el "total a pagar" de la
   // factura. Con impuestos, el cobro inmediato cobra ESE numero.
@@ -226,9 +265,10 @@ export default function SaleLiquidatePage() {
       {
         id,
         data: {
+          // Claves directas: sin la bandera, el mismo objeto de siempre (C2).
           lines: lines.map((l) => ({
             line_id: l.line_id,
-            unit_price: l.unit_price,
+            ...linePricePayload(modeOf(l), l.unit_price, l.total_price),
             ...(Math.abs(l.received_quantity - l.quantity) > 0.001 && {
               received_quantity: l.received_quantity,
             }),
@@ -342,7 +382,9 @@ export default function SaleLiquidatePage() {
         <CardContent className="space-y-0">
           {lines.map((line, idx) => {
             const lineDiff = line.received_quantity - line.quantity;
-            const lineTotal = line.received_quantity * line.unit_price;
+            const mode = modeOf(line);
+            const lineTotal = lineAmounts[idx] ?? 0;
+            const effUnit = unitOf(line);
             const lineProfit = lineTotal - line.unit_cost * line.quantity;
             return (
               <FormLineGrid
@@ -381,28 +423,60 @@ export default function SaleLiquidatePage() {
                       <div className={lineDiff > 0 ? "text-emerald-600" : "text-red-600"}>
                         <div>{lineDiff > 0 ? "+" : ""}{lineDiff.toFixed(2)} {line.material_unit || "kg"}</div>
                         <div className="text-xs">
-                          ({lineDiff > 0 ? "+" : ""}{formatCurrency(lineDiff * line.unit_price)})
+                          ({lineDiff > 0 ? "+" : ""}{formatCurrency(lineDiff * effUnit)})
                         </div>
                       </div>
                     )}
                   </div>
                 </div>
                 <div className="md:col-span-2 relative">
-                  <Label className={cn("text-xs font-semibold uppercase tracking-wider text-slate-500", lineLabelClass(idx))}>Precio/kg *</Label>
-                  <MoneyInput
-                    value={line.unit_price}
-                    onChange={(v) => updatePrice(line.line_id, v)}
-                    decimals={2}
-                    placeholder="0"
-                    className={line.unit_price <= 0 ? "border-red-300" : ""}
-                  />
+                  <Label className={cn("text-xs font-semibold uppercase tracking-wider text-slate-500", lineLabelClass(idx))}>{mode === "total" ? "Total *" : "Precio/kg *"}</Label>
+                  {/* Conmutador por fila, al lado del campo: encima se ocultaría en escritorio desde la 2.ª línea (lineLabelClass). */}
+                  <div className="flex items-center gap-1">
+                    <div className="flex-1 min-w-0">
+                      {mode === "total" ? (
+                        <MoneyInput
+                          value={line.total_price}
+                          onChange={(v) => updateTotal(line.line_id, v)}
+                          decimals={2}
+                          placeholder="0"
+                          className={line.total_price <= 0 ? "border-red-300" : ""}
+                        />
+                      ) : (
+                        <MoneyInput
+                          value={line.unit_price}
+                          onChange={(v) => updatePrice(line.line_id, v)}
+                          decimals={2}
+                          placeholder="0"
+                          className={line.unit_price <= 0 ? "border-red-300" : ""}
+                        />
+                      )}
+                    </div>
+                    {kgEnabled && (
+                      <button type="button" title="Cambiar entre precio unitario y total de la línea" className="shrink-0 h-10 px-2 rounded-md border border-slate-200 bg-white text-[11px] font-medium text-indigo-600 hover:bg-indigo-50 whitespace-nowrap" onClick={() => toggleMode(line.line_id)}>
+                        {mode === "unit" ? "Unitario" : "Total"}
+                      </button>
+                    )}
+                  </div>
                   <div className="absolute left-0 w-max" style={{ top: "100%" }}>
-                    <PriceSuggestion
-                      suggestedPrice={getSuggestedPrice(line.material_id, "sale")}
-                      onApply={(p) => updatePrice(line.line_id, p)}
-                    />
-                    {line.unit_price <= 0 && (
-                      <p className="text-xs text-red-500 mt-0.5">El precio debe ser mayor a 0</p>
+                    {mode === "total" ? (
+                      line.total_price > 0 && line.received_quantity > 0 ? (
+                        <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                          {hasCents(line.total_price) ? formatCurrencyDecimals(line.total_price) : formatCurrency(line.total_price)} ÷ {formatWeight(line.received_quantity, line.material_unit || "kg")} = {formatCurrencyDecimals(effUnit)} c/u
+                        </p>
+                      ) : (
+                        <p className="text-xs text-red-500 mt-0.5">El total debe ser mayor a 0</p>
+                      )
+                    ) : (
+                      <>
+                        <PriceSuggestion
+                          suggestedPrice={getSuggestedPrice(line.material_id, "sale")}
+                          onApply={(p) => updatePrice(line.line_id, p)}
+                        />
+                        {line.unit_price <= 0 && (
+                          <p className="text-xs text-red-500 mt-0.5">El precio debe ser mayor a 0</p>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>

@@ -111,6 +111,33 @@ export interface RetentionConfigCreate {
   base_kind?: RetentionBaseKind;
 }
 
+/** Ajuste de la diferencia de una declaración (Q-83, plan traspaso de provisiones §4.2). */
+export type TaxDeclarationDirection = "paid_less" | "paid_more";
+
+export interface TaxDeclarationAdjustmentCreate {
+  /** paid_less: se declaró y pagó MENOS de lo que tenía el sistema → ingreso.
+   * paid_more: se pagó MÁS → gasto. Sin valor por defecto (#63). */
+  direction: TaxDeclarationDirection;
+  amount: number;
+  date: string;
+  reference: string;
+  notes?: string;
+}
+
+export interface TaxDeclarationAdjustmentResponse {
+  movement_id: string;
+  movement_number: number;
+  movement_type: string;
+  adjustment_class: string;
+  amount: number;
+  date: string;
+  entity_id: string;
+  entity_name: string;
+  balance_before: number;
+  balance_after: number;
+  warnings: string[];
+}
+
 export interface RetentionConfigUpdate {
   rate_pct?: number;
   base_kind?: RetentionBaseKind;

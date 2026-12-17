@@ -369,12 +369,17 @@ class SaleLine(Base, TimestampMixin):
         comment="Cantidad recibida por el cliente (si difiere de quantity)",
     )
 
+    # 8 decimales (plan-venta-total-exacto, O1 = A): con el total digitado el
+    # unitario es total / cantidad facturada, y con 2 decimales el error del
+    # redondeo se multiplicaba por la cantidad (mismo camino que #120 en compras).
     unit_price: Mapped[Decimal] = mapped_column(
-        Numeric(15, 2),
+        Numeric(21, 8),
         nullable=False,
         comment="Selling price per unit"
     )
     
+    # Con total digitado (plan-venta-total-exacto D1) es el total tal cual, a
+    # centavos; con unitario, cantidad facturada × unitario como siempre.
     total_price: Mapped[Decimal] = mapped_column(
         Numeric(15, 2),
         nullable=False,

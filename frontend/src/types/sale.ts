@@ -26,11 +26,16 @@ export interface SaleCommissionResponse {
   third_party_name: string;
 }
 
-export interface SaleLineCreate {
+/** Precio de la línea: unitario O total (plan-venta-total-exacto D3). Con el total,
+ *  el servidor guarda ese total y deriva el unitario a 8 decimales. */
+export type SaleLinePrice =
+  | { unit_price: number; total_price?: undefined }
+  | { total_price: number; unit_price?: undefined };
+
+export type SaleLineCreate = {
   material_id: string;
   quantity: number;
-  unit_price: number;
-}
+} & SaleLinePrice;
 
 export interface SaleLineResponse {
   id: string;
@@ -127,11 +132,10 @@ export interface SaleResponse extends BaseEntity {
   warnings: string[];
 }
 
-export interface SaleLiquidateLineUpdate {
+export type SaleLiquidateLineUpdate = {
   line_id: string;
-  unit_price: number;
   received_quantity?: number;
-}
+} & SaleLinePrice;
 
 export interface SaleLiquidateRequest {
   lines?: SaleLiquidateLineUpdate[];

@@ -17,6 +17,7 @@ import { PageHeader } from "@/components/shared/PageHeader";
 import { SearchInput } from "@/components/shared/SearchInput";
 import { MoneyDisplay } from "@/components/shared/MoneyDisplay";
 import { WillardTaxTemplatesBlock } from "@/components/treasury/WillardTaxTemplatesBlock";
+import { DeclarationAdjustmentDialog, type DeclarationAdjustmentTarget } from "@/components/treasury/DeclarationAdjustmentDialog";
 import { useRetentionRows, useTaxEntityRows, useCreateRetentionConfig, useUpdateRetentionConfig } from "@/hooks/useMasterData";
 import { taxBalanceNature } from "@/utils/taxBalanceNature";
 import { ROUTES } from "@/utils/constants";
@@ -42,7 +43,7 @@ function NatureBadge({ balance, small = false }: { balance: number; small?: bool
 
 export default function RetentionsPage() {
   const navigate = useNavigate();
-  const { hasPermission } = usePermissions();
+  const { hasPermission, unscoped } = usePermissions();
   const [search, setSearch] = useState("");
   const [showInactive, setShowInactive] = useState(false);
 
@@ -66,6 +67,15 @@ export default function RetentionsPage() {
 
   const canManage = hasPermission("third_parties.create");
   const canPay = hasPermission("treasury.create_movements");
+  // Q-83 (plan traspaso de provisiones §4.3): la diferencia de una declaración.
+  // Con alcance de recolector el servidor da 403 (deny-by-default): no se ofrece.
+  const canAdjust = hasPermission("treasury.adjust_balances") && unscoped;
+  const [adjustTarget, setAdjustTarget] = useState<DeclarationAdjustmentTarget | null>(null);
+  // La sección de retenciones lista una fila por tarifa: dos filas pueden ser la misma entidad.
+  const rowsPerEntity = (data ?? []).reduce<Record<string, number>>((acc, r) => {
+    if (r.entity_id) acc[r.entity_id] = (acc[r.entity_id] ?? 0) + 1;
+    return acc;
+  }, {});
   const createConfig = useCreateRetentionConfig();
   const updateConfig = useUpdateRetentionConfig();
 
@@ -150,6 +160,14 @@ export default function RetentionsPage() {
           Pagar
         </Button>
       )}
+      {canAdjust && t.tax_type === "iva" && t.is_active && (
+        <Button
+          variant="outline" size="sm" className={mobile ? "w-full" : ""} data-testid="adjust-declaration"
+          onClick={() => setAdjustTarget({ entityId: t.entity_id, label: t.label, name: t.name, currentBalance: t.current_balance })}
+        >
+          Ajustar declaración
+        </Button>
+      )}
       <Button variant="outline" size="sm" className={mobile ? "w-full" : ""} onClick={() => navigate(statementUrl(t.entity_id))}>
         {mobile ? "Estado" : "Estado de Cuenta"}
       </Button>
@@ -161,6 +179,20 @@ export default function RetentionsPage() {
       {canPay && r.entity_id && (
         <Button variant="outline" size="sm" className={mobile ? "w-full" : ""} onClick={() => navigate(`${ROUTES.TREASURY_NEW}?type=liability_payment&third_party_id=${r.entity_id}`)}>
           Pagar
+        </Button>
+      )}
+      {canAdjust && r.entity_id && (
+        <Button
+          variant="outline" size="sm" className={mobile ? "w-full" : ""} data-testid="adjust-declaration"
+          onClick={() => setAdjustTarget({
+            entityId: r.entity_id!,
+            label: RETENTION_TYPE_LABELS[r.retention_type],
+            name: r.name ?? retentionRowLabel(r),
+            currentBalance: r.current_balance,
+            sharedByRows: (rowsPerEntity[r.entity_id!] ?? 0) > 1,
+          })}
+        >
+          Ajustar declaración
         </Button>
       )}
       {r.entity_id && (
@@ -491,6 +523,7 @@ export default function RetentionsPage() {
           </div>
         </DialogContent>
       </Dialog>
+      <DeclarationAdjustmentDialog target={adjustTarget} onClose={() => setAdjustTarget(null)} />
     </div>
   );
 }
