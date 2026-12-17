@@ -598,7 +598,13 @@ class TestOtrosLectoresVenElDefecto:
     ):
         """O4 de QA 1: prueba los HELPERS de conversion de los tres lectores
         (con una formula que SI tiene la lista), no sus flujos HTTP. Lo que
-        sostiene es que cada uno lee `lead_percentage` y nunca la lista."""
+        sostiene es que cada uno lee `lead_percentage` y nunca la lista.
+
+        plan-sac-factor-en-traslados T10: en el traslado ahora son DOS casos.
+        Un snapshot sin `applied` (sin escoger, o despachado antes del cambio)
+        da el defecto; uno con `applied` da la alternativa escogida (D2). N1:
+        es lo que hace cuadrar el C7 del backfill del lingote si una linea con
+        alternativa llegara a ser candidata."""
         from app.services.crucible_charge import crucible_charge_service
         from app.services.transfer import TransferService
         from app.services.willard_delivery import WillardDeliveryService
@@ -610,6 +616,8 @@ class TestOtrosLectoresVenElDefecto:
         snapshot = {"formula_type": formula.formula_type, "parameters": formula.parameters}
         qty = Decimal("1000")
         assert TransferService._kg_from_snapshot(snapshot, qty) == Decimal("590.0000")
+        escogido = {**snapshot, "applied": {"label": "Seco escurrido", "lead_percentage": 0.56}}
+        assert TransferService._kg_from_snapshot(escogido, qty) == Decimal("560.0000")
         assert WillardDeliveryService._kg_from_formula(formula, qty) == Decimal("590.0000")
         lead_kg, _ = crucible_charge_service._dross_lead_kg(
             db_session, db_session.get(Material, scr.id), qty, test_organization.id,

@@ -58,6 +58,8 @@ LINE_KEYS = {
     "transfer_line_id", "effective_quantity", "outcome", "hold_reason",
     "variance_pct", "tolerance_pct", "formula_type", "lead_factor",
     "kg_lead_equivalent", "maquila_amount",
+    # plan-sac-factor-en-traslados D5: la opcion con que se calculo
+    "conversion_option",
     # plan-sac-lingote-al-recibir: la linea dice si entra como lingote.
     "converts_to_lingote",
 }
