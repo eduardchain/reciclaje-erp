@@ -200,3 +200,7 @@ Nada más cambia: ni el endpoint, ni las decisiones D1–D8, ni lo que ve Daniel
 ## Hallazgo aparte: el scroll de «Atrás» es intermitente en la base
 
 E6 incluía «el scroll queda donde estaba». En la medición salió 0 en vez de 1102. Se comparó contra el Vite de develop `b5c147b` sin tocar, **sin filtro** (`e2e/dbg_scroll*.mjs`): 4 de 6 fallos en la base y 4 de 6 en esta rama. Es el mecanismo de #57 (`useScrollRestoration`), no este ciclo. E6 sigue comprobando de forma determinista lo que sí es del ciclo (la URL conserva `?q=`, el campo trae el texto, las mismas filas) y el scroll queda como línea informativa. Se reporta al Coordinador para el backlog.
+
+## Adenda 3 — 17-dic: aclaración de D4 (qué es «el texto visible de la fila»)
+
+La primera corrida de T11 cayó porque yo esperaba que `q` encontrara la **factura** y la **placa** de una compra en la vista financiera. No las encuentra, y está bien: en la vista financiera la compra es la fila «Compra #N liquidada» y no trae placa ni factura; esos dos datos son texto de la fila solo en **Operaciones** (donde son el concepto de cada línea). D4 dice «el texto visible de la fila» y eso es lo que hace el código. El test estaba mal, no el endpoint: T11 ahora busca factura y placa con `view=operations` y deja el control de que en la vista financiera no hay nada que encontrar. No cambia ninguna decisión de Daniel.

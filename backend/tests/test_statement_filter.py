@@ -332,10 +332,15 @@ class TestQueTextoCompara:
     def test_t11_referencia_factura_y_placa(self, client, org_headers, esc):
         d = _stmt(client, org_headers, esc["prov"].id, q="REF-ZETA")
         assert _descs(d) == ["Pago otra cosa"]
-        d = _stmt(client, org_headers, esc["prov"].id, q="fac-88")
+        # Factura y placa son texto visible de la fila SOLO en la vista Operaciones (la financiera
+        # trae «Compra #N liquidada»): ahi se buscan.
+        d = _stmt(client, org_headers, esc["prov"].id, q="fac-88", view="operations")
         assert len(d["items"]) == 1 and d["items"][0]["source_number"] == esc["p2"]["purchase_number"]
-        d = _stmt(client, org_headers, esc["prov"].id, q="abc123")
-        assert len(d["items"]) == 1 and d["items"][0]["source_number"] == esc["p1"]["purchase_number"]
+        d = _stmt(client, org_headers, esc["prov"].id, q="abc123", view="operations")
+        assert len(d["items"]) == 2  # las dos lineas del documento (cada una lleva la placa)
+        assert {i["source_number"] for i in d["items"]} == {esc["p1"]["purchase_number"]}
+        # control: en la vista financiera esa placa no es texto de la fila, no hay nada que encontrar
+        assert _stmt(client, org_headers, esc["prov"].id, q="abc123")["items"] == []
 
     def test_t11_el_material_solo_se_ve_en_la_vista_operaciones(
         self, client, org_headers, esc,
