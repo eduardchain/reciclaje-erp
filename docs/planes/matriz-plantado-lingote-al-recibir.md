@@ -62,3 +62,28 @@ Predicción de C10 (escrita antes): con la regla, t17b[A], t17b[B], t17d[A] y t1
 | PF3 | `TransferDetailPage` | El enlace va a otra transformación (id de la línea en vez de `transformation_id`) | E1 (destino del enlace) |
 | PF4 | `utils/transferPreview.ts` | Sin « · entra como lingote» | E3 (vista previa de la recepción) |
 | PF5 | `services/transfers.ts` | `converts_to_lingote` no se mapea (queda undefined) | E3 |
+
+## Adenda 1 — filas de C13–C16 (veredicto de QA 1 a la pasada 1), antes de plantar
+
+Mismas reglas. Los tests del script (`tests/test_convertir_lingote_planta_script.py`) son puros: se corren con `--noconftest --no-cov`. Ids `S:` = clase::test de ese archivo.
+
+| Fila | Dónde | Defecto plantado | Cae |
+|---|---|---|---|
+| P36 | `transfer._lingote_target` | Sin `many_remedy` (vuelve el texto del crisol, «crudo_material_id») | t7b |
+| P37 | `lead_material.resolve_lead_material` | `many_remedy` ignorado (siempre el texto del crisol) | t7b |
+| P38 | `lead_material.resolve_lead_material` | El texto del crisol pasa a ser el del traslado (rompe el PAR) | `test_crucible_charges.py::…::test_charge_sin_material_puro_marcado_422` |
+| P39 | `backfill_lingote` | Sin la validación de `exclude_transfer_ids` (ids desconocidos se ignoran) | t12c3 |
+| P40 | `backfill_lingote` | La validación no filtra por organización (acepta un traslado ajeno) | t12c3 |
+| P41 | `backfill_lingote` | `outcome` sin la rama «anulado» (un anulado sale «sin_candidatas») | t12c |
+| P42 | `backfill_lingote` | `excluded_lines` siempre 0 | t12c |
+| PS1 | `candidatas_ordenadas` | Ordena por `transfer_number` (el error P27 del lado del script) | S: TestPlanear::test_plan_limpio_y_pyg_por_dia, TestPlanear::test_orden_lo_arma_el_script, TestMain::test_flujo_completo_leer_plan_aplicar_comparar, TestMain::test_comparar_con_fallas_exit_4 |
+| PS2 | `planear` | Copia el orden del dry-run (sin el chequeo de secuencia) | S: TestPlanear::test_orden_lo_arma_el_script |
+| PS3 | `candidatas_ordenadas` | Lingote = kg sin cuantizar | ≥ S: TestPlanear::test_plan_limpio_y_pyg_por_dia, TestPlanear::test_lingote_lo_arma_el_script |
+| PS4 | `planear` | Sin comparar `lingote_quantity` contra el dry-run | S: TestPlanear::test_lingote_lo_arma_el_script |
+| PS5 | `main --leer` | Sin la primera escritura y sin guardar el 409 (`agregar_dry_run` lanza Parada) | S: TestMain::test_leer_con_409_guarda_la_lectura_y_sale_2 |
+| PS6 | `paradas_de_lectura` | Ignora el código del dry-run | S: TestParadasDeLectura::test_dry_run_409, TestMain::test_leer_con_409_guarda_la_lectura_y_sale_2 |
+| PS7 | `comparar` | Sin G4 | S: TestComparar::test_g4_pyg |
+| PS8 | `comparar` | Sin G6 (kg y dinero) | S: TestComparar::test_g6_kg, TestComparar::test_g6_dinero |
+| PS9 | `comparar` | Sin G7 | S: TestComparar::test_g7_segundo_dry_run |
+| PS10 | `main` | Sin `rechazar_clave_en_argv` | S: TestMain::test_clave_por_argv_exit_2 |
+| PS11 | `leer` | Sin el chequeo `len(items) == total` de los perfiles kg ni de `get_all` (página corta aceptada) | S: TestParadasDeLectura::test_lectura_exige_len_igual_total |
