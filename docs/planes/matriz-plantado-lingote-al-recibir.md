@@ -104,3 +104,14 @@ Corrida: `gates/g2_plantado.log` (backend y script) y `gates/pf_resultados.log` 
 - **P17, P31 y PS3** se leen contra la adenda 2 (que se escribió antes de plantar): P17 cae `t9b` y la anulación manual del crisol, no `t13`; P31 no cae nada; PS3 cae `test_plan_limpio_y_pyg_por_dia` y los dos de `TestMain`, no `test_lingote_lo_arma_el_script`. Los tres coinciden con la adenda 2.
 - **De más, explicadas:** P4 (sin planta → siempre convierte) tumba los 7 tests de la conversión única y t15, que reciben sin planta a propósito; P7, P8, P13, P33, PS1 y PS5 caen en vías compartidas.
 - Frontend: PF1–PF5 en la diagonal, PF1 con E2 de más (el «(anulada)» vive dentro del bloque que PF1 oculta).
+
+## Adenda 4 — C18 y C19 de QA 1 a la pasada 2 (17-dic), ANTES de plantar
+
+QA 1 pidió dos ediciones de tests y la matriz tiene que llevar las filas antes de que se planten. Ediciones: C18, `test_lingote_lo_arma_el_script` afirma el final del mensaje (`f.endswith("lingote 90.124 vs 90.123")`) y no una subcadena; C19, solo el docstring de `test_t11`, que dirá que lo que sostiene el test es la declaración anticipada de adjustment (40) y que la de transformation (41) es defensiva. La adenda 3 describió P18b como una prueba ad hoc; no quedó como fila ni con log, y acá se vuelve fila.
+
+| Fila | Dónde | Defecto | Predicción de caídas |
+|---|---|---|---|
+| PS3 (re-lectura) | `candidatas_ordenadas` | Lingote = kg sin cuantizar (como arriba) | ≥ S: TestPlanear::test_plan_limpio_y_pyg_por_dia, **TestPlanear::test_lingote_lo_arma_el_script** (con el test endurecido: el mensaje sale «lingote 90.124 vs 90.1234» y ya no termina en «90.123»). Si ese test NO cae, el endurecimiento falló |
+| P18 (re-lectura) | `receive` | Declarar solo movement y adjustment (sin transformation) | nada: mutante equivalente (el 41 se toma después, en orden ascendente) |
+| P18b (fila nueva) | `receive` | Declarar solo movement y transformation (sin adjustment) | t11, con `LockOrderError`: la 2.ª línea pide adjustment (40) con transformation (41) ya retenido |
+| P19b (fila nueva) | `resolve` | La misma declaración incompleta que P18b, en `resolve` | nada: ningún test de `resolve` lleva dos líneas con merma (si cae algo, es cobertura que no estaba declarada) |
