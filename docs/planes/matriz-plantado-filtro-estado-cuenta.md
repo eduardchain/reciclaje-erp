@@ -73,3 +73,13 @@ Plan: adenda 2. Se agregan, sin tocar ninguna fila anterior.
 | PF14 | `canExport` sin `!isPlaceholderData` | E8 | el botón sigue activo mientras llega la lista nueva |
 
 Dos filas de la matriz original cambian de test sin cambiar de defecto (delta aceptado por QA 2): **B8** cae en `test_t10_no_depende_de_q` con el corte en el 04-05 (antes, con el corte en el 04-04, el defecto daba el mismo número y no caía), y **PF9** cae en E3 con Desde y filtro a la vez y su control sin filtro (antes ningún e2e mezclaba las dos cosas).
+
+## Adenda 3 a la matriz (17-dic, después de plantar): resultado contra lo predicho
+
+Plantado sobre f78ff20, cada fila con respaldo por ruta y `git diff --stat` vacío al restaurar. Logs en `~/sac-evidencia/2026-12-17/coder-2-filtro-estado-cuenta/plantado/`.
+
+- **Backend, 18 de 18 caen** (B1–B16, G1, G2), ninguna en la dirección peligrosa. Caída exacta, solo el test predicho: B7 (T10c), B8 (T10 `no_depende_de_q`, ya con el corte del 04-05), B13 (T9), B14 (T13), B15 (T14). El resto cae en el predicho y en otros por vías compartidas, que es lo que dice la regla de lectura («al menos»).
+- **Pantalla, 15 de 15 caen** (PF1–PF14 y PF2b), con la comprobación del e2e que la matriz nombraba.
+- **Una predicción mía fallada, B15.** La matriz decía «T14 · T3 `contiene_no_difuso`». T3 NO cae: «cmsn» no es palabra completa ni subcadena de nada, así que no distingue «palabra completa» de «contiene»; lo distingue T14 (`#5` contra `#50`), que es el que importaba y el que cae. Es un error de la predicción, no un hueco de la cobertura.
+- **Golden aislado:** 0 diferencias reales y 4 claves aditivas (`statement.balance_at_date_to`), las predichas. Control positivo 1 (B12) cae en 3 capturas, las predichas (en la de Meta «busy» además cambia el tercero elegido, porque el harness lo elige por cantidad de filas). Control positivo 2 (B16) cae en 3, las predichas.
+- **Dirigidas:** 3047 passed (predicción 3047), árbol cerrado.
