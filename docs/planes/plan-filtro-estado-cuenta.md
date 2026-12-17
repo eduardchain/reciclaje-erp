@@ -1,4 +1,17 @@
-# Plan — Estado de cuenta: filtro por descripción y «Saldo Contable» al corte (v1.0)
+# Plan — Estado de cuenta: filtro por descripción y «Saldo Contable» al corte (v1.1)
+
+v1.1 (17-dic): responde el veredicto de QA 2 sobre la v1.0 (`qa-2-filtro-estado-cuenta/plan_veredicto.md`, cc6a1734…, GO con condiciones C1–C6; la v1.0 es aed5554, sha 99c26349…). Cambia:
+- C1: en «Operaciones» el filtro no parte un grupo: el documento entra entero si cualquiera de sus líneas coincide (D4, T11, T11b). El texto que se compara sigue siendo el que Daniel aprobó en O3, con el material.
+- C2: la clave aditiva se declara en `ALLOWED_ADDED` y en `test_golden_completeness.py` en el mismo cambio (§6).
+- C3: D6 usa el mismo borde que la ventana; T10b es la paridad con el Balance Detallado as-of.
+- C4: `q` va en la URL (D8, E6). No hay O6.
+- C5: se cambia el texto de la nota para que no necesite el total sin filtrar: una sola clave aditiva (D2, §6).
+- C6: el control positivo del golden es un defecto en la ruta SIN `q` (§6).
+- N1, N2 y N3: T14, el método de E3 y el teclado en E1.
+
+Decisiones de Daniel (17-dic, vía el Coordinador): aceptó las cinco recomendadas, O1–O5, y autorizó construir; va en el próximo deploy, no en el de hoy. La O6 de QA 2 (`q` en la URL) la decidió el Coordinador: sí, como los demás filtros con drill-down (#50/#57). Ya estaba en la v1.1.
+
+v1.0 (17-dic): aed5554.
 
 Autor: Eco Coder 2 · 17-dic · nivel **lógica** (pantalla y endpoint compartidos por todas las orgs) · base `develop` b5c147b · rama `coder-2/plan-filtro-estado-cuenta`.
 Pedido de Daniel (17-dic 15:55 COL, vía el Coordinador): que Johana pueda ver en el Estado de cuenta solo las comisiones de Green Loop, filtrando por la descripción («Comisión recolección»). De paso, Daniel notó que con «Hasta» puesto la tarjeta «Saldo Contable» sigue mostrando el saldo de hoy. **No entra en el deploy de hoy.**
@@ -35,7 +48,7 @@ Evidencia: `~/sac-evidencia/2026-12-17/coder-2-filtro-estado-cuenta/` (copia `re
 
 ### D2 — «Saldo» con el filtro activo: se oculta
 
-- Con filtro, la columna «Saldo» y la fila «Saldo de apertura» no se muestran, en pantalla (tabla y tarjetas de 390) y en los exportes. Debajo de los filtros va una línea: «Filtrado por «…»: N de M movimientos. El saldo corrido no se muestra porque faltan los demás movimientos.»
+- Con filtro, la columna «Saldo» y la fila «Saldo de apertura» no se muestran, en pantalla (tabla y tarjetas de 390) y en los exportes. Debajo de los filtros va una línea: «Filtrado por «…»: N movimientos. El saldo corrido no se muestra porque faltan los demás movimientos.» *(C5: se dice N, que es `total` filtrado, y no «N de M»: la respuesta no trae el total sin filtrar y agregarlo suma una segunda clave aditiva al golden sin que nadie la pida.)*
 - Razón: el `balance_after` de cada fila filtrada es real, pero entre dos filas visibles hay movimientos ocultos, así que las diferencias no cuadran con los montos y parece un error.
 - *Alternativas:* (a) dejar el saldo real con una nota (correcto, pero se lee como una suma rota); (b) recalcular un acumulado solo sobre lo filtrado (cuadra, pero es un número que no es el saldo de nadie y se puede confundir con la deuda). Recomiendo ocultar.
 
@@ -48,7 +61,9 @@ Evidencia: `~/sac-evidencia/2026-12-17/coder-2-filtro-estado-cuenta/` (copia `re
 ### D4 — Qué texto se compara: el texto visible de la fila
 
 - Se juntan `description`, `reference_number`, `invoice_number`, `vehicle_plate`, `material_code` y `material_name`. En «Operaciones» el «Concepto» que se pinta es la placa o la factura, no la descripción (`AccountStatementPage.tsx:525` y `:590`), y una búsqueda solo por descripción no encontraría lo que el usuario ve.
-- *Alternativa:* solo `description`. Más estricto; en «Operaciones» las filas de línea dicen «Compra #N liquidada» y no se podría buscar por placa o factura.
+- **Un documento no se parte** *(C1 de QA 2)*. Medí cómo arma el servidor la vista «Operaciones»: no hay una fila padre; solo las líneas de compra, venta y doble partida llevan `parent_source_id` (l.1071, 1264 y 1643). La regla: en «Operaciones», el documento (las líneas con el mismo `parent_source_id`) entra ENTERO si cualquiera de sus líneas coincide; en la vista financiera, fila por fila. Así la pantalla, las tarjetas de 390 y el PDF (`lastByGroup`) nunca muestran un documento a medias.
+- **Consecuencia que queda escrita:** si el texto coincide por el material de una línea, entra el documento completo y los totales suman todas sus líneas, incluidas las de otros materiales. Descripción, factura y placa son iguales en todas las líneas del documento, así que con ellas entra entero de todos modos.
+- *Alternativa:* solo `description`. Más estricto; en «Operaciones» las filas de línea dicen «Compra #N liquidada» y no se podría buscar por placa, factura ni material.
 - No se compara la etiqueta del Tipo («Gasto Causado»): vive en la pantalla, no en el servidor.
 - La fila sintética «Saldo Inicial» no es un movimiento: con `q` activo no se lista.
 
@@ -59,7 +74,7 @@ Evidencia: `~/sac-evidencia/2026-12-17/coder-2-filtro-estado-cuenta/` (copia `re
 
 ### D6 — «Saldo Contable» con «Hasta» puesto (opción separada, no amarrada al filtro)
 
-- El servidor devuelve un campo nuevo `balance_at_date_to`: el saldo corrido tras el último evento anterior a `date_to` (el mismo que ya se calcula en el bucle; sin `date_to`, `null`). No depende de `q`.
+- El servidor devuelve un campo nuevo `balance_at_date_to`: **el saldo corrido tras el último evento cuyo `filter_dt` cae dentro del día `date_to`** (sin `date_to`, `null`). No depende de `q`. *(C3)* Se calcula dentro del mismo bucle del saldo corrido y con la MISMA comparación que decide qué se lista, `filter_dt < date_to_dt` con `date_to_dt` = `date_to` + 1 día a medianoche UTC (el día completo); nunca con una comparación propia. Si ningún evento cae dentro, es el saldo inicial del tercero. Así, sin filtro de texto, es igual al `balance_after` de la última fila visible por construcción.
 - Con «Hasta», la tarjeta dice «Saldo al 11/12/2026» con −4.906.700 y debajo, en gris, «Hoy: −6.183.700». Sin «Hasta» queda como hoy.
 - El PDF y el Excel dicen «Saldo al dd/mm/aaaa:» en lugar de «Saldo Actual:» cuando hay «Hasta», para que coincidan con la pantalla.
 - Sin filtro de texto la cifra es también el `balance_after` de la última fila visible (T10). Con filtro, esa fila ya no sirve (D2), y por eso el servidor lo da aparte.
@@ -73,7 +88,7 @@ Evidencia: `~/sac-evidencia/2026-12-17/coder-2-filtro-estado-cuenta/` (copia `re
 ### D8 — Pantallas
 
 - El campo «Descripción» va en la tarjeta de filtros (`md:grid-cols-2 lg:grid-cols-4`; a 390, a todo el ancho), con debounce de 400 ms y `keepPreviousData` (patrón de `useTransfers`) para que la tabla no parpadee mientras se escribe. El campo queda fuera de la tarjeta de la tabla, así que no pierde el foco al recargar (el defecto de #163).
-- El estado vive en la pantalla, como las fechas; no va a la URL. Cambiarlo reinicia el `limit`.
+- **`q` va en la URL (`?q=`)** *(C4)*, junto al tercero, con `replace` para no llenar el historial. El campo tiene su estado local y la URL se actualiza con el mismo debounce. Sin eso, al abrir una Entrada desde una fila (`EntityLink`, #57) y volver, la pantalla vuelve sin filtro, con otra lista y con el scroll restaurado en una posición que ya no corresponde (la llave del scroll es la URL). Las fechas siguen en el estado de la pantalla, como hoy. Cambiar el filtro reinicia el `limit`.
 - Caso Green Loop a 1440 y 390 en el e2e (§5).
 
 ## 4. Fuera de alcance
@@ -95,16 +110,20 @@ Evidencia: `~/sac-evidencia/2026-12-17/coder-2-filtro-estado-cuenta/` (copia `re
 - **T8** los anulados que coinciden siguen en la lista (como hoy) y no mueven el saldo.
 - **T9** con `q`, la fila sintética «Saldo Inicial» no sale; sin `q`, sí.
 - **T10** `balance_at_date_to`: es `null` sin `date_to`; con `date_to` es el `balance_after` del último evento de la ventana; antes del primer evento es el saldo inicial; los anulados no lo mueven; con una fecha posterior al último evento es igual a `current_balance` (la invariante de #55); no cambia con `q`.
-- **T11** el texto compara también factura, placa y material en la vista «Operaciones» (D4).
+- **T10b** *(C3)* paridad con el Balance Detallado: para un corte `D`, `balance_at_date_to` es igual al saldo del tercero en `GET /reports/balance-detailed?as_of_date=D`. Mismo fixture y mismo criterio que `test_golden_parity_statement_vs_balance_detailed` (#61), con un evento el día del corte y otro al día siguiente.
+- **T11** el texto compara referencia, factura, placa y material además de la descripción (D4).
+- **T11b** *(C1)* vista «Operaciones»: si una línea coincide (por material, que es lo único que difiere entre las líneas de un documento), salen TODAS las líneas de ese documento; y si ninguna coincide, ninguna. Con dos documentos y un texto que solo coincide con una línea de uno, el otro no deja ni una línea. En la vista financiera, fila por fila (control).
 - **T12** alcance de recolector (#129): un usuario con alcance usa `q` y recibe el mismo formato; permiso `treasury.view_statements` intacto. Cuentas restringidas (#133): el filtro no cambia lo que ve el usuario restringido.
 - **T13** `q` de más de 100 caracteres da 422.
+- **T14** *(N1)* puntuación: `normalize_entity_name` conserva `#` (es ASCII), así que «Entrada #5» encuentra «Comisión recolección Entrada #5» y también «… #50». Es «contiene» y está bien; el test lo deja dicho.
 
 **Pantalla** (no hay infraestructura de pruebas de frontend: e2e de Playwright sobre la copia `_19`, a 1440 y 390):
-- **E1** Green Loop: escribir «comision recoleccion» deja 26 filas (24 vigentes y 2 anuladas, estas con su marca), Total Haber = suma de las 24 vigentes y Total Debe en $0, sin columna «Saldo» y con la línea de nota; el campo no pierde el foco mientras se escribe. Borrar el texto devuelve las 36 filas con saldo.
+- **E1** Green Loop: escribir «comision recoleccion» deja 26 filas (24 vigentes y 2 anuladas, estas con su marca), Total Haber = suma de las 24 vigentes y Total Debe en $0, sin columna «Saldo» y con la línea de nota; el campo no pierde el foco mientras se escribe *(N3: se escribe con el teclado, `pressSequentially`, no con `fill()`; #126)*. La nota dice «N movimientos» sin «de M». Borrar el texto devuelve las 36 filas con saldo.
 - **E2** «Hasta» = 11-dic: la tarjeta dice «Saldo al 11/12/2026» −4.906.700 y «Hoy: −6.183.700»; sin «Hasta», «Saldo Contable» −6.183.700. Con filtro, la tarjeta no cambia.
-- **E3** PDF (móvil y escritorio) y Excel con filtro: encabezado con el filtro y el conteo, sin «Saldo». Se leen los archivos bajados (pypdf y openpyxl), con control positivo contra el archivo sin filtro.
+- **E3** PDF (móvil y escritorio) y Excel con filtro: encabezado con el filtro y el conteo, sin «Saldo». Se leen los archivos bajados: el PDF por su content stream y el Excel con openpyxl, con control positivo contra el archivo sin filtro *(N2, el método de #119)*.
 - **E4** a 390: sin desborde horizontal y tarjetas con las filas filtradas.
-- **E5** vista «Operaciones» con filtro por placa o factura.
+- **E5** vista «Operaciones» con filtro por placa o factura: documentos completos, sin columna «Saldo».
+- **E6** *(C4)* con el filtro puesto, abrir el detalle de una fila (`EntityLink`) y volver con «Atrás»: la URL conserva `?q=`, el campo trae el texto, las filas son las mismas y el scroll queda donde estaba.
 
 **Plantado** (matriz commiteada antes de plantar, en `docs/planes/matriz-plantado-filtro-estado-cuenta.md`, que escribo tras el GO). Filas previstas:
 - el filtro recalcula `balance_after` sobre lo filtrado (cae T4);
@@ -115,12 +134,20 @@ Evidencia: `~/sac-evidencia/2026-12-17/coder-2-filtro-estado-cuenta/` (copia `re
 - sin normalizar tildes (cae T2);
 - `balance_at_date_to` con `<=` en vez de `<` (cae T10);
 - `balance_at_date_to` dependiente de `q` (cae T10);
-- en pantalla: totales con anulados, columna «Saldo» con filtro activo, tarjeta sin «Saldo al», exporte sin leyenda.
+- `balance_at_date_to` con una comparación propia y no la de la ventana (cae T10b);
+- en «Operaciones» el filtro corre fila por fila y parte el documento (cae T11b);
+- el texto no incluye el material (cae T11);
+- el filtro corre aunque `q` esté vacío y descarta eventos (cae T1: es el defecto del control positivo del golden, §6);
+- en pantalla: totales con anulados, columna «Saldo» con filtro activo, tarjeta sin «Saldo al», exporte sin leyenda, `q` fuera de la URL (cae E6).
 
 ## 6. Gates
 
 - **Dirigidas:** el set sale de un `grep` escrito en el log con su comando, sobre `third-party/`, `money-movements`, `get_by_third_party`, `AccountStatement`, `opening_balance`, y los importadores de los importadores. Las tres guardas siempre. Predicción escrita antes.
-- **Golden: aplica** (la ruta es la captura `tp_statement` hot y busy de las dos orgs cliente) y es gate duro. Predicción antes de correr: 0 diferencias reales y una clave aditiva, `balance_at_date_to`, con valor `null`, en las 4 capturas `tp_statement`. Si no se da D6, 0 y 0. Con prueba de vida de que los dos lados son código distinto y control positivo (una copia plantada con `date_to`).
+- **Golden: aplica** (la ruta es la captura `tp_statement` hot y busy de las dos orgs cliente) y es gate duro.
+  - **Predicción antes de correr:** 0 diferencias reales y **una** clave aditiva, `balance_at_date_to`, con valor `null`, en las 4 capturas `tp_statement` (C5: no hay segunda clave). Si no se da D6, 0 y 0.
+  - **Declaración (C2):** `balance_at_date_to` entra a `ALLOWED_ADDED` de `golden_diff.py` para `tp_statement`, con su valor esperado `None`, y la guarda `test_golden_completeness.py` se actualiza en el mismo cambio (la lección (d) de CC-013). Las dos van en las dirigidas.
+  - **Prueba de vida:** la clave aparece de un lado y no del otro.
+  - **Control positivo (C6):** las capturas no mandan `date_to` ni `q`, así que plantar algo con `date_to` no movería nada. El control es una copia del código AFTER con un defecto en la ruta SIN `q`: el filtro corre con `q` vacío y descarta los eventos anulados. La predicción se escribe antes de capturar el AFTER, contando en las capturas BEFORE ya tomadas cuántas de las 4 traen al menos un evento anulado (esas, y solo esas, tienen que dar diferencias reales en `items` y `total`). Si da 0 capturas con anulados, se cambia el defecto por otro que sí toque la muestra y se escribe antes.
 - **Parity:** no aplica (sin migración). Se mide con `git diff` de `alembic` y `models`.
 - **Front:** `tsc`, eslint ≤ 37, build. **Ruff** de todo `backend/`.
 - **Suite completa:** diferida al checkpoint.
