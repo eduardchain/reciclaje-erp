@@ -71,6 +71,7 @@ class CRUDMaterialTransformation:
         *,
         commit: bool = True,
         from_crucible: bool = False,
+        waste_valued: bool = True,
     ) -> tuple[MaterialTransformation, list[str]]:
         """
         Crear transformacion de material.
@@ -163,8 +164,16 @@ class CRUDMaterialTransformation:
         source_unit_cost = source_material.current_average_cost
         source_total_value = data.source_quantity * source_unit_cost
 
-        # Calcular valor de la merma
-        waste_value = data.waste_quantity * source_unit_cost if data.waste_quantity > 0 else Decimal("0")
+        # Calcular valor de la merma. `waste_valued=False` (solo la conversion a
+        # lingote del traslado a planta, plan-sac-lingote-al-recibir D3): la
+        # merma es la parte de la materia prima que no es plomo y NO lleva valor
+        # — todo el valor del origen pasa al destino. Sin el kwarg, igual que
+        # siempre (PAR T13).
+        waste_value = (
+            data.waste_quantity * source_unit_cost
+            if waste_valued and data.waste_quantity > 0
+            else Decimal("0")
+        )
 
         # Distribuir costos a las lineas
         distributable_value = source_total_value - waste_value
@@ -391,7 +400,7 @@ class CRUDMaterialTransformation:
                 detail=f"No se puede anular: transformacion esta en estado '{transformation.status}'",
             )
         if not from_module:
-            self._guard_owned_by_crucible(db, transformation)
+            self._guard_owned_by_document(db, transformation)
 
         # Cargar lineas
         stmt = (
@@ -661,10 +670,13 @@ class CRUDMaterialTransformation:
     # ======================================================================
 
     @staticmethod
-    def _guard_owned_by_crucible(db: Session, transformation: MaterialTransformation) -> None:
-        """#109 D4 — ver docstring de `annul`. Import local: `plant_process` no
-        depende de este modulo y asi sigue."""
+    def _guard_owned_by_document(db: Session, transformation: MaterialTransformation) -> None:
+        """#109 D4 y plan-sac-lingote-al-recibir D7 — ver docstring de `annul`.
+        Dos dueños posibles: un documento de crisol confirmado, o una linea de un
+        traslado no anulado que la convirtio a lingote. Imports locales: ni
+        `plant_process` ni `transfer` dependen de este modulo y asi siguen."""
         from app.models.plant_process import CrucibleCharge
+        from app.models.transfer import Transfer, TransferLine
 
         # `.first()` y no `scalar_one_or_none()` (C3 de QA): `transformation_id`
         # no es UNIQUE, asi que dos documentos confirmados enlazando la misma
@@ -686,6 +698,26 @@ class CRUDMaterialTransformation:
                     f"el documento {owner.label}. Anulelo desde Salidas de Plomo → "
                     f"Crisol ({owner.label}): ahi se revierten juntos el inventario y "
                     "la etapa de la deuda."
+                ),
+            )
+        transfer = db.execute(
+            select(Transfer)
+            .join(TransferLine, TransferLine.transfer_id == Transfer.id)
+            .where(
+                TransferLine.transformation_id == transformation.id,
+                Transfer.status != "annulled",
+            )
+            .order_by(Transfer.transfer_number)
+        ).scalars().first()
+        if transfer is not None:
+            rem = f" (rem. {transfer.remission_number})" if transfer.remission_number else ""
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"La transformacion #{transformation.transformation_number} es la "
+                    f"conversion a lingote del Traslado #{transfer.transfer_number}{rem}. "
+                    "Anule el traslado desde Traslados: ahi se revierten juntos el "
+                    "inventario, los kg de la deuda y la maquila."
                 ),
             )
 
