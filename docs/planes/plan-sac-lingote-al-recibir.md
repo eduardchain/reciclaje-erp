@@ -1,4 +1,6 @@
-# Plan — SAC: el traslado a planta convierte a lingote al recibir (v1.3)
+# Plan — SAC: el traslado a planta convierte a lingote al recibir (v1.4)
+
+v1.4 (17-dic): solo C12 (§12, paso 0) y la corrección de la frase del parity en §6c (C11 d), del veredicto de QA 1 sobre la v1.3 (`qa-1-lingote/plan_v1_3_veredicto.md`, 815e5e31…).
 
 v1.3 (17-dic): responde el veredicto de QA 1 sobre la v1.1/v1.2 (`qa-1-lingote/plan_v1_1_veredicto.md`, 269c5d24…). Cambia:
 - C1 (bloqueaba): nuevo §6c, desempate determinista del MCH con columna `write_seq`. El golden pasa a aplicar.
@@ -132,7 +134,10 @@ Medido en la copia (`10_precisiones.log`): de 12.528 filas de MCH en todas las o
 - Se toma de una secuencia propia (`material_cost_histories_write_seq_seq`) como `server_default nextval(...)`.
 - La migración agrega la columna **nullable y sin default**, y DESPUÉS fija el default. Así las filas existentes quedan en NULL, sin reescribir la tabla y sin cambiar ningún empate histórico.
 - Las filas nuevas toman un número creciente por INSERT. Dentro de una transacción, el orden de escritura es el orden del número.
-- El modelo declara la columna con su `Sequence`, para que `create_all` (BD de test) y la migración coincidan: lo verifica el parity.
+- El modelo declara la columna con su `Sequence` y el mismo `server_default nextval(...)`, para que `create_all` (BD de test) y la migración coincidan. **El parity NO lo verifica**, porque `schema_parity_check.py:14-33` excluye `server_default` a propósito. Lo verifican C11 de QA 1, en la construcción:
+  - T17, por el flujo real, afirma que las filas MCH nuevas de la BD de test tienen `write_seq` no nulo y creciente en el orden de escritura;
+  - el smoke de migración deja en el log el `column_default` de `write_seq` (con `nextval`) en dev y en la BD de test;
+  - una MCH real escrita en dev después del upgrade tiene `write_seq`.
 
 Lectores que cambian, solo `reports.py`:
 - nivel 1 (último ≤ corte): `ORDER BY transaction_date DESC, created_at DESC, write_seq DESC NULLS LAST`;
@@ -360,6 +365,7 @@ Gates:
 
 ## 12. G-prod de la conversión única (lo corre el Coordinador)
 
+0. **(C12)** Antes del deploy, 0 traslados a planta en `held_discrepancy` (en la copia hay 0, `04_traslados.log`). Si aparece alguno, se resuelve ANTES de desplegar, dentro de la pausa. Si se resolviera después, convertiría en vivo, dejaría `transformation_id` no nulo y `--leer` saldría con exit 2; la conversión única además daría 409 (C7).
 1. **(C5)** Johana en pausa **desde ANTES del deploy** de este ciclo y hasta `--comparar`: sin recepciones, resoluciones, traslados, crisol ni Salidas. Entre el deploy y la conversión única, cualquier recepción o resolución a planta convertiría en vivo, cambiaría el orden del pool de PLO-LIN y dejaría vieja la predicción. Las 25 líneas en tránsito, más el #74, son exactamente ese riesgo.
 1b. Decidido lo del #70 y la 16600. Si siguen vivos, el #70 va en `exclude_transfer_ids` y el informe lo nombra.
 2. `--leer` (solo GET). Se detiene (exit 2) si encuentra algún `transfer_lines.transformation_id` no nulo (cualquier conversión en vivo lo deja así) o si la cantidad de traslados `received` difiere de la escrita al pausar. Su informe trae:
