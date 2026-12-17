@@ -1,4 +1,10 @@
-# Plan — SAC: elegir el factor de conversión por línea en los traslados (v1.2)
+# Plan — SAC: elegir el factor de conversión por línea en los traslados (v1.3)
+
+v1.3 (17-dic): rebase sobre el merge del lingote de Coder 1 (481f3ca) y pasada 2. Cambia:
+- §4: resultado del rebase (los 18 conflictos, cómo se resolvieron y cómo se verificó C1 y C2 en el código integrado).
+- D5 y P6/P12: corrección de lo que decía v1.0–v1.2 sobre el autoflush (ver D5). La matriz no se reescribió; su nota ya lo dice.
+- §6: T14 y T14b escritos (`test_sac_factor_traslados_lingote.py`, 8 tests) y cómo discrimina T14b.
+- §7: resultados de la pasada 2.
 
 v1.2 (17-dic): solo anota en §8 que Daniel decidió O1 y O2 (las recomendadas) y autorizó construir.
 
@@ -104,7 +110,7 @@ def resolve_lead_factor(
 ### D5 — La vista previa usa el mismo factor, sin ensuciar la sesión
 
 - `TransferReceivePreviewRequest` y `TransferResolvePreviewRequest` reutilizan `TransferReceiveLine` y `TransferResolveLine`, así que aceptan `conversion_option` con la misma semántica.
-- La vista previa **no reasigna la línea**: un atributo cambiado en memoria lo escribiría el autoflush de la consulta siguiente (`_preview_inputs` consulta la tarifa). Calcula `snap = self._snapshot_with_option(line, rl)`, la misma función que usa `_apply_conversion_options`, y lo pasa por el kwarg nuevo `compute_line_effects(..., snapshot=snap)`. Sin el kwarg, el comportamiento es el de hoy.
+- La vista previa **no reasigna la línea**. *(Corregido en v1.3.)* Las versiones anteriores decían que un atributo cambiado en memoria lo escribiría el autoflush de la consulta siguiente (`_preview_inputs` consulta la tarifa). Por HTTP eso no se ve: la sesión de la vista previa nunca se commitea y se cierra con rollback, así que una relectura desde otra sesión da lo mismo con o sin el defecto. El riesgo real es que un llamador reuse esa sesión después, y eso lo mide **t6c** (llama al servicio en la misma sesión y afirma que la línea no queda sucia). La vista previa calcula `snap = self._snapshot_with_option(line, rl)`, la misma función que usa `_apply_conversion_options`, y lo pasa por el kwarg nuevo `compute_line_effects(..., snapshot=snap)`. Sin el kwarg, el comportamiento es el de hoy.
 - `PreviewLine` y su schema ganan `conversion_option` (la opción con que se calculó). La pantalla pinta la cifra **solo si coincide** con la cantidad digitada **y** con el factor elegido. Calca la regla de #146: una cifra de otro factor se ve igual de plausible que la buena.
 - T6 afirma que la vista previa da el mismo kg y la misma maquila que la acción con la misma opción, y que después de la vista previa el snapshot de la línea sigue igual (releído de otra sesión).
 
@@ -174,6 +180,12 @@ Acordado con Coder 1 el 17-dic (sus mensajes y los míos están en el log de la 
 - **Si el orden se invierte** (entro primero yo): Coder 1 rebasa sobre mi merge y no tiene que cambiar nada de su lógica. T14 pasa a ser suyo.
 - **Sin migración de mi lado,** así que no hay dos cabezas de alembic. El gate `alembic heads = 1` del checkpoint igual se mide.
 
+**Resultado del rebase (v1.3, 17-dic).** Coder 1 entró primero: merge `481f3ca`. La rama quedó rebasada con T14/T14b en `2594834`.
+- **18 conflictos en 7 archivos, todos aditivos** («ambos agregan»): `services/transfer.py` (5: el campo nuevo de `PreviewLine`, la firma y el retorno de `_preview_line` con `snapshot` y con `to_lingote`, `preview_receive` y `preview_resolve`), `schemas/transfer.py` (2), `endpoints/transfers.py` (3), `test_sac_transfer_effects_preview.py` (1: `LINE_KEYS` suma `conversion_option` y `converts_to_lingote`), `TransferDetailPage.tsx` (1), `services/transfers.ts` (1) y `types/transfer.ts` (2). Se ensayaron antes sobre el árbol de trabajo de Coder 1 y se resolvieron igual: `app/`, `src/` y `alembic/` del árbol rebasado son idénticos a los del ensayo.
+- **C2 verificado en el código integrado.** En `receive`, `_apply_conversion_options` va después del chequeo «todas las líneas» y antes de `_effect_inputs`, de `_lingote_target` y de `lock_sequences`. En `resolve`, después de armar `lines_by_id` y antes de `_lingote_target`. Lo vigilan P16 (receive) y P17 (resolve, fila nueva).
+- **C1 verificado.** `converts_to_lingote` sale de `fx`, calculado con el `snap` del kwarg, y del `blocked_reason`. `lingote_blocked_reason`, `_lingote_target` y `_converts` no leen el snapshot: miran `is_contributor` y `lead_product`. La conversión de la acción real usa el `kg` que devuelve `compute_line_effects`, que ya trae el factor escogido, así que con el 100 % la merma sale en 0. Lo vigilan T14b y P15.
+- **Sin cambios de `alembic` ni de `models` contra 481f3ca** (`git diff --name-only 481f3ca HEAD -- backend/alembic backend/app/models` vacío; head único `d4f6a8c0e2b5`).
+
 ## 5. Efectos en dinero, kg e inventario
 
 - **Inventario físico:** no cambia. El traslado mueve la cantidad despachada y recibida, no los kg de plomo.
@@ -222,6 +234,7 @@ Archivo nuevo `tests/test_sac_factor_traslados.py`. Todos por HTTP salvo T9 y T1
 - **T13** material repetido en dos líneas del mismo traslado, cada una con su factor: cada una emite el suyo.
 - **T14** (C2) integración con el lingote, sobre el árbol rebasado. DROSS-CRI CV→JM (planta) con «Drosses 100%» elegido al recibir: sobre la MISMA línea, el movimiento kg, la maquila y el destino de la transformación salen todos con el 100 % (lingote = cantidad recibida, merma 0). El par: la misma línea con el defecto da 0,7 × cantidad en los tres.
 - **T14b** (C1) `receive-preview` de esa línea con «Drosses 100%» → `kg_lead_equivalent` = cantidad, y lo que la vista previa diga del lingote (`converts_to_lingote` y sus cifras) es coherente con esa cifra.
+- **T14 y T14b, escritos (v1.3)** en `test_sac_factor_traslados_lingote.py`, 8 tests. T14: recibir con el 100 %, el defecto al 70 % como contraste, escogido al despachar, escogido al resolver una línea retenida, y anular revierte la conversión hecha con el factor. T14b: la vista previa de `receive` dice `converts_to_lingote` con el factor escogido y no escribe nada, el defecto no convierte en la acción real, y la de `resolve`. **T14b discrimina** con un material de defecto 0,1 % y alternativa «Completo» (100 %) y 0,4 kg: con el defecto el kg de plomo es 0,0004 y el lingote cuantiza a 0 (no convierte); con «Completo» son 0,4 kg y convierte. Con DROSS-CRI (70 % y 100 %) los dos darían verdadero y P15 no caería.
 - **T15** respuesta del despacho: `conversion_option` y `factor_choices` llegan en el POST, no solo en el GET (lección de #112: el endpoint arma la respuesta campo por campo).
 
 Plantado: la matriz (`docs/planes/matriz-plantado-factor-en-traslados.md`) se commitea ANTES de plantar. Filas previstas:
@@ -233,17 +246,18 @@ Plantado: la matriz (`docs/planes/matriz-plantado-factor-en-traslados.md`) se co
 | P3 | `receive` no aplica la opción | T4 |
 | P4 | `resolve` no aplica la opción | T5 |
 | P5 | la vista previa ignora la opción | T6 |
-| P6 | la vista previa reasigna la línea en vez del kwarg | T6 (relectura) |
+| P6 | la vista previa reasigna la línea en vez del kwarg | **t6c** (misma sesión). Por HTTP no cae: ver D5 y la nota de la matriz |
 | P7 | se acepta opción en una línea no aportante | T7 |
 | P8 | la clave ausente vuelve al defecto | T5, T8 |
 | P9 | las opciones de la recepción salen de la fórmula vigente | T4 (E7) |
 | P10 | el snapshot se muta en el lugar sin reasignar | T4, T5 (relectura) |
 | P11 | el envoltorio de la Entrada cambia un texto | T9 y los de #140 |
-| P12 | se valida después de la primera escritura | T7 (2.ª línea) |
+| P12 | se valida después de la primera escritura | **no cae: mutante equivalente** (una sola transacción hace rollback). Se planta igual, con la predicción escrita |
 | P13 | `_line_response` no asigna `factor_choices` | T1, T15 |
 | P14 | `applied` también sin alternativas | T3 |
 | P15 | (C1, árbol rebasado) la parte del lingote de la vista previa lee `line.conversion_formula_snapshot` | T14b |
 | P16 | (C2, árbol rebasado) `_apply_conversion_options` se mueve después de `_receive_line` | T14 (y T4) |
+| P17 | (C2, `resolve`, fila de la adenda 2) `_apply_conversion_options` se mueve al final de `resolve` | t14 al resolver, t5 |
 
 Frente (PF), también en la matriz:
 - el selector aparece en un traslado intra-sede (C5: se planta con CV→Molino, donde una regla ingenua de «bodegas distintas» se equivoca);
@@ -271,6 +285,14 @@ Frente (PF), también en la matriz:
 - **Golden:** no aplica, re-medido sobre el árbol (D9).
 - **Parity:** no aplica, re-medido con `git diff` vacío en alembic y models (D9).
 - **Suite completa:** diferida al checkpoint (CLAUDE.md (c)).
+
+**Resultados de la pasada 2 (v1.3, sobre 2594834; la rama termina en docs).**
+- **Dirigidas del árbol combinado:** 42 archivos (comando en `rebase/dirigidas_set_rebase.sh`, con las tres guardas y los tests del lingote). Predicción escrita antes por `--collect-only`: 1378. Resultado: **1378 passed, EXIT=0**, 31:26, `ARBOL_FIN == ARBOL_INICIO` y 0 archivos sin confirmar.
+- **Plantado:** P15 cae t14b; P16 cae t14 y t4 (y 5 de más); P17 cae t14 al resolver y t5 (y t6 resolve de más). Ninguna en la dirección peligrosa (adenda 3 de la matriz).
+- **e2e a 1440 y 390 sobre el árbol rebasado** (copia `reciclaje_coder_2_factor_19`, la de las 18:00Z migrada a `d4f6a8c0e2b5`): **90 OK / 0 FALLA**. Incluye el #80 con lingote: con el defecto 5.937,4 kg y «entra como lingote»; con «Drosses 100%» 8.482 kg, lingote 8.482 kg, merma 0 y el detalle dice «Convertido a lingote: 8.482 kg PLO-LIN»; resolver da 900 kg de lingote; LOD-01 sin alternativas con cuerpos idénticos a los del front de develop 481f3ca. La primera corrida completa quedó inválida por un defecto del instrumento (el Vite base arrancó en blanco por la caché compartida) y se conserva renombrada.
+- **Front:** tsc 0, eslint 36 advertencias (techo 37), build OK. **Backend:** ruff limpio en todo `backend/`.
+- **Parity:** no aplica, medido (`git diff --name-only 481f3ca HEAD -- backend/alembic backend/app/models` vacío).
+- **Golden:** no aplica, medido contra `CAPTURES` (12 rutas, ninguna toca traslados, Entradas, fórmulas ni kg). Lo que cambié en `app/` son 5 archivos; los símbolos de `transfer.py` y `inbound_order.py` que toqué no los llama nadie fuera de la Entrada y del propio traslado (`rebase/golden_parity_medicion.log`).
 
 ## 8. Decisiones para Daniel
 

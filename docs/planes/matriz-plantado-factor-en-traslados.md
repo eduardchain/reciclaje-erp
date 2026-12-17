@@ -98,3 +98,15 @@ La matriz y la adenda 1 no se reescriben. El rebase sobre el merge del lingote (
 **No debe caer:** `test_t14b_resolve_preview_dice_lingote_con_el_factor_escogido`. La vista previa de la resolución no pasa por `resolve`.
 
 Se corre `test_sac_factor_traslados_lingote.py`, `test_sac_factor_traslados.py` y `test_sac_traslado_lingote.py`, con respaldo por ruta y cierre por hash del árbol, como las filas anteriores.
+
+## Adenda 3 — resultado del plantado sobre el árbol rebasado (17-dic)
+
+La matriz y las adendas 1 y 2 no se reescriben. Evidencia en `~/sac-evidencia/2026-12-17/coder-2-factor-traslados/rebase/plantado_real/` (un log por corrida). Cada fila se planta sobre la copia detached `coder-2-factor-plant` en 2594834, con respaldo por ruta, `__pycache__` borrado, `--tb=line` y cierre por hash del árbol (`83631f72ae4b62d1`, `restaurado=OK` en las tres).
+
+| Fila | Cayeron | Contra lo predicho |
+|---|---|---|
+| P15 | 1: `test_t14b_receive_preview_dice_lingote_con_el_factor_escogido` | exacto: cae T14b y nada más |
+| P16 | 7: t14 (recibir con el 100 %), t14b, t4, t4_e7, t12, t6 receive, t8 | previstos t14 y t4; los otros 5 caen de más (la acción deja de aplicar el factor escogido y todo lo que lo mide lo ve) |
+| P17 | 3: t14 al resolver, t5 `resolver_con_otra_y_con_null`, t6 resolve | previstos los dos primeros; t6 resolve cae de más (compara la acción con la vista previa); `t14b_resolve_preview` NO cayó, como se escribió |
+
+Ninguna fila cayó en la dirección peligrosa. T14b discrimina porque usa un material con defecto 0,1 % y alternativa «Completo» al 100 % con 0,4 kg: con el defecto el lingote cuantiza a 0, con la alternativa convierte. Con DROSS-CRI (70 % y 100 %) los dos darían verdadero y P15 no caería.
