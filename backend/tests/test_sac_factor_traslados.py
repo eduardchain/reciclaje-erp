@@ -588,6 +588,30 @@ class TestVistaPrevia:
         assert _dec(pl["maquila_amount"]) == _dec(ln["maquila_amount"]) > 0
 
 
+    def test_t6c_la_vista_previa_no_toca_la_linea_en_la_misma_sesion(
+        self, client, org_headers, db_session, test_organization, base, wh_cv, wh_jm, dross,
+    ):
+        """D5 al nivel del servicio. Por HTTP la sesion de la vista previa nunca
+        se commitea, asi que una relectura desde otra sesion no distingue
+        «calcula con el kwarg» de «reasigna la linea»; aca si: la misma sesion
+        no queda con la linea sucia ni con otro snapshot."""
+        from app.schemas.transfer import TransferReceivePreviewRequest
+        from app.services.transfer import transfer_service
+
+        t = _dispatch(client, org_headers, wh_cv, wh_jm, [_line(dross, 1000)])
+        db_session.expire_all()
+        line = db_session.get(TransferLine, t["lines"][0]["id"])
+        antes = dict(line.conversion_formula_snapshot)
+        req = TransferReceivePreviewRequest(lines=[{
+            "transfer_line_id": line.id, "quantity_received": 1000,
+            "conversion_option": "Drosses 100%",
+        }])
+        res = transfer_service.preview_receive(db_session, t["id"], req, test_organization.id)
+        assert res.lines[0].kg_lead_equivalent == Decimal("1000.0000")
+        assert line not in db_session.dirty
+        assert line.conversion_formula_snapshot == antes
+
+
 # ---------------------------------------------------------------------------
 # T7 — 422 sin escribir nada
 # ---------------------------------------------------------------------------
