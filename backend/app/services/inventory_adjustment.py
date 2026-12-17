@@ -30,6 +30,7 @@ from app.models.material import Material
 from app.models.warehouse import Warehouse
 from app.schemas.inventory_adjustment import (
     IncreaseCreate,
+    IncreaseInternal,
     DecreaseCreate,
     RecountCreate,
     ZeroOutCreate,
@@ -68,11 +69,13 @@ class CRUDInventoryAdjustment:
     def increase(
         self,
         db: Session,
-        data: IncreaseCreate,
+        data: IncreaseCreate | IncreaseInternal,
         organization_id: UUID,
         user_id: Optional[UUID] = None,
         commit: bool = True,
         allow_transit: bool = False,
+        *,
+        unit_cost_override: Optional[Decimal] = None,
     ) -> tuple[InventoryAdjustment, list[str]]:
         """
         Aumento de stock — recalcula costo promedio.
@@ -80,11 +83,32 @@ class CRUDInventoryAdjustment:
         commit=False (patron #20/#75): el caller (traslados E3.1) compone el
         ajuste dentro de su propia transaccion atomica.
 
+        unit_cost_override (plan-sac-entrada-a-cero D3, keyword-only): el costo
+        de un aumento armado por un modulo con `IncreaseInternal`, que no trae
+        unit_cost. Hoy lo pasa SOLO la Entrada, para el sobrante a $0 (acepta
+        0, nunca negativo). UNA sola fuente del costo: IncreaseCreate sin
+        override (el camino de siempre) o IncreaseInternal con override; las
+        otras dos combinaciones son un error de programacion (ValueError).
+
         Efectos:
         - material.current_stock_liquidated += quantity
         - material.current_stock += quantity
         - Recalcula current_average_cost con promedio ponderado
         """
+        if isinstance(data, IncreaseInternal):
+            if unit_cost_override is None:
+                raise ValueError("IncreaseInternal exige unit_cost_override")
+            if unit_cost_override < 0:
+                raise ValueError("unit_cost_override no puede ser negativo")
+            unit_cost = unit_cost_override
+        else:
+            if unit_cost_override is not None:
+                raise ValueError(
+                    "IncreaseCreate ya trae unit_cost: el costo no puede venir "
+                    "de dos lados (use IncreaseInternal con unit_cost_override)"
+                )
+            unit_cost = data.unit_cost
+
         material = self._validate_material(db, data.material_id, organization_id)
         warehouse = self._validate_warehouse(
             db, data.warehouse_id, organization_id, allow_transit=allow_transit
@@ -103,7 +127,7 @@ class CRUDInventoryAdjustment:
             liquidated=old_liquidated,
             avg_cost=old_cost,
             quantity=data.quantity,
-            unit_cost=data.unit_cost,
+            unit_cost=unit_cost,
         )
         material.current_average_cost = new_avg
 
@@ -122,8 +146,8 @@ class CRUDInventoryAdjustment:
             previous_stock=previous_stock,
             quantity=data.quantity,
             new_stock=new_stock,
-            unit_cost=data.unit_cost,
-            total_value=abs(data.quantity * data.unit_cost),
+            unit_cost=unit_cost,
+            total_value=abs(data.quantity * unit_cost),
             reason=data.reason,
             notes=data.notes,
             user_id=user_id,
@@ -152,7 +176,7 @@ class CRUDInventoryAdjustment:
             warehouse_id=data.warehouse_id,
             movement_type="adjustment",
             quantity=data.quantity,
-            unit_cost=data.unit_cost,
+            unit_cost=unit_cost,
             date=data.date,
             reference_id=adjustment.id,
             notes=f"Ajuste aumento #{adjustment.adjustment_number}: {data.reason}",

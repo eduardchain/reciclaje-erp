@@ -66,6 +66,8 @@ def _page_context(db: Session, org_id: UUID, orders: list[InboundOrder]) -> dict
             user_ids.add(o.reviewed_by)
         if o.closed_by:
             user_ids.add(o.closed_by)
+        if o.liquidated_by:  # plan-sac-entrada-a-cero D5
+            user_ids.add(o.liquidated_by)
     for plist in purchases.values():
         for p in plist:
             if p.liquidated_by:
@@ -256,7 +258,16 @@ def _enrich(
     # willard: created_by del primer kg movement confirmado (auditoria B.2)
     liquidated_by_name = None
     liquidated_at = None
-    if is_purchase_type:
+    if is_purchase_type and order.status == "liquidated" and (
+        order.liquidated_by is not None or order.liquidated_at is not None
+    ):
+        # plan-sac-entrada-a-cero D5: la Entrada guarda quien y que dia. Solo
+        # mientras esta liquidada (una anulada o desliquidada sigue sin
+        # «Liquidada por», como antes); las liquidadas antes del cambio y con
+        # compras no tienen las columnas y siguen por las compras, abajo.
+        liquidated_by_name = names.get(order.liquidated_by)
+        liquidated_at = order.liquidated_at
+    elif is_purchase_type:
         liq_p = next((p for p in bridge_purchases if p.status == "liquidated"), None)
         if liq_p is not None:
             liquidated_by_name = names.get(liq_p.liquidated_by)

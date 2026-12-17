@@ -32,6 +32,23 @@ class IncreaseCreate(BaseModel):
     notes: Optional[str] = None
 
 
+class IncreaseInternal(BaseModel):
+    """Aumento armado por un MODULO, sin unit_cost: el costo llega a
+    `inventory_adjustment.increase` por el kwarg keyword-only
+    `unit_cost_override` (plan-sac-entrada-a-cero D3).
+
+    Hoy lo usa SOLO la Entrada, para el sobrante que entra a $0 (un material
+    sin proveedor que no costo nada, como el polvoducto del horno).
+    `IncreaseCreate` exige unit_cost > 0 y sigue igual: el ajuste manual no
+    acepta $0. NUNCA se importa en un router (guarda T8)."""
+    material_id: UUID = Field(..., description="Material a ajustar")
+    warehouse_id: UUID = Field(..., description="Bodega donde se realiza el ajuste")
+    quantity: Decimal = Field(..., gt=0, description="Cantidad a agregar")
+    date: BusinessDate = Field(..., description="Fecha del ajuste")
+    reason: str = Field(..., min_length=3, description="Razon del ajuste")
+    notes: Optional[str] = None
+
+
 class DecreaseCreate(BaseModel):
     """Disminucion de stock — usa costo promedio actual."""
     material_id: UUID = Field(..., description="Material a ajustar")

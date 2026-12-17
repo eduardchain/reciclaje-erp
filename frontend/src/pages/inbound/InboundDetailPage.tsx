@@ -80,6 +80,11 @@ const fmtMoney = (v: number | null | undefined): string => {
     : formatCurrencyDecimals(n);
 };
 
+/** plan-sac-entrada-a-cero D7: un monto en 0 (un sobrante que entró sin
+ *  costo) no es pérdida — va en gris, no en rojo. */
+const signedMoneyClass = (n: number): string =>
+  n > 0 ? "text-emerald-700" : n < 0 ? "text-rose-700" : "text-slate-500";
+
 // #93: el borde sigue el estado UNICO visible (columna-driven)
 const statusBorderMap: Record<string, string> = {
   registered: "border-t-[3px] border-t-amber-400",
@@ -463,9 +468,15 @@ export default function InboundDetailPage() {
   const discrepancyAdjustments = (order.discrepancy_adjustments ?? []).filter(
     (a) => a.status === "confirmed"
   );
-  const discrepancyNet = discrepancyAdjustments.reduce(
-    (acc, a) => acc + Number(a.total_value), 0
-  );
+  // plan-sac-entrada-a-cero D7 (O2 de Daniel): el Neto es lo que la Entrada
+  // mandó de verdad a resultados — el valor del ajuste más su ajuste de costo.
+  // Redondeado a centavos UNA vez antes de decidir color y signo (N1 de QA 1):
+  // sumar floats deja restos que pintaban «+$ 0» en verde o «-$ 0». Un resto
+  // NEGATIVO redondea a -0, que el formateador pinta «-$ 0»: el `|| 0` final
+  // lo vuelve 0 (C1 de QA 1, pasada 2).
+  const discrepancyNet = Math.round(discrepancyAdjustments.reduce(
+    (acc, a) => acc + num(a.total_value) + num(a.cost_adjustment), 0
+  ) * 100) / 100 || 0;
 
   // Q-84 D8: cobros del faltante del último lote (vivos o anulados). Vacío
   // para un usuario con alcance (lo decide el servidor).
@@ -1006,37 +1017,49 @@ export default function InboundDetailPage() {
                     <span className="text-slate-500 text-xs">
                       {a.adjustment_type === "increase" ? "sobrante" : "faltante"}{" "}
                       {formatWeight(a.quantity, a.material_unit)}
-                      {a.unit_cost != null && ` × ${formatCurrency(a.unit_cost)}`}
+                      {/* D7: con centavos cuando los tiene ($0,01 no es «$ 0») */}
+                      {a.unit_cost != null && ` × ${fmtMoney(a.unit_cost)}`}
                     </span>
                   </div>
-                  <span
-                    className={cn(
-                      "font-semibold tabular-nums shrink-0",
-                      a.total_value > 0 ? "text-emerald-700" : "text-rose-700"
+                  <div className="flex flex-col sm:items-end shrink-0">
+                    <span
+                      className={cn(
+                        "font-semibold tabular-nums",
+                        signedMoneyClass(num(a.total_value))
+                      )}
+                    >
+                      {num(a.total_value) > 0 ? "+" : ""}
+                      {fmtMoney(a.total_value)}
+                    </span>
+                    {num(a.cost_adjustment) !== 0 && (
+                      <span
+                        className={cn("text-xs tabular-nums", signedMoneyClass(num(a.cost_adjustment)))}
+                        data-testid="discrepancy-cost-adjustment"
+                      >
+                        Ajuste de costo: {num(a.cost_adjustment) > 0 ? "+" : ""}
+                        {fmtMoney(a.cost_adjustment)}
+                      </span>
                     )}
-                  >
-                    {a.total_value > 0 ? "+" : ""}
-                    {formatCurrency(a.total_value)}
-                  </span>
+                  </div>
                 </div>
               ))}
               <div className="flex justify-between pt-1 text-sm font-semibold">
                 <span className="text-slate-500">Neto</span>
                 <span
-                  className={cn(
-                    "tabular-nums",
-                    discrepancyNet > 0 ? "text-emerald-700" : "text-rose-700"
-                  )}
+                  className={cn("tabular-nums", signedMoneyClass(discrepancyNet))}
+                  data-testid="discrepancy-net"
                 >
                   {discrepancyNet > 0 ? "+" : ""}
-                  {formatCurrency(discrepancyNet)}
+                  {fmtMoney(discrepancyNet)}
                 </span>
               </div>
             </div>
             <p className="mt-3 text-xs text-slate-500">
               Diferencia entre lo pesado y lo repartido, valorada al precio de
               referencia. Entra al inventario y al Estado de Resultados como
-              ganancia o pérdida. Para deshacerlo, use «Revertir Liquidación».
+              ganancia o pérdida. Si el inventario estaba en negativo o no
+              alcanzaba para el faltante, la diferencia va como ajuste de costo.
+              Para deshacerlo, use «Revertir Liquidación».
             </p>
           </CardContent>
         </Card>
@@ -1215,7 +1238,7 @@ export default function InboundDetailPage() {
                         {isPurchaseType && (
                           <TableCell className="text-right tabular-nums">
                             {line.reference_unit_price != null
-                              ? formatCurrency(line.reference_unit_price)
+                              ? fmtMoney(line.reference_unit_price)
                               : line.unit_price != null
                                 ? formatCurrency(line.unit_price)
                                 : "—"}

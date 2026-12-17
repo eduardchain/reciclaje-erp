@@ -159,6 +159,10 @@ interface LineState {
   rowPrice: number;
   rowTouched: boolean;
   unallocated: boolean;
+  /** plan-sac-entrada-a-cero D6: «Entra sin costo ($0)». Solo cuenta con
+   *  `zeroCostApplies` (sin celdas, «sin proveedor» y sobrante); el
+   *  `rowPrice` no se pisa, así que al desmarcar vuelve el que había. */
+  zeroCost: boolean;
   /** slot → celda */
   cells: Record<number, CellState>;
 }
@@ -510,6 +514,8 @@ function assertDraftShape(d: Draft): void {
     if (!isObj(l) || typeof l._key !== "number" || typeof l.material_id !== "string" ||
         typeof l.weighed !== "number" || typeof l.rowPrice !== "number" ||
         typeof l.rowTouched !== "boolean" || typeof l.unallocated !== "boolean" ||
+        // plan-sac-entrada-a-cero D6: un borrador de antes del cambio no lo trae
+        !(l.zeroCost === undefined || typeof l.zeroCost === "boolean") ||
         typeof l.isExtra !== "boolean" || !isNumOrNull(l.weightKg) || !isObj(l.cells)) bad();
     for (const cell of Object.values(l.cells)) {
       if (!isObj(cell) || typeof cell.quantity !== "number" || !isNumOrNull(cell.unit_price) ||
@@ -572,6 +578,11 @@ function initLines(order: InboundOrderResponse): LineState[] {
       rowPrice,
       rowTouched: l.reference_unit_price != null,
       unallocated: l.unallocated_intentional,
+      // D6 y N1 de QA 1: el Decimal llega como texto («0.00»), se coerciona aquí
+      zeroCost:
+        l.reference_unit_price != null &&
+        num(l.reference_unit_price) === 0 &&
+        l.unallocated_intentional,
       cells,
     };
   });
@@ -852,7 +863,7 @@ export default function InboundLiquidatePage() {
             ...draftShortage.rows.map((r) => r.key),
             ...draftCols.flatMap((c) => c.retentions.map((r) => r._key)),
           );
-          setLines(d.lines);
+          setLines(d.lines.map((l) => ({ ...l, zeroCost: l.zeroCost === true })));
           setCols(draftCols);
           setCollectorEnabled(d.collector.enabled);
           setCollectorTpId(d.collector.tpId);
@@ -1032,6 +1043,8 @@ export default function InboundLiquidatePage() {
           ...l,
           rowPrice,
           unallocated: cell.quantity > 0 ? false : l.unallocated,
+          // D6: con cantidad en una celda la línea tiene compra: no entra a $0
+          zeroCost: cell.quantity > 0 ? false : l.zeroCost,
           cells: { ...l.cells, [slot]: cell },
         };
       })
@@ -1201,6 +1214,7 @@ export default function InboundLiquidatePage() {
         return {
           ...l,
           unallocated: false,
+          zeroCost: false,
           cells: { [keep]: { ...emptyCell(), quantity: l.weighed, unit_price: carried } },
         };
       })
@@ -1231,6 +1245,7 @@ export default function InboundLiquidatePage() {
         rowPrice: 0,
         rowTouched: false,
         unallocated: false,
+        zeroCost: false,
         cells: {},
       },
     ]);
@@ -1282,6 +1297,12 @@ export default function InboundLiquidatePage() {
   const lineAllocated = (l: LineState) =>
     q3(activeCells(l).reduce((acc, { cell }) => acc + cell.quantity, 0));
   const lineDisc = (l: LineState) => q3(l.weighed - lineAllocated(l));
+  /** plan-sac-entrada-a-cero D6: el ÚNICO predicado del $0. Lo leen el
+   *  payload, el problema de la línea, el precio base y el título del
+   *  descuadre. Espeja la regla D1 del servidor: sin compras, «sin
+   *  proveedor» y con sobrante. */
+  const zeroCostApplies = (l: LineState) =>
+    l.zeroCost && activeCells(l).length === 0 && l.unallocated && lineDisc(l) > 0;
 
   const colStats = (col: PurchaseCol) => {
     const rows = orderedLines
@@ -1377,7 +1398,7 @@ export default function InboundLiquidatePage() {
     if (activeCells(l).length === 0 && !l.unallocated) {
       return "Sin asignar — reparta o marque \"sin proveedor (intencional)\"";
     }
-    if (lineDisc(l) !== 0 && l.rowPrice <= 0) {
+    if (lineDisc(l) !== 0 && l.rowPrice <= 0 && !zeroCostApplies(l)) {
       const qty = formatWeight(Math.abs(lineDisc(l)), l.material_unit);
       return l.unallocated
         ? `Falta el precio base: con él se valoran los ${qty} que entran como ganancia`
@@ -1461,7 +1482,8 @@ export default function InboundLiquidatePage() {
         material_id: l.material_id,
         // v2 D2: cantidad y precio cobrados, solo si viajan personas
         ...(chargesForPayload.length > 0 ? chargeLineFields(chargeViewsNow, l.material_id) : {}),
-        reference_unit_price: l.rowPrice > 0 ? l.rowPrice : null,
+        // D6: «Entra sin costo» manda 0 explícito; si no, la regla de siempre
+        reference_unit_price: zeroCostApplies(l) ? 0 : l.rowPrice > 0 ? l.rowPrice : null,
         unallocated_intentional: act.length === 0 && l.unallocated,
         allocations: act.map(({ slot, cell }) => {
           const col = colBySlot.get(slot)!;
@@ -1576,7 +1598,9 @@ export default function InboundLiquidatePage() {
             disc === 0
               ? "Cuadre exacto — sin ajuste de inventario"
               : disc > 0
-                ? "Sobrante: entra al inventario como ganancia al precio de la fila"
+                ? zeroCostApplies(l)
+                  ? "Sobrante: entra al inventario sin costo"
+                  : "Sobrante: entra al inventario como ganancia al precio de la fila"
                 : "Faltante: sale del inventario como pérdida al precio de la fila"
           }
         >
@@ -1591,9 +1615,26 @@ export default function InboundLiquidatePage() {
           <label className="flex items-center gap-1.5 text-slate-600 cursor-pointer font-normal">
             <Checkbox
               checked={l.unallocated}
-              onCheckedChange={(v) => updateLine(l._key, { unallocated: v === true })}
+              // D6: desmarcar «sin proveedor» limpia el $0; al volver a marcar arranca desmarcada
+              onCheckedChange={(v) =>
+                updateLine(l._key, v === true ? { unallocated: true } : { unallocated: false, zeroCost: false })
+              }
             />
             Sin proveedor (intencional)
+          </label>
+        )}
+        {/* plan-sac-entrada-a-cero D6 (O1 de Daniel): solo sin compras, «sin
+            proveedor» y con sobrante; nunca con alcance de recolector */}
+        {activeCells(l).length === 0 && !l.isExtra && !scoped && l.unallocated && disc > 0 && (
+          <label
+            className="flex items-center gap-1.5 text-slate-600 cursor-pointer font-normal"
+            data-testid="zero-cost-label"
+          >
+            <Checkbox
+              checked={l.zeroCost}
+              onCheckedChange={(v) => updateLine(l._key, { zeroCost: v === true })}
+            />
+            Entra sin costo ($0)
           </label>
         )}
       </div>
@@ -1633,6 +1674,18 @@ export default function InboundLiquidatePage() {
   );
 
   const renderRowPrice = (l: LineState) => {
+    // D6: con «Entra sin costo» el precio base queda en 0 y bloqueado (O1)
+    if (zeroCostApplies(l)) {
+      return (
+        <Input
+          value="$ 0 · sin costo"
+          disabled
+          readOnly
+          data-testid="row-base-cero"
+          className="h-8 text-sm"
+        />
+      );
+    }
     const needed = lineDisc(l) !== 0 || activeCells(l).length > 0;
     const usar =
       !scoped && lineDisc(l) < 0

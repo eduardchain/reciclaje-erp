@@ -179,6 +179,20 @@ class InboundOrder(Base, OrganizationMixin, TimestampMixin):
         nullable=True,
         comment="Instante real de la liquidacion (auditoria) — NO usar para cortes",
     )
+    # plan-sac-entrada-a-cero D5: quien liquido y el dia de NEGOCIO de la
+    # liquidacion (liq_dt: mediodia UTC, D21 de #93, el mismo liquidated_at de
+    # sus compras). Antes salian solo de las compras, asi que una Entrada sin
+    # compras (todo "sin proveedor") no decia quien ni cuando. ⚠️ Trampa #87:
+    # `liquidated_at` es FECHA, sin hora — la hora vive en liquidated_ts.
+    # Se escriben y se limpian junto a liquidated_ts.
+    liquidated_by: Mapped[Optional[UUID]] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    liquidated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="Dia de negocio de la liquidacion (mediodia UTC) — sin hora",
+    )
 
     # Documentos de control (plan-sac-documentos-control §4.2): cierre sin
     # valor de una Entrada SOLO de materiales de control. Timestamps de
