@@ -9,7 +9,7 @@ Business Rules (2-step workflow):
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, List
 from uuid import UUID
 
@@ -55,6 +55,21 @@ def reference_key(text: Optional[str]) -> Optional[str]:
     """
     key = re.sub(r"[^A-Z0-9]", "", (text or "").upper())
     return key if len(key) >= 3 and re.search(r"[1-9]", key) else None
+
+
+def _sale_line_price(sell_price: Decimal) -> Decimal:
+    """Unitario de la venta interna de una DP, a centavos (plan-venta-total-exacto D9, C3).
+
+    `sale_lines.unit_price` paso a Numeric(21,8) y la DP queda fuera del modo
+    total (O4). Hasta ahi la columna (15,2) redondeaba el precio que llega del
+    schema, que acepta cualquier cantidad de decimales: se redondea aca igual
+    (HALF_UP, como la columna) para que `sale_lines` y `double_entry_lines`
+    sigan guardando el mismo precio. `total_price` no cambia: sigue siendo
+    cantidad × precio sin redondear, y lo redondea su columna de 2.
+    """
+    from app.services.sale import CENT_Q
+
+    return Decimal(str(sell_price)).quantize(CENT_Q, rounding=ROUND_HALF_UP)
 
 
 @dataclass(frozen=True)
@@ -321,7 +336,7 @@ class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate
                 sale_id=sale.id,
                 material_id=line_data.material_id,
                 quantity=quantity,
-                unit_price=sell_price,
+                unit_price=_sale_line_price(sell_price),
                 total_price=quantity * sell_price,
                 unit_cost=buy_price,
             ))
@@ -468,7 +483,7 @@ class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate
             for de_line in double_entry.lines:
                 sl = sl_by_material.get(str(de_line.material_id))
                 if sl:
-                    sl.unit_price = de_line.sale_unit_price
+                    sl.unit_price = _sale_line_price(de_line.sale_unit_price)
                     sl.total_price = de_line.quantity * de_line.sale_unit_price
                     sl.unit_cost = de_line.purchase_unit_price
 
@@ -658,7 +673,7 @@ class CRUDDoubleEntry(CRUDBase[DoubleEntry, DoubleEntryCreate, DoubleEntryUpdate
                     sale_id=sale.id,
                     material_id=line_data.material_id,
                     quantity=quantity,
-                    unit_price=sell_price,
+                    unit_price=_sale_line_price(sell_price),
                     total_price=quantity * sell_price,
                     unit_cost=buy_price,
                 ))

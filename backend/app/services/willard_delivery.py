@@ -23,7 +23,7 @@ la entrega la cobraria dos veces.
 """
 import logging
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 from uuid import UUID
 
@@ -625,7 +625,8 @@ class WillardDeliveryService:
         warnings: list[str],
     ) -> None:
         """D2: solo el tipo `venta` deriva una Sale (patron #93 Entrada->Purchase)."""
-        from app.services.sale import crud_sale as sale_service
+        # CENT_Q: la misma constante del precio de venta (plan-venta-total-exacto D2b).
+        from app.services.sale import CENT_Q, crud_sale as sale_service
 
         prices = {p.line_id: p for p in data.line_prices}
         missing = [ln.id for ln in delivery.lines if ln.id not in prices]
@@ -638,22 +639,34 @@ class WillardDeliveryService:
         for line in delivery.lines:
             p = prices[line.id]
             if p.unit_price is not None:
-                unit_price = p.unit_price
-                line.unit_price = unit_price
+                line.unit_price = p.unit_price
                 line.total_price = None
+                sale_lines.append(
+                    SaleLineCreate(
+                        material_id=line.material_id,
+                        quantity=line.quantity,
+                        unit_price=p.unit_price,
+                    )
+                )
             else:
                 # #95 D8: se digita el VALOR TOTAL y el unitario es formula. Se
                 # persiste el total para que sobreviva a un des-liquidar.
-                unit_price = (p.total_price / line.quantity).quantize(Decimal("0.01"))
-                line.unit_price = unit_price
-                line.total_price = p.total_price
-            sale_lines.append(
-                SaleLineCreate(
-                    material_id=line.material_id,
-                    quantity=line.quantity,
-                    unit_price=unit_price,
+                # plan-venta-total-exacto D4: la venta recibe el TOTAL y deriva su
+                # unitario a 8 decimales, asi que cierra en el total digitado (antes
+                # recibia el unitario a 2 y perdia hasta cantidad × $0,005, y el
+                # IVA salia sobre ese total redondeado). El unitario de la Salida
+                # sigue a 2 decimales: solo se muestra, la plata esta en la venta.
+                line.unit_price = (p.total_price / line.quantity).quantize(
+                    CENT_Q, rounding=ROUND_HALF_UP
                 )
-            )
+                line.total_price = p.total_price
+                sale_lines.append(
+                    SaleLineCreate(
+                        material_id=line.material_id,
+                        quantity=line.quantity,
+                        total_price=p.total_price,
+                    )
+                )
 
         sale = sale_service.create(
             db,

@@ -25,14 +25,27 @@ import { useCustomers, usePayableProviders, useMaterials, useWarehouses, useMone
 import { useOrgSettings } from "@/hooks/useOrgSettings";
 import { useKgProfiles } from "@/hooks/useSacConfig";
 import { MoneyInput } from "@/components/shared/MoneyInput";
-import { formatCurrency, formatWeight, toLocalDateInput } from "@/utils/formatters";
+import { formatCurrency, formatCurrencyDecimals, formatWeight, toLocalDateInput } from "@/utils/formatters";
+import { derivedUnit, hasCents, lineAmount, linePricePayload, linePriceSet, lineProfitOf, sameCents, switchPriceMode, type PriceMode, type PriceModeAnchor } from "@/utils/saleLinePrice";
 import { ROUTES } from "@/utils/constants";
 import { usePermissions } from "@/hooks/usePermissions";
-import type { SaleLineCreate, SaleCommissionCreate } from "@/types/sale";
+import type { SaleCommissionCreate } from "@/types/sale";
 
-interface LineFormData extends SaleLineCreate {
+// Precio por unitario o por total (plan-venta-total-exacto, solo SAC): el modo
+// solo se usa con `kg_ledger_enabled`; sin la bandera la linea es por unitario y
+// el payload es el de siempre (C2).
+interface LineFormData {
   _key: number;
+  material_id: string;
+  quantity: number;
+  unit_price: number;
+  total_price: number;
+  price_mode: PriceMode;
+  // D3d: lo que había al pasar de Total a Unitario (solo estado; no viaja en el payload).
+  price_anchor: PriceModeAnchor | null;
 }
+
+type LineField = "material_id" | "quantity" | "unit_price" | "total_price";
 
 interface CommissionFormData extends SaleCommissionCreate {
   _key: number;
@@ -68,7 +81,7 @@ let lineKeyCounter = 0;
 let commKeyCounter = 0;
 
 function createEmptyLine(): LineFormData {
-  return { _key: ++lineKeyCounter, material_id: "", quantity: 0, unit_price: 0 };
+  return { _key: ++lineKeyCounter, material_id: "", quantity: 0, unit_price: 0, total_price: 0, price_mode: "unit", price_anchor: null };
 }
 
 function createEmptyCommission(): CommissionFormData {
@@ -144,15 +157,37 @@ export default function SaleCreatePage() {
   const [lines, setLines] = useState<LineFormData[]>([createEmptyLine()]);
   const [commissions, setCommissions] = useState<CommissionFormData[]>([]);
 
-  const updateLine = (key: number, field: keyof SaleLineCreate, value: string | number) => {
+  const updateLine = (key: number, field: LineField, value: string | number) => {
     setLines((prev) => prev.map((l) => (l._key === key ? { ...l, [field]: value } : l)));
+  };
+
+  // D3b b (patrón #124), también en Crear desde D3d: un blur que no cambia la cifra a
+  // centavos no reescribe el unitario. Un unitario de 8 decimales que vino de un total
+  // sobrevive a un Tab.
+  const updateUnitPrice = (line: LineFormData, v: number) => {
+    if (sameCents(v, line.unit_price)) return;
+    updateLine(line._key, "unit_price", v);
+  };
+
+  // Modo efectivo: sin la bandera, siempre por unitario (C2).
+  const modeOf = (l: LineFormData): PriceMode => (kgEnabled ? l.price_mode : "unit");
+  const amountOf = (l: LineFormData) => lineAmount(modeOf(l), l.quantity, l.unit_price, l.total_price);
+  // C9: «tiene precio» con el predicado de la base en modo unitario (sin mirar la cantidad).
+  const priceSet = (l: LineFormData) => linePriceSet(modeOf(l), l.unit_price, l.total_price);
+  // Cambiar de modo no pierde el número (#101; D3d): el unitario a 8 decimales y, al
+  // volver a Total sin tocar unitario ni cantidad, el total que había.
+  const toggleMode = (key: number) => {
+    setLines((prev) => prev.map((l) =>
+      l._key !== key ? l : { ...l, ...switchPriceMode(l.price_mode, l.quantity, l.unit_price, l.total_price, l.price_anchor) },
+    ));
   };
 
   const handleMaterialChange = (key: number, materialId: string) => {
     updateLine(key, "material_id", materialId);
     if (canEditPrices) {
       const line = lines.find((l) => l._key === key);
-      if (line && line.unit_price === 0) {
+      // La sugerencia es un precio por unidad: solo en modo unitario (D8).
+      if (line && modeOf(line) === "unit" && line.unit_price === 0) {
         const suggested = getSuggestedPrice(materialId, "sale");
         if (suggested) updateLine(key, "unit_price", suggested);
       }
@@ -163,7 +198,7 @@ export default function SaleCreatePage() {
     setCommissions((prev) => prev.map((c) => (c._key === key ? { ...c, [field]: value } : c)));
   };
 
-  const total = lines.reduce((sum, l) => sum + l.quantity * l.unit_price, 0);
+  const total = lines.reduce((sum, l) => sum + amountOf(l), 0);
 
   const estCost = useMemo(() => lines.reduce((sum, l) => {
     const mat = materials.find((m) => m.id === l.material_id);
@@ -173,8 +208,10 @@ export default function SaleCreatePage() {
   const estProfit = useMemo(() => lines.reduce((sum, l) => {
     const mat = materials.find((m) => m.id === l.material_id);
     const avgCost = mat?.current_average_cost ?? 0;
-    return sum + (l.unit_price > 0 && avgCost > 0 ? (l.unit_price - avgCost) * l.quantity : 0);
-  }, 0), [lines, materials]);
+    const m: PriceMode = kgEnabled ? l.price_mode : "unit";
+    return sum + (linePriceSet(m, l.unit_price, l.total_price) && avgCost > 0
+      ? lineProfitOf(m, l.quantity, l.unit_price, l.total_price, avgCost) : 0);
+  }, 0), [lines, materials, kgEnabled]);
 
   const totalQuantity = lines.reduce((sum, l) => sum + (l.quantity || 0), 0);
   const totalComm = useMemo(() => commissions.reduce((sum, c) => {
@@ -192,8 +229,8 @@ export default function SaleCreatePage() {
     date &&
     !isFutureDate &&
     lines.length > 0 &&
-    lines.every((l) => l.material_id && l.quantity > 0 && l.unit_price >= 0) &&
-    (!autoLiquidate || lines.every((l) => l.unit_price > 0)) &&
+    lines.every((l) => l.material_id && l.quantity > 0 && (modeOf(l) === "total" ? l.total_price > 0 : l.unit_price >= 0)) &&
+    (!autoLiquidate || lines.every((l) => priceSet(l))) &&
     (!immediateCollection || collectionAccountId !== "") &&
     commissions.every((c) => c.third_party_id && c.concept && c.commission_value > 0);
 
@@ -218,7 +255,12 @@ export default function SaleCreatePage() {
         auto_liquidate: autoLiquidate,
         immediate_collection: immediateCollection,
         collection_account_id: immediateCollection ? collectionAccountId : null,
-        lines: lines.map(({ _key, ...rest }) => rest),
+        // Claves directas: sin la bandera, el mismo objeto de siempre (C2).
+        lines: lines.map((l) => ({
+          material_id: l.material_id,
+          quantity: l.quantity,
+          ...linePricePayload(modeOf(l), l.unit_price, l.total_price),
+        })),
         commissions: commissions.map(({ _key, ...rest }) => rest),
       },
       {
@@ -326,7 +368,11 @@ export default function SaleCreatePage() {
           {lines.map((line, idx) => {
             const mat = materials.find((m) => m.id === line.material_id);
             const avgCost = mat?.current_average_cost ?? 0;
-            const lineProfit = line.unit_price > 0 && avgCost > 0 ? (line.unit_price - avgCost) * line.quantity : 0;
+            const mode = modeOf(line);
+            const amount = amountOf(line);
+            const hasProfit = priceSet(line) && avgCost > 0;
+            const lineProfit = hasProfit ? lineProfitOf(mode, line.quantity, line.unit_price, line.total_price, avgCost) : 0;
+            const unitFromTotal = mode === "total" ? derivedUnit(line.total_price, line.quantity) : null;
             return (
             <FormLineGrid
               key={line._key}
@@ -354,11 +400,33 @@ export default function SaleCreatePage() {
               )}
               {canViewPrices && (
               <div className="md:col-span-2 relative">
-                <Label className={cn("text-xs font-semibold uppercase tracking-wider text-slate-500", lineLabelClass(idx))}>Precio {canEditPrices ? "*" : ""}</Label>
-                <MoneyInput value={line.unit_price} onChange={(v) => updateLine(line._key, "unit_price", v)} decimals={2} placeholder="0" disabled={!canEditPrices} />
+                <Label className={cn("text-xs font-semibold uppercase tracking-wider text-slate-500", lineLabelClass(idx))}>{mode === "total" ? "Total" : "Precio"} {canEditPrices ? "*" : ""}</Label>
+                {/* Conmutador por fila, al lado del campo: encima se ocultaría en escritorio desde la 2.ª línea (lineLabelClass). */}
+                <div className="flex items-center gap-1">
+                  <div className="flex-1 min-w-0">
+                    {mode === "total" ? (
+                      <MoneyInput value={line.total_price} onChange={(v) => updateLine(line._key, "total_price", v)} decimals={2} placeholder="0" disabled={!canEditPrices} />
+                    ) : (
+                      <MoneyInput value={line.unit_price} onChange={(v) => updateUnitPrice(line, v)} decimals={2} placeholder="0" disabled={!canEditPrices} />
+                    )}
+                  </div>
+                  {kgEnabled && canEditPrices && (
+                    <button type="button" title="Cambiar entre precio unitario y total de la línea" className="shrink-0 h-10 px-2 rounded-md border border-slate-200 bg-white text-[11px] font-medium text-indigo-600 hover:bg-indigo-50 whitespace-nowrap" onClick={() => toggleMode(line._key)}>
+                      {mode === "unit" ? "Unitario" : "Total"}
+                    </button>
+                  )}
+                </div>
                 {canEditPrices && (
                 <div className="absolute left-0 w-max" style={{ top: "100%" }}>
-                  <PriceSuggestion suggestedPrice={getSuggestedPrice(line.material_id, "sale")} onApply={(p) => updateLine(line._key, "unit_price", p)} />
+                  {mode === "total" ? (
+                    unitFromTotal !== null && line.total_price > 0 && (
+                      <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                        {hasCents(line.total_price) ? formatCurrencyDecimals(line.total_price) : formatCurrency(line.total_price)} ÷ {formatWeight(line.quantity, unitOf(line.material_id) || "kg")} = {formatCurrencyDecimals(unitFromTotal)} c/u
+                      </p>
+                    )
+                  ) : (
+                    <PriceSuggestion suggestedPrice={getSuggestedPrice(line.material_id, "sale")} onApply={(p) => updateLine(line._key, "unit_price", p)} />
+                  )}
                 </div>
                 )}
               </div>
@@ -366,14 +434,14 @@ export default function SaleCreatePage() {
               {canViewPrices && (
               <div className="md:col-span-2 md:text-right flex md:block items-center justify-between">
                 <Label className={cn("text-xs font-semibold uppercase tracking-wider text-slate-500", lineLabelClass(idx))}>Total</Label>
-                <p className="md:h-10 flex items-center md:justify-end text-sm font-medium tabular-nums">{formatCurrency(line.quantity * line.unit_price)}</p>
+                <p className="md:h-10 flex items-center md:justify-end text-sm font-medium tabular-nums">{formatCurrency(amount)}</p>
               </div>
               )}
               {canViewProfit && (
               <div className="md:col-span-1 md:text-right flex md:block items-center justify-between">
                 <Label className={cn("text-xs font-semibold uppercase tracking-wider text-slate-500", lineLabelClass(idx))}>Util. Bruta</Label>
                 <p className={`md:h-10 flex items-center md:justify-end text-sm font-medium tabular-nums ${lineProfit >= 0 ? "text-emerald-600" : "text-red-600"}`}>
-                  {line.unit_price > 0 && avgCost > 0 ? formatCurrency(lineProfit) : "-"}
+                  {hasProfit ? formatCurrency(lineProfit) : "-"}
                 </p>
               </div>
               )}
@@ -518,7 +586,7 @@ export default function SaleCreatePage() {
             </div>
             <Switch checked={autoLiquidate} onCheckedChange={(v) => { setAutoLiquidate(v); if (!v) { setImmediateCollection(false); setCollectionAccountId(""); } }} />
           </div>
-          {autoLiquidate && lines.some((l) => l.unit_price <= 0) && (
+          {autoLiquidate && lines.some((l) => !priceSet(l)) && (
             <p className="text-xs text-amber-600 mt-2">Todos los precios deben ser mayores a 0 para liquidar inmediatamente.</p>
           )}
           {autoLiquidate && (
