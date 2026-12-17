@@ -1,4 +1,6 @@
-# Plan — SAC: el traslado a planta convierte a lingote al recibir (v1.1)
+# Plan — SAC: el traslado a planta convierte a lingote al recibir (v1.2)
+
+v1.2 (17-dic): anota en §13 que Daniel decidió O2, O3 y O4 (las recomendadas); el resto queda igual que en la v1.1 (25d3753).
 
 v1.1 (17-dic): agrega §6b, que cubre la materia prima que sale del origen sin existencia ni costo (caso del traslado #74, medido por el Coordinador). Suma T16 y el diagnóstico en §7 y §12. El resto queda igual que en la v1.0 (27838f0).
 
@@ -206,7 +208,7 @@ Simulación independiente del motor: `prediccion_sin70.py`, con `incorporate_int
 
 Sin columna nueva en la lista, y sin cambios en Nueva Recepción. El texto de la vista previa pasa de «Kg plomo» a «Kg plomo (entra como lingote)».
 
-Si Daniel prefiere no tocar la pantalla, queda solo backend.
+Daniel eligió esta opción el 17-dic (O3, §13).
 
 ## 11. Pruebas (T) y plantado
 
@@ -245,7 +247,7 @@ Gates:
 - Dirigidas: grep de la superficie (`transfer`, `material_transformation`, `crucible`, la ruta `/system/`, el sufijo `/annul\b`) más las 3 guardas.
 - Plantado: la matriz se commitea antes de plantar.
 - Parity y migración up/down/up.
-- e2e del detalle a 1440 y 390, si O3 va.
+- e2e del detalle a 1440 y 390 (O3 decidida).
 
 **Golden: no aplica, y se mide en el gate.**
 - `transfer.py` vive detrás de `two_step_transfers_enabled` (403 sin el flag).
@@ -276,13 +278,13 @@ Gates:
    - el libro kg y los movimientos de dinero sin cambios;
    - segundo dry-run con 0 candidatos.
 
-## 13. Decisiones para Daniel
+## 13. Decisiones de Daniel
 
-- **O1** (ya dada: «conservando el valor»): merma sin valor y valor completo al lingote. Se confirma con las cifras de §7.
-- **O2:** conversión única por traslado con la fecha de su recepción (recomendada), o una agregada con fecha de hoy.
-- **O3:** la línea «Convertido a lingote» en el detalle (recomendada), o solo backend.
-- **O4:** planta sin configurar = inerte (recomendada, compat #100 D4c), o 422.
-- **O5** (§6b): dejar los avisos de «origen sin existencia» y «entra a $0» (recomendada), o solo el de $0.
+- **O1, decidida por Daniel el 17-dic** («conservando el valor», vía el Coordinador): la merma no lleva valor y todo el valor pasa al lingote. Las cifras de §7 se le muestran antes del OK de prod.
+- **O2, decidida por Daniel el 17-dic** (ventanita, vía el Coordinador, la recomendada): la conversión única se hace por traslado, con la fecha de su recepción (§7).
+- **O3, decidida por Daniel el 17-dic** (ventanita, vía el Coordinador, la recomendada): el detalle del traslado muestra «Convertido a lingote: N kg · Transformación #M» (§10). Hay e2e a 1440 y 390.
+- **O4, decidida por Daniel el 17-dic** (ventanita, vía el Coordinador, la recomendada): si la planta no está configurada (`willard_sede_drosses` None), la conversión no hace nada (§2, T6).
+- **O5** (§6b), pendiente: dejar los avisos de «origen sin existencia» y «entra a $0» (recomendada), o solo el de $0. El Coordinador se la está preguntando a Daniel.
 
 Para Johana, vía el Coordinador, sin frenar nada:
 - los −20.983 kg (§7), o −8.483 si el #70 se queda;
