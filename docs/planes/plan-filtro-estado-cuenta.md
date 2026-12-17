@@ -184,3 +184,19 @@ Evidencia: `~/sac-evidencia/2026-12-17/coder-2-filtro-estado-cuenta/` (copia `re
 **Dos filas de la matriz que el plan no tenía bien:** `<=` en vez de `<` en el saldo al corte era un mutante equivalente (todo evento cae a mediodía UTC y el corte es una medianoche), así que se agrega T10c, que fecha un movimiento a la medianoche exacta del día siguiente; y «comparación propia» se planta como `date_to` sin el día completo (T10 y T10b).
 
 Nada más cambia: ni el endpoint, ni las decisiones D1–D8, ni lo que ve Daniel.
+
+## Adenda 2 — 17-dic: marcar los terceros inactivos en el selector «Tercero» (pedido de Daniel, vía el Coordinador)
+
+**Pedido.** En el selector «Tercero» los desactivados ya aparecen pero nada los distingue: SAMUEL EL CALI (GREENLOOP) está inactivo y se ve igual que los otros dos SAMUEL. Hay que marcarlo.
+
+**Qué se hace (nivel pantalla, sin backend):**
+- `EntitySelect` gana una propiedad opcional `inactive` por opción. Sin ella (los otros 51 usos) el HTML es idéntico. Con ella, la opción se pinta en gris con « · inactivo» al final, y el botón del selector conserva la marca cuando el tercero elegido es inactivo.
+- Es solo visual: lo que busca el selector sigue siendo el nombre (`value={opt.label}`); la palabra «inactivo» no entra al texto buscado.
+- Solo lo usa `AccountStatementPage` (`inactive: !t.is_active`). El selector de «Movimientos de cuenta» (`AccountMovementsPage`) elige **cuentas**, no terceros, así que no cambia. Tampoco los selectores de operaciones.
+- Con alcance de recolector no cambia nada más: la lista de terceros es la misma que ya llegaba.
+
+**Pruebas:** E7 en el e2e, a 1440 y 390, sobre `_19` (SAC, 4 terceros inactivos entre 490): exactamente 4 opciones llevan la marca; «samuel» deja las 3 opciones y solo SAMUEL EL CALI la lleva, con otro color que SAMUEL CORREA; buscar «inactivo» no encuentra a nadie por la marca y «el cali» encuentra a SAMUEL EL CALI por el nombre; elegido, el botón conserva la marca; un activo no la lleva; sin desborde. Filas de plantado nuevas en la matriz (adenda 1 de la matriz): PF11 (la marca entra al texto buscado), PF12 (la marca no mira `inactive`) y PF13 (el botón pierde la marca).
+
+## Hallazgo aparte: el scroll de «Atrás» es intermitente en la base
+
+E6 incluía «el scroll queda donde estaba». En la medición salió 0 en vez de 1102. Se comparó contra el Vite de develop `b5c147b` sin tocar, **sin filtro** (`e2e/dbg_scroll*.mjs`): 4 de 6 fallos en la base y 4 de 6 en esta rama. Es el mecanismo de #57 (`useScrollRestoration`), no este ciclo. E6 sigue comprobando de forma determinista lo que sí es del ciclo (la URL conserva `?q=`, el campo trae el texto, las mismas filas) y el scroll queda como línea informativa. Se reporta al Coordinador para el backlog.
