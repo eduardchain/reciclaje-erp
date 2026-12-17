@@ -1,4 +1,6 @@
-# Plan — SAC: elegir el factor de conversión por línea en los traslados (v1.1)
+# Plan — SAC: elegir el factor de conversión por línea en los traslados (v1.2)
+
+v1.2 (17-dic): solo anota en §8 que Daniel decidió O1 y O2 (las recomendadas) y autorizó construir.
 
 v1.1 (17-dic): responde el veredicto de QA 2 sobre la v1.0 (`qa-2-factor-traslados/plan_veredicto.md`, edfdb902…, GO con condiciones). Cambia:
 - C1: invariante de la vista previa del lingote (§4), T14b y P15.
@@ -271,6 +273,11 @@ Frente (PF), también en la matriz:
 - **Suite completa:** diferida al checkpoint (CLAUDE.md (c)).
 
 ## 8. Decisiones para Daniel
+
+**Decididas por Daniel el 17-dic** (ventanita, vía el Coordinador, las dos recomendadas), y autorizó construir:
+- O1: el factor se elige al despachar y se puede corregir al recibir o al resolver mientras la línea no haya emitido.
+- O2: una línea ya recibida no se corrige; se anula el traslado y se registra de nuevo.
+
 
 - **O1 — Cuándo se escoge** (D1).
   - **Recomendado:** al despachar, con corrección al recibir o resolver mientras la línea no emita. Costo: un selector más en la recepción y la resolución.
