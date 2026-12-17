@@ -87,3 +87,11 @@ Mismas reglas. Los tests del script (`tests/test_convertir_lingote_planta_script
 | PS9 | `comparar` | Sin G7 | S: TestComparar::test_g7_segundo_dry_run |
 | PS10 | `main` | Sin `rechazar_clave_en_argv` | S: TestMain::test_clave_por_argv_exit_2 |
 | PS11 | `leer` | Sin el chequeo `len(items) == total` de los perfiles kg ni de `get_all` (página corta aceptada) | S: TestParadasDeLectura::test_lectura_exige_len_igual_total |
+
+## Adenda 2 — revisión de la matriz antes de plantar (17-dic, sin plantar todavía)
+
+Releyendo cada fila contra el código para escribir el plantado, tres predicciones de arriba están mal escritas. No se reescriben: se declaran acá, antes de plantar, y el resultado se lee contra las dos versiones.
+- **P17:** t13 no llama a `annul`, así que no puede caer. La predicción correcta es t9b (y, en `test_crucible_charges.py`, la anulación de una transformación manual). t13 queda como error de la predicción.
+- **P31:** `write_seq` también lleva la `Sequence` como argumento posicional, y SQLAlchemy la dispara en cada INSERT del ORM aunque no haya `server_default`. Quitar solo el `server_default` deja de poner el DEFAULT en la base de test (create_all), pero las filas que escribe la app siguen numeradas. Predicción: **no cae nada** (mutante equivalente para el ORM; el DEFAULT de la base lo vigilan C11 (b) y (c) en el gate de la migración).
+- **P31b (fila nueva):** quitar la `Sequence` posicional Y el `server_default` → filas nuevas en NULL → cae t17.
+- **PS3:** el mensaje de `test_lingote_lo_arma_el_script` con lingote sin cuantizar es «lingote 90.124 vs 90.1234», que contiene la subcadena que el test busca. Predicción correcta: cae `test_plan_limpio_y_pyg_por_dia` (y los de `TestMain` que pasan por `--plan`), **no** `test_lingote_lo_arma_el_script`.
