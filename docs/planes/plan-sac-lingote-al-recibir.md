@@ -1,4 +1,6 @@
-# Plan — SAC: el traslado a planta convierte a lingote al recibir (v1.0)
+# Plan — SAC: el traslado a planta convierte a lingote al recibir (v1.1)
+
+v1.1 (17-dic): agrega §6b, que cubre la materia prima que sale del origen sin existencia ni costo (caso del traslado #74, medido por el Coordinador). Suma T16 y el diagnóstico en §7 y §12. El resto queda igual que en la v1.0 (27838f0).
 
 Autor: Eco Coder 1 · 17-dic · nivel **lógica** · base `develop` 39a91a8 (head alembic `c3e5a7b9d1f4`).
 Pedido de Johana (reunión del 17-dic) y decisión de Daniel del 17-dic: **convertir al recibir, conservando el valor**, y una conversión única de lo que hoy está en Juan Mina.
@@ -87,6 +89,43 @@ Si el lingote ya salió (crisol, Salidas) y PLO-LIN queda negativo en JM, la anu
 **Locks (#106 D4).** `receive` y `resolve` declaran `movement_number, adjustment_number` y suman `transformation_number` (41). El orden canónico se mantiene: maquila 30 → merma 40 → transformación 41. La anulación no numera transformaciones.
 
 **Enlace.** Columna `transfer_lines.transformation_id` (FK RESTRICT a `material_transformations`, nullable, con índice). Migración aditiva con `down_revision` `c3e5a7b9d1f4`. `transfer_lines` es tabla exclusiva SAC (0 filas fuera de SAC), así que la tabla compartida `material_transformations` no cambia.
+
+## 6b. Materia prima sin existencia o sin costo en el origen (D10)
+
+Caso real: el traslado #74 (rem. 11152, despachado el 16-dic, en tránsito). Lleva 14.246 kg de POL-DUC de Circunvalar a Juan Mina, pero en Circunvalar no había polvoducto. Hoy ese material está en −14.246 en el origen y en +14.246 en JM-Tránsito, y ninguna Entrada ni compra lo explica (medido en prod por el Coordinador). Johana todavía no ha dicho de dónde sale.
+
+**De dónde sale el costo.** No existe costo por bodega (#156). Al despachar, la línea guarda `unit_cost` = el promedio de **toda la organización** (`material.current_average_cost`), no el de Circunvalar. La transformación, al convertir, también toma el promedio de toda la organización **en ese momento** (`source_unit_cost`). Así, el lingote de una línea así entra a `cantidad × promedio org / kg`:
+- Si el material tiene historia de costo en otra parte (POL-DUC comprado a $1.050), entra a ese promedio, aunque el origen estuviera vacío.
+- Si el promedio de la organización es 0 (hoy PLO-RET-F), el lingote entra a **$0**.
+- Si el promedio es viejo, entra a ese valor viejo. El motor no tiene forma de saber que lo es.
+
+**Qué hace el plan: avisar, sin bloquear** (#17/#76: el negativo es válido en toda la app). La respuesta HTTP de `receive` y `resolve` suma, por cada línea que convierte, dos avisos posibles:
+1. «La materia prima {código} salió de {origen} sin existencia (quedó en {n} kg). El lingote entra al promedio de la organización (${p}/kg). Revise de dónde salió ese material.» El predicado es: stock del material en la bodega de origen < 0 al momento de convertir (`_warehouse_stock`, que ya existe).
+2. «El lingote de {código} entra a $0: el material no tiene costo promedio.» El predicado es: `source_unit_cost == 0`.
+
+Los dos se calculan donde se convierte y salen en la respuesta. Un aviso que el usuario no ve no existe (#100 D4d), así que T16 los lee por HTTP.
+
+**Por qué no bloquear.** Lo que está mal es el ORIGEN del material: falta la Entrada o el proceso del molino, o es polvoducto del horno propio. No está mal el traslado. Bloquear la recepción dejaría el material colgado en JM-Tránsito sin arreglar la causa. Y la regla de que un traslado así no debe existir la pone el usuario anulándolo, como se propuso para el #70.
+
+**Lo que el plan NO decide.** Si el #74 es del horno propio, le aplica lo mismo que al #70: al recibirlo se convertiría en lingote y cobraría plomo y maquila a planta. Esos dos efectos (kg y maquila) existen hoy aunque no se construya este ciclo. El remedio es no recibirlo y anularlo, y eso lo deciden Daniel y Johana. Mientras tanto, el #74 en tránsito no entra a la conversión única: solo convierte lo ya recibido.
+
+**En la conversión única** (§7 y §12), la vista previa y el informe de `--leer` llevan por línea dos columnas:
+- `origen_negativo` (sí/no, con el stock del origen);
+- `costo_cero`.
+
+Medido en la copia (`09_diagnostico_d10.log`, sin el #70):
+- **Las 86 líneas prenden `origen_negativo`.**
+  - Molino: LOD-01 −92.241, PLO-RET −76.383, PLO-RET-F −81.661.
+  - Circunvalar: SCR-LCB −7.316, POL-DUC −25.000 (en la copia la 16600 todavía no está liquidada), PLO-RET −3.
+- Las 21 de PLO-RET-F prenden además `costo_cero`.
+
+Daniel las ve antes de dar el OK.
+
+**Consecuencia, y por eso O5.** Mientras el proceso del molino no se registre, el aviso 1 saldría en casi toda recepción en vivo: las bodegas de origen ya están en negativo. Es verdad, pero un aviso que sale siempre deja de leerse. Para no llenar la respuesta, los avisos van **uno por material y por recepción**, no uno por línea.
+
+**O5 para Daniel:**
+- (a) **recomendado:** dejar los dos avisos. El 1 es la única señal de que el origen no explica el material.
+- (b) dejar solo el de costo $0, el único que cambia el valor del lingote, hasta que se registre el molino.
 
 ## 7. Conversión única de lo que ya está en JM (D8)
 
@@ -196,6 +235,11 @@ Tests nuevos en `test_sac_traslado_lingote.py`. Todos leen por HTTP, salvo T13.
 - **T13** PAR: una transformación manual sigue valorando la merma (sin el kwarg, byte a byte).
 - **T14** as-of: el día anterior a la recepción hay materia prima; desde la recepción, lingote.
 - **T15** kg y maquila idénticos al comportamiento previo.
+- **T16** (D10) materia prima que sale del origen sin existencia:
+  - se recibe, convierte y avisa «salió de X sin existencia» con el stock del origen;
+  - con promedio 0, avisa «entra a $0» y el lingote queda a $0;
+  - los dos avisos se leen por HTTP, uno por material aunque haya dos líneas del mismo;
+  - el PAR, un traslado con existencia en el origen y costo > 0, no avisa nada.
 
 Gates:
 - Dirigidas: grep de la superficie (`transfer`, `material_transformation`, `crucible`, la ruta `/system/`, el sufijo `/annul\b`) más las 3 guardas.
@@ -214,7 +258,7 @@ Gates:
 1. Johana en pausa: sin recepciones, traslados, crisol ni Salidas durante la corrida.
 1b. Decidido lo del #70 y la 16600. Si siguen vivos, el #70 va en `exclude_transfer_ids` y el informe lo nombra.
 2. `--leer` (solo GET) e informe con:
-   - los candidatos;
+   - los candidatos, con `origen_negativo` y `costo_cero` por línea (D10);
    - el stock de JM por material contra la suma de candidatos (tienen que ser iguales);
    - `min(received_date)` ≥ 1-dic;
    - PLO-LIN (stock y promedio);
@@ -238,6 +282,7 @@ Gates:
 - **O2:** conversión única por traslado con la fecha de su recepción (recomendada), o una agregada con fecha de hoy.
 - **O3:** la línea «Convertido a lingote» en el detalle (recomendada), o solo backend.
 - **O4:** planta sin configurar = inerte (recomendada, compat #100 D4c), o 422.
+- **O5** (§6b): dejar los avisos de «origen sin existencia» y «entra a $0» (recomendada), o solo el de $0.
 
 Para Johana, vía el Coordinador, sin frenar nada:
 - los −20.983 kg (§7), o −8.483 si el #70 se queda;
