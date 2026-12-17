@@ -75,6 +75,7 @@ export function parseEffectsPreview(raw: RawPreview): TransferEffectsPreview {
       lead_factor: numOrNull(ln.lead_factor),
       kg_lead_equivalent: numOrNull(ln.kg_lead_equivalent),
       maquila_amount: numOrNull(ln.maquila_amount),
+      conversion_option: ln.conversion_option ?? null,
       converts_to_lingote: ln.converts_to_lingote ?? false,
     })),
   };

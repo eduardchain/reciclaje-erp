@@ -52,10 +52,13 @@ import {
   receivePreviewLines,
   resolvePreviewLines,
   isSilentPreviewError,
+  lineFactorOptions,
   typedQuantity,
+  type OptionById,
   type PreviewMessage,
   type TypedSource,
 } from "@/utils/transferPreview";
+import { DEFAULT_FACTOR, pctText } from "@/utils/willardFactors";
 import { ROUTES } from "@/utils/constants";
 import {
   TRANSFER_STATUS_LABELS,
@@ -81,6 +84,7 @@ function LineRow({ line }: { line: TransferLineResponse }) {
       <TableCell className="font-medium">
         {line.material_code}
         <span className="hidden lg:inline text-slate-500"> — {line.material_name}</span>
+        <FactorNote line={line} />
         {/* Plan del lingote O3: la línea que entró a planta se convirtió a lingote. */}
         {line.transformation_id != null && line.transformation_number != null && (
           <span className="block text-xs font-normal text-slate-500">
@@ -118,6 +122,66 @@ function LineRow({ line }: { line: TransferLineResponse }) {
         {line.maquila_amount != null ? formatCurrency(line.maquila_amount) : "—"}
       </TableCell>
     </TableRow>
+  );
+}
+
+// Factor de conversión de la línea (plan-sac-factor-en-traslados D6): solo si su
+// snapshot congelado trae alternativas; las demás líneas se ven como siempre.
+function FactorNote({ line }: { line: TransferLineResponse }) {
+  const options = lineFactorOptions(line);
+  if (options.length === 0) return null;
+  const chosen = options.find((o) => o.value === (line.conversion_option ?? null)) ?? options[0];
+  return (
+    <span className="block text-xs font-normal text-slate-500" data-testid="factor-note">
+      Factor: {chosen.label} · {pctText(chosen.pct)}
+    </span>
+  );
+}
+
+/** Lo que muestra el selector de factor de cada línea con opciones (null = defecto):
+ * lo elegido en esta pantalla, o lo que trae la línea. */
+function optionsFor(
+  lines: TransferLineResponse[],
+  factorSel: Record<string, string | null>
+): OptionById {
+  const out: OptionById = {};
+  for (const ln of lines) {
+    if (lineFactorOptions(ln).length === 0) continue;
+    out[ln.id] = ln.id in factorSel ? factorSel[ln.id] : ln.conversion_option ?? null;
+  }
+  return out;
+}
+
+function FactorSelect({
+  line,
+  value,
+  onChange,
+}: {
+  line: TransferLineResponse;
+  value: string | null;
+  onChange: (v: string | null) => void;
+}) {
+  const options = lineFactorOptions(line);
+  if (options.length === 0) return null;
+  return (
+    <div className="space-y-1" data-testid="factor-select">
+      <Label className="text-xs text-slate-500">Factor de conversión</Label>
+      <Select
+        value={value ?? DEFAULT_FACTOR}
+        onValueChange={(v) => onChange(v === DEFAULT_FACTOR ? null : v)}
+      >
+        <SelectTrigger aria-label={`Factor de conversión de ${line.material_code ?? "la línea"}`}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {options.map((o) => (
+            <SelectItem key={o.value ?? DEFAULT_FACTOR} value={o.value ?? DEFAULT_FACTOR}>
+              {o.label} · {pctText(o.pct)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
   );
 }
 
@@ -247,6 +311,9 @@ export default function TransferDetailPage() {
   const updateRemission = useUpdateTransferRemission();
 
   const [recvQty, setRecvQty] = useState<Record<string, number>>({});
+  // Factor elegido en ESTA pantalla, por línea (O1: se corrige al recibir o al
+  // resolver). Sin entrada = lo que trae la línea.
+  const [factorSel, setFactorSel] = useState<Record<string, string | null>>({});
   // Fecha de recepción editada por el usuario, AMARRADA al traslado: `null` = «sigue
   // al despacho». Si React Router reutiliza este componente al cambiar de :id, la
   // fecha editada de un traslado no se aplica a otro (esa fecha mueve inventario,
@@ -275,13 +342,18 @@ export default function TransferDetailPage() {
   // Vista previa de kg de plomo y maquila (solo lectura; el servidor corre la misma
   // regla que la acción). Hooks ANTES del `return` temprano (#93). Solo viaja lo ya
   // digitado/elegido, con debounce; nunca bloquea la acción (el servidor es el árbitro).
+  const receiveOptions = useMemo(
+    () => optionsFor(transfer?.lines ?? [], factorSel),
+    [transfer, factorSel]
+  );
+  const resolveOptions = useMemo(() => optionsFor(heldLines, factorSel), [heldLines, factorSel]);
   const receiveLines = useMemo(
-    () => receivePreviewLines(recvQty, transfer?.lines ?? []),
-    [recvQty, transfer]
+    () => receivePreviewLines(recvQty, transfer?.lines ?? [], receiveOptions),
+    [recvQty, transfer, receiveOptions]
   );
   const resolveLines = useMemo(
-    () => resolvePreviewLines(resolutions, heldLines),
-    [resolutions, heldLines]
+    () => resolvePreviewLines(resolutions, heldLines, resolveOptions),
+    [resolutions, heldLines, resolveOptions]
   );
   // La vista previa se apaga cuando la acción de ESTE traslado ya terminó (atada al id:
   // si el componente se reutiliza en otro :id, no queda deshabilitada) o está en curso.
@@ -330,8 +402,8 @@ export default function TransferDetailPage() {
   const resolveTyped = Object.fromEntries(
     heldLines.map((ln) => [ln.id, typedQuantity(resolveSource, ln)])
   );
-  const receiveTotals = previewTotals(t.lines, receivePreviewById, receiveTyped);
-  const resolveTotals = previewTotals(heldLines, resolvePreviewById, resolveTyped);
+  const receiveTotals = previewTotals(t.lines, receivePreviewById, receiveTyped, receiveOptions);
+  const resolveTotals = previewTotals(heldLines, resolvePreviewById, resolveTyped, resolveOptions);
   // Un 400 es «el traslado ya no está en este estado»: calla (ni línea ni nota).
   const receivePreviewFailed =
     receivePreview.isError &&
@@ -354,10 +426,17 @@ export default function TransferDetailPage() {
     receive.mutate({
       id: t.id,
       data: {
-        lines: t.lines.map((ln) => ({
-          transfer_line_id: ln.id,
-          quantity_received: recvQty[ln.id] ?? 0,
-        })),
+        // La clave del factor va como propiedad DIRECTA y solo en líneas con
+        // opciones (TS no revisa claves de más dentro de un spread).
+        lines: t.lines.map((ln) =>
+          ln.id in receiveOptions
+            ? {
+                transfer_line_id: ln.id,
+                quantity_received: recvQty[ln.id] ?? 0,
+                conversion_option: receiveOptions[ln.id],
+              }
+            : { transfer_line_id: ln.id, quantity_received: recvQty[ln.id] ?? 0 }
+        ),
         receipt_date: `${receiptDate}T12:00:00`,
       },
     });
@@ -371,11 +450,18 @@ export default function TransferDetailPage() {
       data: {
         lines: heldLines.map((ln) => {
           const r = resolutions[ln.id] ?? { resolution: "justify" as const };
-          return {
-            transfer_line_id: ln.id,
-            resolution: r.resolution,
-            final_quantity: r.resolution === "correct" ? r.final : undefined,
-          };
+          return ln.id in resolveOptions
+            ? {
+                transfer_line_id: ln.id,
+                resolution: r.resolution,
+                final_quantity: r.resolution === "correct" ? r.final : undefined,
+                conversion_option: resolveOptions[ln.id],
+              }
+            : {
+                transfer_line_id: ln.id,
+                resolution: r.resolution,
+                final_quantity: r.resolution === "correct" ? r.final : undefined,
+              };
         }),
         notes: resolveNotes,
       },
@@ -537,7 +623,8 @@ export default function TransferDetailPage() {
                   receivePreviewById[ln.id],
                   receiveTyped[ln.id],
                   "receive",
-                  receivePreview.isError
+                  receivePreview.isError,
+                  receiveOptions[ln.id]
                 );
                 return (
                   <div key={ln.id} className="space-y-1">
@@ -554,6 +641,16 @@ export default function TransferDetailPage() {
                         placeholder="Cantidad recibida (báscula)"
                       />
                     </div>
+                    {ln.id in receiveOptions && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="hidden sm:block" />
+                        <FactorSelect
+                          line={ln}
+                          value={receiveOptions[ln.id]}
+                          onChange={(v) => setFactorSel((prev) => ({ ...prev, [ln.id]: v }))}
+                        />
+                      </div>
+                    )}
                     {message && <PreviewLineNote message={message} />}
                   </div>
                 );
@@ -617,6 +714,13 @@ export default function TransferDetailPage() {
                         <SelectItem value="correct">Corregir (arqueo)</SelectItem>
                       </SelectContent>
                     </Select>
+                    {ln.id in resolveOptions && (
+                      <FactorSelect
+                        line={ln}
+                        value={resolveOptions[ln.id]}
+                        onChange={(v) => setFactorSel((prev) => ({ ...prev, [ln.id]: v }))}
+                      />
+                    )}
                     {r?.resolution === "correct" && (
                       <MoneyInput
                         value={r?.final ?? 0}
@@ -637,7 +741,8 @@ export default function TransferDetailPage() {
                       resolvePreviewById[ln.id],
                       resolveTyped[ln.id],
                       "resolve",
-                      resolvePreview.isError
+                      resolvePreview.isError,
+                      resolveOptions[ln.id]
                     );
                     return message ? <PreviewLineNote message={message} /> : null;
                   })()}

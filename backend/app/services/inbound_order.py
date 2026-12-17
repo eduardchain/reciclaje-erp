@@ -48,7 +48,7 @@ from app.models.inventory_adjustment import InventoryAdjustment
 from app.models.inventory_movement import InventoryMovement
 from app.models.kg_ledger import KgLedgerAccount, KgLedgerMovement
 from app.services.kg_ledger import add_kg_movement
-from app.services.retention_entities import normalize_entity_name
+from app.services.lead_factor import LeadFactorMessages, resolve_lead_factor
 from app.models.material import Material
 from app.models.material_conversion_formula import MaterialConversionFormula
 from app.models.material_kg_profile import MaterialKgProfile
@@ -94,6 +94,21 @@ def _day_of(value):
 
 def _err(detail: str, code: int = status.HTTP_422_UNPROCESSABLE_ENTITY):
     return HTTPException(status_code=code, detail=detail)
+
+
+# Textos de la Entrada (plan-sac-factor-willard), byte a byte los de antes
+# de mover la regla a lead_factor.py (plan-sac-factor-en-traslados D3).
+_ENTRADA_FACTOR_MESSAGES = LeadFactorMessages(
+    not_drosses=(
+        "{code} no tiene factores de Willard que escoger "
+        "(solo los materiales en kg los tienen)"
+    ),
+    no_alternatives=(
+        "{code} no tiene factores de Willard alternativos — "
+        "liquidelo sin escoger factor"
+    ),
+    unknown="El factor «{option}» no esta en la lista de {code} — opciones: {options}",
+)
 
 
 def _fmt_pct(fraction) -> str:
@@ -3407,62 +3422,24 @@ class InboundOrderService:
         *,
         from_saved: bool = False,
     ) -> tuple[Optional[Decimal], Optional[str], Optional[dict]]:
-        """plan-sac-factor-willard D3: UN solo lugar decide que factor usa una
-        linea Willard. Retorna (factor, lo que se guarda en la linea, `applied`
-        del snapshot).
+        """plan-sac-factor-willard D3: el factor de una linea Willard. Retorna
+        (factor, lo que se guarda en la linea, `applied` del snapshot).
 
-        - factor None = el defecto (`lead_percentage`, lo de siempre).
-        - Se guarda NULL si se escogio el defecto, aunque sea por su nombre, y
-          el nombre CANONICO de la formula si es una alternativa (A2 de QA 1).
-        - `applied` existe solo si la formula tiene alternativas (D4): sin
-          ellas el snapshot queda byte a byte como antes.
-        - La comparacion es con normalize_entity_name, el criterio de la
-          unicidad de los nombres en el schema (D1)."""
-        params = formula.parameters or {}
-        alternatives = params.get("alternatives") or []
-        default_applied = (
-            {"label": params.get("label"), "lead_percentage": params.get("lead_percentage")}
-            if alternatives else None
-        )
-        if option is None:
-            return None, None, default_applied
-
-        def _saved_gone():
+        La regla vive en `lead_factor.resolve_lead_factor`, compartida con los
+        traslados (plan-sac-factor-en-traslados D3). Aca solo quedan los
+        textos de la Entrada y la rama `from_saved` (D5), que es solo suya."""
+        saved_gone = None
+        if from_saved:
             # D5: la opcion venia guardada en la linea (edicion D18) y la
             # vigente ya no la tiene — nunca se vuelve al defecto en silencio
-            return _err(
+            saved_gone = (
                 f"El factor «{option}» de {material.code} ya no esta en la lista "
                 "vigente — vuelva a agregarlo en Configuracion -> Materiales (kg), "
                 "o anule la Entrada y registrela de nuevo"
             )
-
-        if from_saved and (formula.formula_type != "drosses_to_lead" or not alternatives):
-            raise _saved_gone()
-        if formula.formula_type != "drosses_to_lead":
-            raise _err(
-                f"{material.code} no tiene factores de Willard que escoger "
-                "(solo los materiales en kg los tienen)"
-            )
-        if not alternatives:
-            raise _err(
-                f"{material.code} no tiene factores de Willard alternativos — "
-                "liquidelo sin escoger factor"
-            )
-        wanted = normalize_entity_name(option)
-        if wanted == normalize_entity_name(params.get("label") or ""):
-            return None, None, default_applied
-        for alt in alternatives:
-            if normalize_entity_name(alt["label"]) == wanted:
-                pct = Decimal(str(alt["lead_percentage"]))
-                return pct, alt["label"], {
-                    "label": alt["label"], "lead_percentage": alt["lead_percentage"],
-                }
-        if from_saved:
-            raise _saved_gone()
-        valid = [params.get("label")] + [a["label"] for a in alternatives]
-        raise _err(
-            f"El factor «{option}» no esta en la lista de {material.code} — "
-            f"opciones: {', '.join(v for v in valid if v)}"
+        return resolve_lead_factor(
+            formula.formula_type, formula.parameters, material.code, option,
+            _ENTRADA_FACTOR_MESSAGES, saved_gone=saved_gone,
         )
 
     def _preflight_lead_factors(

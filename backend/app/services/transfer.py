@@ -44,6 +44,7 @@ from app.models.user import User
 from app.models.warehouse import Warehouse
 from app.schemas.inventory_adjustment import DecreaseCreate, IncreaseCreate
 from app.services.remission_book import duplicate_remission_warning
+from app.services.lead_factor import LeadFactorMessages, resolve_lead_factor
 from app.schemas.transfer import (
     TransferDispatchCreate,
     TransferReceivePreviewRequest,
@@ -176,13 +177,23 @@ def _factor_from_snapshot(snapshot: dict) -> tuple[str, Decimal]:
 
     `battery_to_lead`: kg de plomo por UNIDAD; `drosses_to_lead`: fraccion.
     Cualquier otro tipo → 400 (igual que antes del refactor).
+
+    plan-sac-factor-en-traslados D2: es la UNICA fuente del factor de una
+    linea. En `drosses_to_lead` manda `applied` (el factor escogido, que solo
+    existe si la formula congelada tiene alternativas); sin el, el defecto.
+    Una linea despachada antes del cambio no tiene `applied` y da el defecto,
+    que es lo que emitio.
     """
     params = snapshot.get("parameters") or {}
     ftype = snapshot.get("formula_type")
     if ftype == "battery_to_lead":
         factor = Decimal(str(params["kg_lead_per_unit"]))
     elif ftype == "drosses_to_lead":
-        factor = Decimal(str(params["lead_percentage"]))
+        applied = snapshot.get("applied") or {}
+        pct = applied.get("lead_percentage")
+        if pct is None:
+            pct = params["lead_percentage"]
+        factor = Decimal(str(pct))
     else:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -225,16 +236,92 @@ def kg_from_snapshot(snapshot: dict, qty: Decimal) -> tuple[str, Decimal, Decima
     return ftype, factor, (qty * factor).quantize(KG_Q)
 
 
+# Textos del 422 del factor en traslados (plan-sac-factor-en-traslados D3/D4)
+_TRASLADO_FACTOR_MESSAGES = LeadFactorMessages(
+    not_drosses=(
+        "{code} no tiene factores de conversión que escoger "
+        "(solo los materiales en kg los tienen)"
+    ),
+    no_alternatives=(
+        "{code} no tiene factores de conversión alternativos — "
+        "trasládelo sin escoger factor"
+    ),
+    unknown="El factor «{option}» no está en la lista de {code} — opciones: {options}",
+)
+
+
+def snapshot_with_option(snapshot: dict, option: Optional[str], material_code: str) -> dict:
+    """Snapshot NUEVO con el factor escogido (D2/D4). No toca el original.
+
+    Las opciones salen del snapshot congelado, nunca de la formula vigente
+    (E7). `option` None = el defecto. Sin alternativas y sin opcion, el dict
+    queda con las mismas claves de siempre (sin `applied`)."""
+    _pct, _stored, applied = resolve_lead_factor(
+        snapshot.get("formula_type"), snapshot.get("parameters"),
+        material_code, option, _TRASLADO_FACTOR_MESSAGES,
+    )
+    new = {k: v for k, v in snapshot.items() if k != "applied"}
+    if applied is not None:
+        new["applied"] = applied
+    return new
+
+
+def conversion_option_of(snapshot: Optional[dict]) -> Optional[str]:
+    """Contrato de #140 derivado del snapshot (D2, N2 de QA 2): None = el
+    defecto (o sin `applied`); si no, el nombre canonico de la alternativa.
+    Comparacion exacta: `applied` siempre se escribe con el nombre canonico."""
+    if not snapshot:
+        return None
+    applied = snapshot.get("applied")
+    if not applied:
+        return None
+    if applied.get("label") == (snapshot.get("parameters") or {}).get("label"):
+        return None
+    return applied.get("label")
+
+
+def factor_choices_of(snapshot: Optional[dict]) -> list[dict]:
+    """Opciones de factor del snapshot CONGELADO (D6). [] sin alternativas."""
+    if not snapshot or snapshot.get("formula_type") != "drosses_to_lead":
+        return []
+    params = snapshot.get("parameters") or {}
+    alternatives = params.get("alternatives") or []
+    if not alternatives:
+        return []
+    return [
+        {"value": None, "label": params.get("label") or "Por defecto",
+         "lead_percentage": params.get("lead_percentage")},
+    ] + [
+        {"value": a["label"], "label": a["label"], "lead_percentage": a["lead_percentage"]}
+        for a in alternatives
+    ]
+
+
+def lead_factor_applied_of(snapshot: Optional[dict]) -> Optional[Decimal]:
+    """Factor de plomo que usa la linea (`drosses_to_lead`), por la misma
+    funcion que la emision. None en baterias o sin snapshot."""
+    if not snapshot or snapshot.get("formula_type") != "drosses_to_lead":
+        return None
+    return _factor_from_snapshot(snapshot)[1]
+
+
 def compute_line_effects(
     line: TransferLine,
     effective_qty: Decimal,
     tariff: Optional[ServiceTariff],
     maquila_on: bool,
+    snapshot: Optional[dict] = None,
 ) -> LineEffects:
-    """La regla de kg y maquila de UNA linea. No toca la sesion."""
+    """La regla de kg y maquila de UNA linea. No toca la sesion.
+
+    `snapshot` (plan-sac-factor-en-traslados D5): la vista previa pasa el
+    snapshot con el factor digitado SIN reasignarlo a la linea (el autoflush
+    lo escribiria). Sin el, se lee el de la linea, como siempre.
+    """
     if not line.is_contributor:
         return LineEffects(outcome="not_contributor")
-    snapshot = line.conversion_formula_snapshot
+    if snapshot is None:
+        snapshot = line.conversion_formula_snapshot
     if not snapshot:
         return LineEffects(outcome="formula_missing")
     ftype, factor, kg = kg_from_snapshot(snapshot, effective_qty)
@@ -262,6 +349,10 @@ class PreviewLine:
     lead_factor: Optional[Decimal] = None
     kg_lead_equivalent: Optional[Decimal] = None
     maquila_amount: Optional[Decimal] = None
+    # D5: la opcion con que se calculo (None = defecto). La pantalla pinta la
+    # cifra solo si coincide con lo digitado.
+    conversion_option: Optional[str] = None
+
     # plan-sac-lingote-al-recibir §10: la accion real convertira esta linea a
     # lingote (misma regla que `_emit_line_effects`: planta, C8, kg > 0).
     converts_to_lingote: bool = False
@@ -354,6 +445,44 @@ class TransferService:
         dispatch_date = data.dispatch_date or self._today_noon()
         self._validate_not_future(dispatch_date, "fecha de despacho")
 
+        # Formulas vigentes en batch (snapshot AL DESPACHO, E7)
+        material_ids = [ln.material_id for ln in data.lines]
+        wanted = set(material_ids)
+        formulas = {
+            f.material_id: f
+            for f in material_conversion_formula.get_current(db, organization_id)
+            if f.material_id in wanted
+        }
+
+        # plan-sac-factor-en-traslados D4: el snapshot de cada linea, con el
+        # factor escogido, se resuelve ANTES de la primera escritura — un 422
+        # en la 2.a linea no deja nada hecho.
+        snapshots: list[Optional[dict]] = []
+        for line_in in data.lines:
+            material = self._validate_material(db, line_in.material_id, organization_id)
+            formula = formulas.get(material.id)
+            snapshot = None
+            if formula is not None:
+                snapshot = {
+                    "formula_id": str(formula.id),
+                    "formula_type": formula.formula_type,
+                    "parameters": formula.parameters,
+                }
+            chose = line_in.conversion_option is not None
+            if chose and not (formula is not None and crosses_sede):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"{material.code}: este traslado no genera plomo — no escoja factor",
+                )
+            if snapshot is not None and crosses_sede:
+                # Solo la linea aportante lleva factor. Con alternativas, `applied`
+                # queda siempre (el defecto si no se escogio); sin ellas, y en un
+                # traslado intra-sede, el snapshot de siempre.
+                snapshot = snapshot_with_option(
+                    snapshot, line_in.conversion_option, material.code
+                )
+            snapshots.append(snapshot)
+
         transfer = Transfer(
             organization_id=organization_id,
             transfer_number=self._generate_transfer_number(db, organization_id),
@@ -380,16 +509,7 @@ class TransferService:
         if dup:
             warnings.append(dup)
 
-        # Formulas vigentes en batch (snapshot AL DESPACHO, E7)
-        material_ids = [ln.material_id for ln in data.lines]
-        wanted = set(material_ids)
-        formulas = {
-            f.material_id: f
-            for f in material_conversion_formula.get_current(db, organization_id)
-            if f.material_id in wanted
-        }
-
-        for line_in in data.lines:
+        for line_in, snapshot in zip(data.lines, snapshots):
             material = self._validate_material(db, line_in.material_id, organization_id)
             qty = line_in.quantity_dispatched
 
@@ -404,13 +524,6 @@ class TransferService:
                 )
 
             formula = formulas.get(material.id)
-            snapshot = None
-            if formula is not None:
-                snapshot = {
-                    "formula_id": str(formula.id),
-                    "formula_type": formula.formula_type,
-                    "parameters": formula.parameters,
-                }
 
             line = TransferLine(
                 organization_id=organization_id,
@@ -487,6 +600,10 @@ class TransferService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="La recepción debe incluir todas las líneas del traslado (recepción parcial no soportada)",
             )
+
+        # plan-sac-factor-en-traslados C2: el factor escogido se aplica ANTES
+        # de cualquier lectura de efectos (precondiciones, kg, maquila).
+        self._apply_conversion_options(db, data.lines, lines_by_id, held=False)
 
         # Precondiciones fail-fast (mayor-19): 400 legible ANTES de tocar nada
         contributor_lines = [ln for ln in transfer.lines if ln.is_contributor]
@@ -1290,6 +1407,9 @@ class TransferService:
         self._require_held_transfer(transfer)
 
         lines_by_id = {ln.id: ln for ln in transfer.lines}
+        # plan-sac-factor-en-traslados C2: el factor escogido se aplica ANTES
+        # de cualquier efecto de la resolucion.
+        self._apply_conversion_options(db, data.lines, lines_by_id, held=True)
         warnings: list[str] = []
         now = datetime.now(timezone.utc)
         receipt_date = transfer.received_date or self._today_noon()
@@ -1448,9 +1568,14 @@ class TransferService:
         blocked_reason: Optional[str],
         variance: Optional[Decimal] = None,
         tolerance: Optional[Decimal] = None,
+        snapshot: Optional[dict] = None,
         to_lingote: bool = False,
     ) -> PreviewLine:
-        fx = compute_line_effects(line, qty, tariff, maquila_on)
+        # D5: el snapshot con el factor digitado llega por kwarg; la linea NO
+        # se toca (el autoflush de la consulta siguiente la escribiria).
+        if snapshot is None:
+            snapshot = line.conversion_formula_snapshot
+        fx = compute_line_effects(line, qty, tariff, maquila_on, snapshot=snapshot)
         # Llevan cifra `emits` y `zero_kg` (kg 0,0000 y maquila None: lo que la
         # accion deja en la linea), y solo si la accion no esta bloqueada. En
         # `formula_missing` no hay kg: ahi una cifra seria inventada.
@@ -1465,6 +1590,7 @@ class TransferService:
             lead_factor=fx.factor,
             kg_lead_equivalent=fx.kg if show else None,
             maquila_amount=fx.maquila if show else None,
+            conversion_option=conversion_option_of(snapshot),
             converts_to_lingote=(
                 to_lingote
                 and blocked_reason is None
@@ -1507,6 +1633,13 @@ class TransferService:
         tolerance = self._tolerance(db, organization_id)
         to_plant = self._goes_to_plant(db, transfer, organization_id)
 
+        # D5: el factor digitado se valida y se calcula igual que en receive,
+        # sin reasignar la linea.
+        snaps = {
+            rl.transfer_line_id: self._snapshot_for(db, lines_by_id[rl.transfer_line_id], rl)
+            for rl in data.lines
+        }
+
         out: list[PreviewLine] = []
         for rl in data.lines:
             line = lines_by_id[rl.transfer_line_id]
@@ -1530,6 +1663,7 @@ class TransferService:
                 self._preview_line(
                     line, recv, tariff, maquila_on, blocked_reason,
                     variance=cls.variance, tolerance=tolerance,
+                    snapshot=snaps[rl.transfer_line_id],
                     to_lingote=to_plant and self._converts(db, line, organization_id),
                 )
             )
@@ -1552,17 +1686,19 @@ class TransferService:
         self._require_held_transfer(transfer)
 
         lines_by_id = {ln.id: ln for ln in transfer.lines}
-        resolved: list[tuple[TransferLine, Decimal]] = []
+        resolved: list[tuple[TransferLine, Decimal, Optional[dict]]] = []
         for rl in data.lines:
             line = self._require_held_line(lines_by_id, rl.transfer_line_id)
-            resolved.append((line, self._resolution_quantity(line, rl)))
+            resolved.append(
+                (line, self._resolution_quantity(line, rl), self._snapshot_for(db, line, rl))
+            )
 
         # C9: `resolve` resuelve el lingote ANTES que cuenta y tarifa (estas se
         # piden por linea dentro del bucle), asi que aqui va primero.
         lingote_reason = self.lingote_blocked_reason(db, transfer, organization_id)
         blocked_reason, maquila_on, tariff = self._preview_inputs(
             db, organization_id,
-            need_account=any(line.is_contributor for line, _ in resolved),
+            need_account=any(line.is_contributor for line, _, _ in resolved),
         )
         if lingote_reason is not None:
             blocked_reason = lingote_reason
@@ -1570,9 +1706,10 @@ class TransferService:
         out = [
             self._preview_line(
                 line, qty, tariff, maquila_on, blocked_reason,
+                snapshot=snap,
                 to_lingote=to_plant and self._converts(db, line, organization_id),
             )
-            for line, qty in resolved
+            for line, qty, snap in resolved
         ]
         return PreviewResult(blocked_reason=blocked_reason, lines=out)
 
@@ -2006,6 +2143,50 @@ class TransferService:
     # ------------------------------------------------------------------ #
     # Helpers compartidos por receive / resolve / vista previa            #
     # ------------------------------------------------------------------ #
+
+    def _snapshot_for(self, db: Session, line: TransferLine, rl) -> Optional[dict]:
+        """Snapshot con el que se calcula la linea (D4/D5). La clave
+        `conversion_option` ausente conserva lo escogido al despachar; en
+        `null` vuelve al defecto. Valida igual que la accion (mismos 422) y no
+        toca la linea."""
+        if "conversion_option" not in rl.model_fields_set:
+            return line.conversion_formula_snapshot
+        if rl.conversion_option is None and not line.is_contributor:
+            # N1 de QA 2: `null` (el defecto) en una linea que no genera plomo no
+            # pide nada; el despacho tampoco lo rechaza. Solo un nombre da 422.
+            return line.conversion_formula_snapshot
+        material = db.get(Material, line.material_id)
+        if not line.is_contributor:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{material.code}: este traslado no genera plomo — no escoja factor",
+            )
+        if not line.conversion_formula_snapshot:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{material.code}: la línea no tiene fórmula de conversión — no escoja factor",
+            )
+        return snapshot_with_option(
+            line.conversion_formula_snapshot, rl.conversion_option, material.code
+        )
+
+    def _apply_conversion_options(
+        self, db: Session, lines_in, lines_by_id: dict, *, held: bool
+    ) -> None:
+        """plan-sac-factor-en-traslados D4: resuelve TODAS las opciones antes de
+        tocar nada y despues REASIGNA el snapshot de cada linea (la columna no
+        es MutableDict: mutarla en el lugar no persiste, trampa de #87c)."""
+        pending: list[tuple[TransferLine, dict]] = []
+        for rl in lines_in:
+            if "conversion_option" not in rl.model_fields_set:
+                continue
+            line = (
+                self._require_held_line(lines_by_id, rl.transfer_line_id)
+                if held else lines_by_id[rl.transfer_line_id]
+            )
+            pending.append((line, self._snapshot_for(db, line, rl)))
+        for line, snap in pending:
+            line.conversion_formula_snapshot = snap
 
     @staticmethod
     def _require_dispatched(transfer: Transfer) -> None:

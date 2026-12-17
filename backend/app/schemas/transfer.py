@@ -25,6 +25,9 @@ class TransferLineCreate(BaseModel):
 
     material_id: UUID
     quantity_dispatched: Decimal = Field(..., gt=0)
+    # plan-sac-factor-en-traslados D4: factor escogido (nombre de una opcion
+    # de la formula; null = el defecto). Solo en lineas que generan plomo.
+    conversion_option: Optional[str] = Field(None, max_length=40)
 
 
 class TransferDispatchCreate(BaseModel):
@@ -52,6 +55,9 @@ class TransferReceiveLine(BaseModel):
 
     transfer_line_id: UUID
     quantity_received: Decimal = Field(..., ge=0)
+    # plan-sac-factor-en-traslados D4: factor escogido (nombre de una opcion
+    # de la formula; null = el defecto). Clave ausente = conserva lo escogido al despachar.
+    conversion_option: Optional[str] = Field(None, max_length=40)
 
 
 class TransferReceiveRequest(BaseModel):
@@ -71,6 +77,9 @@ class TransferResolveLine(BaseModel):
         None, ge=0,
         description="Obligatoria en 'correct' (arqueo); en 'justify' se acepta quantity_received",
     )
+    # plan-sac-factor-en-traslados D4: factor escogido (nombre de una opcion
+    # de la formula; null = el defecto). Clave ausente = conserva lo escogido antes.
+    conversion_option: Optional[str] = Field(None, max_length=40)
 
 
 class TransferResolveRequest(BaseModel):
@@ -106,6 +115,12 @@ class TransferResolvePreviewRequest(BaseModel):
 # Responses                                                           #
 # ------------------------------------------------------------------ #
 
+class TransferFactorChoice(BaseModel):
+    value: Optional[str] = None
+    label: str
+    lead_percentage: Decimal
+
+
 class TransferLineResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -126,6 +141,18 @@ class TransferLineResponse(BaseModel):
     variance_pct: Optional[Decimal] = Field(
         None, description="|recibido - despachado| / despachado, 4 decimales; NULL sin recibir"
     )
+    # plan-sac-factor-en-traslados D6, derivados del snapshot congelado
+    conversion_option: Optional[str] = Field(
+        None, description="Factor escogido: null = el defecto; si no, el nombre de la alternativa"
+    )
+    lead_factor_applied: Optional[Decimal] = Field(
+        None, description="Factor de plomo que usa la linea (solo drosses_to_lead)"
+    )
+    factor_choices: list[TransferFactorChoice] = Field(
+        default_factory=list,
+        description="Opciones del snapshot congelado; [] sin alternativas",
+    )
+
     # plan-sac-lingote-al-recibir O3: la conversion a lingote de la linea. Solo
     # en las rutas de DETALLE (el listado no carga la transformacion: None).
     transformation_id: Optional[UUID] = None
@@ -201,6 +228,9 @@ class TransferEffectsPreviewLine(BaseModel):
     )
     maquila_amount: Optional[Decimal] = Field(
         None, description="Solo con outcome = emits; None sin flag, tarifa o monto > 0"
+    )
+    conversion_option: Optional[str] = Field(
+        None, description="Factor con que se calculo: null = el defecto (D5)"
     )
     converts_to_lingote: bool = Field(
         False, description="La accion real convertira la linea a lingote (traslado a planta)"

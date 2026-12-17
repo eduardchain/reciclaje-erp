@@ -18,6 +18,10 @@ import { EntitySelect } from "@/components/shared/EntitySelect";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { useDispatchTransfer } from "@/hooks/useTransfers";
 import { useMaterials, useWarehouses } from "@/hooks/useMasterData";
+import { useCurrentFormulas } from "@/hooks/useSacConfig";
+import { useOrgSettings } from "@/hooks/useOrgSettings";
+import { usePermissions } from "@/hooks/usePermissions";
+import { DEFAULT_FACTOR, factorOptions, pctText } from "@/utils/willardFactors";
 import { toLocalDateInput } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
 
@@ -26,6 +30,8 @@ import { ROUTES } from "@/utils/constants";
 interface LineDraft {
   material_id: string;
   quantity: number;
+  /** Factor escogido (null = el defecto). Vuelve al defecto si cambia el material. */
+  factor: string | null;
 }
 
 export default function TransferCreatePage() {
@@ -46,7 +52,25 @@ export default function TransferCreatePage() {
   // El mismo talonario de las Entradas: obligatoria, también dentro de una sede
   const [remission, setRemission] = useState("");
   const [notes, setNotes] = useState("");
-  const [lines, setLines] = useState<LineDraft[]>([{ material_id: "", quantity: 0 }]);
+  const [lines, setLines] = useState<LineDraft[]>([{ material_id: "", quantity: 0, factor: null }]);
+
+  // Factores de conversión (plan-sac-factor-en-traslados D7): la MISMA fórmula
+  // vigente que lee el servidor al despachar. El endpoint exige `formulas.view`
+  // (y la bandera kg); sin eso no hay selector y una nota dice que se puede
+  // cambiar al recibir, donde las opciones vienen del traslado.
+  const { flagEnabled } = useOrgSettings();
+  const { hasPermission, isAdmin } = usePermissions();
+  const canSeeFormulas =
+    flagEnabled("kg_ledger_enabled") && (isAdmin || hasPermission("formulas.view"));
+  const { data: formulasData } = useCurrentFormulas(undefined, canSeeFormulas);
+  const optionsByMaterial = useMemo(() => {
+    const out: Record<string, ReturnType<typeof factorOptions>> = {};
+    for (const f of formulasData?.items ?? []) {
+      const opts = factorOptions(f);
+      if (opts.length > 0) out[f.material_id] = opts;
+    }
+    return out;
+  }, [formulasData]);
 
   const materialOptions = useMemo(
     () =>
@@ -78,6 +102,9 @@ export default function TransferCreatePage() {
   };
   const bothPicked = !!fromId && !!toId && fromId !== toId;
   const sameSede = bothPicked && sedeOf(fromId) === sedeOf(toId);
+  // C5: «cruza de sede» con la MISMA regla del aviso de arriba (#94); solo ahí la
+  // línea genera plomo y tiene factor.
+  const crossesSede = bothPicked && !sameSede;
 
   const submit = () => {
     dispatch.mutate(
@@ -87,10 +114,17 @@ export default function TransferCreatePage() {
         dispatch_date: `${date}T12:00:00`,
         remission_number: remission.trim(),
         notes: notes.trim() || undefined,
-        lines: lines.map((ln) => ({
-          material_id: ln.material_id,
-          quantity_dispatched: ln.quantity,
-        })),
+        // El factor va como propiedad DIRECTA y solo en líneas con opciones que
+        // cruzan de sede: el JSON de las demás no cambia.
+        lines: lines.map((ln) =>
+          crossesSede && optionsByMaterial[ln.material_id]
+            ? {
+                material_id: ln.material_id,
+                quantity_dispatched: ln.quantity,
+                conversion_option: ln.factor,
+              }
+            : { material_id: ln.material_id, quantity_dispatched: ln.quantity }
+        ),
       },
       { onSuccess: (t) => navigate(ROUTES.TRANSFER_DETAIL.replace(":id", t.id)) }
     );
@@ -189,15 +223,36 @@ export default function TransferCreatePage() {
 
           <div className="space-y-2">
             <Label>Materiales *</Label>
-            {lines.map((ln, i) => (
+            {lines.map((ln, i) => {
+              const opts = crossesSede ? optionsByMaterial[ln.material_id] : undefined;
+              return (
               <div key={i} className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
-                <div className="md:col-span-7">
+                <div className="md:col-span-5">
                   <EntitySelect
                     value={ln.material_id}
-                    onChange={(v) => updateLine(i, { material_id: v })}
+                    onChange={(v) => updateLine(i, { material_id: v, factor: null })}
                     options={materialOptions}
                     placeholder="Material…"
                   />
+                </div>
+                <div className="md:col-span-3" data-testid="factor-cell">
+                  {opts ? (
+                    <Select
+                      value={ln.factor ?? DEFAULT_FACTOR}
+                      onValueChange={(v) => updateLine(i, { factor: v === DEFAULT_FACTOR ? null : v })}
+                    >
+                      <SelectTrigger aria-label="Factor de conversión">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {opts.map((o) => (
+                          <SelectItem key={o.value ?? DEFAULT_FACTOR} value={o.value ?? DEFAULT_FACTOR}>
+                            {o.label} · {pctText(o.pct)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : null}
                 </div>
                 <div className="md:col-span-3">
                   <MoneyInput
@@ -207,7 +262,7 @@ export default function TransferCreatePage() {
                     placeholder="Cantidad"
                   />
                 </div>
-                <div className="md:col-span-2 flex">
+                <div className="md:col-span-1 flex">
                   <Button
                     type="button"
                     variant="ghost"
@@ -219,12 +274,18 @@ export default function TransferCreatePage() {
                   </Button>
                 </div>
               </div>
-            ))}
+              );
+            })}
+            {crossesSede && !canSeeFormulas && (
+              <p className="text-xs text-slate-500">
+                Se usará el factor de conversión por defecto; se puede cambiar al recibir.
+              </p>
+            )}
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => setLines((prev) => [...prev, { material_id: "", quantity: 0 }])}
+              onClick={() => setLines((prev) => [...prev, { material_id: "", quantity: 0, factor: null }])}
             >
               <Plus className="w-4 h-4 mr-1" /> Agregar material
             </Button>
