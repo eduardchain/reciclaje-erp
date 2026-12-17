@@ -26,7 +26,7 @@ import { useOrgSettings } from "@/hooks/useOrgSettings";
 import { useKgProfiles } from "@/hooks/useSacConfig";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { formatCurrency, formatCurrencyDecimals, formatWeight, toLocalDateInput } from "@/utils/formatters";
-import { derivedUnit, hasCents, lineAmount, linePricePayload, linePriceSet, lineProfitOf, toCents, type PriceMode } from "@/utils/saleLinePrice";
+import { derivedUnit, hasCents, lineAmount, linePricePayload, linePriceSet, lineProfitOf, sameCents, switchPriceMode, type PriceMode, type PriceModeAnchor } from "@/utils/saleLinePrice";
 import { ROUTES } from "@/utils/constants";
 import { usePermissions } from "@/hooks/usePermissions";
 import type { SaleCommissionCreate } from "@/types/sale";
@@ -41,6 +41,8 @@ interface LineFormData {
   unit_price: number;
   total_price: number;
   price_mode: PriceMode;
+  // D3d: lo que había al pasar de Total a Unitario (solo estado; no viaja en el payload).
+  price_anchor: PriceModeAnchor | null;
 }
 
 type LineField = "material_id" | "quantity" | "unit_price" | "total_price";
@@ -79,7 +81,7 @@ let lineKeyCounter = 0;
 let commKeyCounter = 0;
 
 function createEmptyLine(): LineFormData {
-  return { _key: ++lineKeyCounter, material_id: "", quantity: 0, unit_price: 0, total_price: 0, price_mode: "unit" };
+  return { _key: ++lineKeyCounter, material_id: "", quantity: 0, unit_price: 0, total_price: 0, price_mode: "unit", price_anchor: null };
 }
 
 function createEmptyCommission(): CommissionFormData {
@@ -159,22 +161,25 @@ export default function SaleCreatePage() {
     setLines((prev) => prev.map((l) => (l._key === key ? { ...l, [field]: value } : l)));
   };
 
+  // D3b b (patrón #124), también en Crear desde D3d: un blur que no cambia la cifra a
+  // centavos no reescribe el unitario. Un unitario de 8 decimales que vino de un total
+  // sobrevive a un Tab.
+  const updateUnitPrice = (line: LineFormData, v: number) => {
+    if (sameCents(v, line.unit_price)) return;
+    updateLine(line._key, "unit_price", v);
+  };
+
   // Modo efectivo: sin la bandera, siempre por unitario (C2).
   const modeOf = (l: LineFormData): PriceMode => (kgEnabled ? l.price_mode : "unit");
   const amountOf = (l: LineFormData) => lineAmount(modeOf(l), l.quantity, l.unit_price, l.total_price);
   // C9: «tiene precio» con el predicado de la base en modo unitario (sin mirar la cantidad).
   const priceSet = (l: LineFormData) => linePriceSet(modeOf(l), l.unit_price, l.total_price);
-  // Cambiar de modo no pierde el número (#101): el total arranca en cantidad × unitario
-  // y el unitario, en el total ÷ cantidad a 2 decimales (el campo del unitario tiene 2).
+  // Cambiar de modo no pierde el número (#101; D3d): el unitario a 8 decimales y, al
+  // volver a Total sin tocar unitario ni cantidad, el total que había.
   const toggleMode = (key: number) => {
-    setLines((prev) => prev.map((l) => {
-      if (l._key !== key) return l;
-      if (l.price_mode === "unit") {
-        return { ...l, price_mode: "total", total_price: l.unit_price > 0 && l.quantity > 0 ? toCents(l.quantity * l.unit_price) : l.total_price };
-      }
-      const u = derivedUnit(l.total_price, l.quantity);
-      return { ...l, price_mode: "unit", unit_price: u !== null && l.total_price > 0 ? toCents(u) : l.unit_price };
-    }));
+    setLines((prev) => prev.map((l) =>
+      l._key !== key ? l : { ...l, ...switchPriceMode(l.price_mode, l.quantity, l.unit_price, l.total_price, l.price_anchor) },
+    ));
   };
 
   const handleMaterialChange = (key: number, materialId: string) => {
@@ -402,7 +407,7 @@ export default function SaleCreatePage() {
                     {mode === "total" ? (
                       <MoneyInput value={line.total_price} onChange={(v) => updateLine(line._key, "total_price", v)} decimals={2} placeholder="0" disabled={!canEditPrices} />
                     ) : (
-                      <MoneyInput value={line.unit_price} onChange={(v) => updateLine(line._key, "unit_price", v)} decimals={2} placeholder="0" disabled={!canEditPrices} />
+                      <MoneyInput value={line.unit_price} onChange={(v) => updateUnitPrice(line, v)} decimals={2} placeholder="0" disabled={!canEditPrices} />
                     )}
                   </div>
                   {kgEnabled && canEditPrices && (

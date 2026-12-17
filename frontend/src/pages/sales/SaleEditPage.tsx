@@ -22,7 +22,7 @@ import { useOrgSettings } from "@/hooks/useOrgSettings";
 import { useKgProfiles } from "@/hooks/useSacConfig";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { formatCurrency, formatCurrencyDecimals, formatWeight, utcToLocalDateInput, toLocalDateInput } from "@/utils/formatters";
-import { derivedUnit, hasCents, lineAmount, lineMode, linePricePayload, linePriceSet, lineProfitOf, sameCents, toCents, type PriceMode } from "@/utils/saleLinePrice";
+import { derivedUnit, hasCents, lineAmount, lineMode, linePricePayload, linePriceSet, lineProfitOf, sameCents, switchPriceMode, type PriceMode, type PriceModeAnchor } from "@/utils/saleLinePrice";
 import { usePermissions } from "@/hooks/usePermissions";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { saleService } from "@/services/sales";
@@ -38,6 +38,8 @@ interface LineFormData {
   unit_price: number;
   total_price: number;
   price_mode: PriceMode;
+  // D3d: lo que había al pasar de Total a Unitario (solo estado; no viaja en el payload).
+  price_anchor: PriceModeAnchor | null;
 }
 
 type LineField = "material_id" | "quantity" | "unit_price" | "total_price";
@@ -76,7 +78,7 @@ let lineKeyCounter = 2000;
 let commKeyCounter = 3000;
 
 function createEmptyLine(): LineFormData {
-  return { _key: ++lineKeyCounter, material_id: "", quantity: 0, unit_price: 0, total_price: 0, price_mode: "unit" };
+  return { _key: ++lineKeyCounter, material_id: "", quantity: 0, unit_price: 0, total_price: 0, price_mode: "unit", price_anchor: null };
 }
 
 function createEmptyCommission(): CommissionFormData {
@@ -165,6 +167,7 @@ export default function SaleEditPage() {
           total_price: line.total_price,
           // Abre por total si el unitario tiene mas de 2 decimales (D3).
           price_mode: lineMode(line.unit_price, kgEnabled),
+          price_anchor: null,
         }))
       );
       setCommissions(
@@ -204,16 +207,11 @@ export default function SaleEditPage() {
   const amountOf = (l: LineFormData) => lineAmount(modeOf(l), l.quantity, l.unit_price, l.total_price);
   // C9: «tiene precio» con el predicado de la base en modo unitario (sin mirar la cantidad).
   const priceSet = (l: LineFormData) => linePriceSet(modeOf(l), l.unit_price, l.total_price);
-  // Cambiar de modo no pierde el número (#101).
+  // Cambiar de modo no pierde el número (#101; D3d).
   const toggleMode = (key: number) => {
-    setLines((prev) => prev.map((l) => {
-      if (l._key !== key) return l;
-      if (l.price_mode === "unit") {
-        return { ...l, price_mode: "total", total_price: l.unit_price > 0 && l.quantity > 0 ? toCents(l.quantity * l.unit_price) : l.total_price };
-      }
-      const u = derivedUnit(l.total_price, l.quantity);
-      return { ...l, price_mode: "unit", unit_price: u !== null && l.total_price > 0 ? toCents(u) : l.unit_price };
-    }));
+    setLines((prev) => prev.map((l) =>
+      l._key !== key ? l : { ...l, ...switchPriceMode(l.price_mode, l.quantity, l.unit_price, l.total_price, l.price_anchor) },
+    ));
   };
 
   const handleMaterialChange = (key: number, materialId: string) => {

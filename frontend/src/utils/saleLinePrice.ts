@@ -79,6 +79,62 @@ export function derivedUnit(totalPrice: number, billedQuantity: number): number 
   return billedQuantity > 0 ? totalPrice / billedQuantity : null;
 }
 
+/** A 8 decimales, como el unitario que deriva el servidor (PRICE_Q, HALF_UP). */
+export const toUnit8 = (v: number): number => Math.round(v * 1e8) / 1e8;
+
+/** Lo que había al pasar de Total a Unitario (D3d). */
+export interface PriceModeAnchor {
+  total: number;
+  billedQuantity: number;
+  unitPrice: number;
+}
+
+export interface PriceModeState {
+  price_mode: PriceMode;
+  unit_price: number;
+  total_price: number;
+  price_anchor: PriceModeAnchor | null;
+}
+
+/**
+ * Cambiar de modo no pierde el número (#101; D3d, C10 de QA 2). La cantidad
+ * facturada es la cantidad en Crear y Editar, y el recibido en Liquidar (R1).
+ * - Total → Unitario: el unitario es total ÷ cantidad facturada a 8 decimales (el
+ *   campo lo muestra con 2), y se guarda un ancla con el total y la cantidad.
+ * - Unitario → Total: vuelve el total del ancla si el unitario (a centavos) y la
+ *   cantidad facturada no cambiaron; si cambió alguno, cantidad × unitario a
+ *   centavos, que es lo que la pantalla mostraba en Unitario.
+ */
+export function switchPriceMode(
+  mode: PriceMode,
+  billedQuantity: number,
+  unitPrice: number,
+  totalPrice: number,
+  anchor: PriceModeAnchor | null,
+): PriceModeState {
+  if (mode === "total") {
+    const u = derivedUnit(totalPrice, billedQuantity);
+    if (u === null || !(totalPrice > 0)) {
+      return { price_mode: "unit", unit_price: unitPrice, total_price: totalPrice, price_anchor: null };
+    }
+    const unit = toUnit8(u);
+    return {
+      price_mode: "unit",
+      unit_price: unit,
+      total_price: totalPrice,
+      price_anchor: { total: totalPrice, billedQuantity, unitPrice: unit },
+    };
+  }
+  const untouched =
+    anchor !== null && sameCents(unitPrice, anchor.unitPrice) && billedQuantity === anchor.billedQuantity;
+  const total = untouched
+    ? anchor.total
+    : unitPrice > 0 && billedQuantity > 0
+      ? toCents(billedQuantity * unitPrice)
+      : totalPrice;
+  return { price_mode: "total", unit_price: unitPrice, total_price: total, price_anchor: null };
+}
+
 /**
  * La clave de precio del payload. Claves DIRECTAS, nunca dentro de un spread:
  * TypeScript no revisa claves de más en un spread condicional (memoria

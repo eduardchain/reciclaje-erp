@@ -18,7 +18,7 @@ import { usePriceSuggestions } from "@/hooks/usePriceSuggestions";
 import { useMaterials, usePayableProviders, useMoneyAccounts, useRetentionRows } from "@/hooks/useMasterData";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { formatCurrency, formatCurrencyDecimals, formatDate, formatWeight } from "@/utils/formatters";
-import { derivedUnit, hasCents, lineAmount, lineMode, linePricePayload, sameCents, toCents, type PriceMode } from "@/utils/saleLinePrice";
+import { derivedUnit, hasCents, lineAmount, lineMode, linePricePayload, sameCents, switchPriceMode, type PriceMode, type PriceModeAnchor } from "@/utils/saleLinePrice";
 import { usePermissions } from "@/hooks/usePermissions";
 import type { SaleCommissionCreate } from "@/types/sale";
 import { useOrgSettings } from "@/hooks/useOrgSettings";
@@ -43,6 +43,8 @@ interface LiquidationLine {
   // linea puede ir por total; el unitario es total ÷ recibido (O2 = R1).
   total_price: number;
   price_mode: PriceMode;
+  // D3d: lo que había al pasar de Total a Unitario (solo estado; no viaja en el payload).
+  price_anchor: PriceModeAnchor | null;
   unit_cost: number;
 }
 
@@ -130,6 +132,7 @@ export default function SaleLiquidatePage() {
             total_price: line.total_price,
             // Abre por total si el unitario tiene mas de 2 decimales (D3).
             price_mode: lineMode(line.unit_price, kgEnabled),
+            price_anchor: null,
             unit_cost: line.unit_cost,
           };
         }),
@@ -176,16 +179,11 @@ export default function SaleLiquidatePage() {
   // Unitario efectivo: en modo total, total ÷ recibido (lo que guardara el servidor).
   const unitOf = (l: LiquidationLine): number =>
     modeOf(l) === "total" ? (derivedUnit(l.total_price, l.received_quantity) ?? 0) : l.unit_price;
-  // Cambiar de modo no pierde el número (#101).
+  // Cambiar de modo no pierde el número (#101; D3d). La cantidad facturada es el recibido (R1).
   const toggleMode = (lineId: string) => {
-    setLines((prev) => prev.map((l) => {
-      if (l.line_id !== lineId) return l;
-      if (l.price_mode === "unit") {
-        return { ...l, price_mode: "total", total_price: l.unit_price > 0 && l.received_quantity > 0 ? toCents(l.received_quantity * l.unit_price) : l.total_price };
-      }
-      const u = derivedUnit(l.total_price, l.received_quantity);
-      return { ...l, price_mode: "unit", unit_price: u !== null && l.total_price > 0 ? toCents(u) : l.unit_price };
-    }));
+    setLines((prev) => prev.map((l) =>
+      l.line_id !== lineId ? l : { ...l, ...switchPriceMode(l.price_mode, l.received_quantity, l.unit_price, l.total_price, l.price_anchor) },
+    ));
   };
 
   const updateReceivedQuantity = (lineId: string, qty: number) => {
