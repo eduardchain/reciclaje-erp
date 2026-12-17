@@ -777,6 +777,23 @@ class TestT5EstadoDeCuenta:
         assert por_id[str(pagos["K3"])]["source"] == "money_movement_restricted"  # C3
         assert por_id[str(pagos["K1"])]["source"] == "money_movement"
 
+    def test_t12_q_filtra_sin_cambiar_lo_que_ve_ni_el_saldo(self, m, client):
+        """T12 (filtro del estado de cuenta): con `q` el restringido ve las MISMAS filas
+        (D4: el evento de la cuenta ajena sigue saliendo, sin enlace) y los saldos son los
+        reales, no los de lo filtrado."""
+        pagos = self._escenario(m, client)
+        todo = _ok(client.get(f"{MM}/third-party/{m.S.id}", headers=m.analista))
+        por_id = {i.get("source_id"): i for i in todo["items"]}
+        for key, fuente in (("K3", "money_movement_restricted"), ("K1", "money_movement")):
+            f = _ok(client.get(f"{MM}/third-party/{m.S.id}", headers=m.analista,
+                               params={"q": f"pago {key}"}))
+            assert [i["source_id"] for i in f["items"]] == [str(pagos[key])], key
+            assert f["items"][0]["source"] == fuente, key
+            assert f["items"][0]["balance_after"] == por_id[str(pagos[key])]["balance_after"], key
+            assert f["current_balance"] == todo["current_balance"], key
+            assert f["total"] == 1, key
+        assert len(todo["items"]) > 2  # contra la vacuidad: el filtro descarto la compra
+
     def test_t5_control_admin(self, m, client):
         pagos = self._escenario(m, client)
         data = _ok(client.get(f"{MM}/third-party/{m.S.id}", headers=m.admin))

@@ -31,6 +31,10 @@ const docDateOf = (m: { date: string; document_date?: string | null }): string |
 
 export function exportAccountStatementExcel(data: AccountStatementExportData) {
   const rows: (string | number | null)[][] = [];
+  // Filtro por descripción: faltan los demás movimientos, así que no hay saldo corrido ni de apertura.
+  const isFiltered = !!data.descriptionFilter;
+  // «Hasta» puesto: el saldo del resumen es el de esa fecha y el de hoy va en la fila siguiente.
+  const cutBalance = data.dateTo && data.balanceAtDateTo != null ? data.balanceAtDateTo : null;
 
   // Header
   rows.push([`Estado de Cuenta - ${data.thirdPartyName}`]);
@@ -41,18 +45,28 @@ export function exportAccountStatementExcel(data: AccountStatementExportData) {
     const lastDate = formatDate(data.movements[data.movements.length - 1].date);
     rows.push([`Periodo: ${firstDate} - ${lastDate}`]);
   }
+  if (isFiltered) {
+    const n = data.movements.length;
+    rows.push([`Filtro: descripción contiene «${data.descriptionFilter}» (${n} ${n === 1 ? "movimiento" : "movimientos"})`]);
+  }
   rows.push([]);
 
   // Resumen
-  rows.push(["Saldo Actual", "Total Debe", "Total Haber"]);
-  rows.push([data.currentBalance, data.totalDebit, data.totalCredit]);
+  if (cutBalance != null) {
+    rows.push([`Saldo al ${formatDate(data.dateTo!)}`, "Total Debe", "Total Haber"]);
+    rows.push([cutBalance, data.totalDebit, data.totalCredit]);
+    rows.push(["Saldo de hoy", data.currentBalance]);
+  } else {
+    rows.push(["Saldo Actual", "Total Debe", "Total Haber"]);
+    rows.push([data.currentBalance, data.totalDebit, data.totalCredit]);
+  }
   rows.push([]);
 
   const isOps = data.viewMode === "operations";
 
   if (isOps) {
-    rows.push(["Fecha", "Fecha Doc", "Concepto", "Material", "Peso", "Precio", "Dif Peso", "Debito", "Credito", "Saldo"]);
-    if (data.dateFrom) {
+    rows.push(["Fecha", "Fecha Doc", "Concepto", "Material", "Peso", "Precio", "Dif Peso", "Debito", "Credito", ...(isFiltered ? [] : ["Saldo"])]);
+    if (data.dateFrom && !isFiltered) {
       rows.push(["", "", "Saldo de apertura", "", "", "", "", "", "", data.openingBalance]);
     }
     // Build last-in-group set for balance display
@@ -80,12 +94,12 @@ export function exportAccountStatementExcel(data: AccountStatementExportData) {
         diffPesoMoney != null ? diffPesoMoney : "",
         m.isDebit ? m.amount : "",
         !m.isDebit ? m.amount : "",
-        showBalance ? m.balance_after! : "",
+        ...(isFiltered ? [] : [showBalance ? m.balance_after! : ""]),
       ]);
     });
   } else {
-    rows.push(["#", "Fecha", "Fecha Doc", "Tipo", "Descripcion", "Debe", "Haber", "Saldo"]);
-    if (data.dateFrom) {
+    rows.push(["#", "Fecha", "Fecha Doc", "Tipo", "Descripcion", "Debe", "Haber", ...(isFiltered ? [] : ["Saldo"])]);
+    if (data.dateFrom && !isFiltered) {
       rows.push(["", "", "", "Saldo de apertura", "", "", "", data.openingBalance]);
     }
     for (const m of data.movements) {
@@ -99,7 +113,7 @@ export function exportAccountStatementExcel(data: AccountStatementExportData) {
         m.description || "-",
         m.isDebit ? m.amount : "",
         !m.isDebit ? m.amount : "",
-        m.balance_after != null ? m.balance_after : "",
+        ...(isFiltered ? [] : [m.balance_after != null ? m.balance_after : ""]),
       ]);
     }
   }
@@ -108,7 +122,7 @@ export function exportAccountStatementExcel(data: AccountStatementExportData) {
   // en la columna Saldo, que ya tiene formato de moneda, y quedan como número sumable.
   if (data.projected) {
     const p = data.projected;
-    const amountCol = isOps ? 9 : 7;
+    const amountCol = isOps ? (isFiltered ? 8 : 9) : (isFiltered ? 6 : 7);
     const row = (label: string, amount: number): (string | number)[] => {
       const r: (string | number)[] = Array(amountCol + 1).fill("");
       r[0] = label;

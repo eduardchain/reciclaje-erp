@@ -1194,6 +1194,28 @@ class TestTesoreria:
         assert client.get(f"{MM}/third-party/{w.B.id}", headers=w.ingrid).status_code == 404
         assert client.get(f"{MM}/third-party/{w.B.id}", headers=w.ingrid_libre).status_code == 200
 
+    def test_t12_filtro_de_texto_no_cambia_el_alcance(self, w, client, db_session):
+        """T12 (filtro del estado de cuenta): `q` filtra lo que se LISTA y nada mas. Con
+        alcance, el tercero ajeno sigue en 404 con o sin `q`, y los saldos de lo propio
+        no se recalculan sobre lo filtrado."""
+        pago = _ok(_pago(client, w.johana, "supplier-payment", w.K2, w.A), 201)
+        todo = _ok(client.get(f"{MM}/third-party/{w.A.id}", headers=w.ingrid))
+        f = _ok(client.get(f"{MM}/third-party/{w.A.id}", headers=w.ingrid,
+                           params={"q": "supplier-payment prueba"}))
+        assert [i["source_id"] for i in f["items"]] == [pago["id"]]
+        assert len(todo["items"]) > 1  # contra la vacuidad: el filtro descarto algo
+        por_id = {i.get("source_id"): i for i in todo["items"]}
+        assert f["items"][0]["balance_after"] == por_id[pago["id"]]["balance_after"]
+        assert f["current_balance"] == todo["current_balance"]
+        assert f["opening_balance"] == todo["opening_balance"]
+        # El tercero ajeno no se abre con `q`, ni siquiera con una palabra que SI existe en el.
+        for q in ("pago", "supplier-payment prueba"):
+            assert client.get(f"{MM}/third-party/{w.B.id}", headers=w.ingrid,
+                              params={"q": q}).status_code == 404
+        # Control: sin alcance, el mismo `q` sobre B responde.
+        assert client.get(f"{MM}/third-party/{w.B.id}", headers=w.ingrid_libre,
+                          params={"q": "pago"}).status_code == 200
+
     def test_filas_21_a_23_caja(self, w, client, db_session):
         cuentas = _lista(client.get(f"{API}/money-accounts", headers=w.ingrid))
         assert _ids(cuentas) == {str(w.K1.id)}

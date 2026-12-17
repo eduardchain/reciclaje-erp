@@ -1,11 +1,11 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { useReturnToBack } from "@/hooks/useReturnToBack";
 import { usePdfTitle } from "@/hooks/usePdfTitle";
 import { useScrollRestoration } from "@/hooks/useScrollRestoration";
 import { EntityLink } from "@/components/shared/EntityLink";
 import { ROUTES, buildRoute } from "@/utils/constants";
-import { ArrowLeft, FileText, Download, AlertTriangle } from "lucide-react";
+import { ArrowLeft, FileText, Download, AlertTriangle, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -184,7 +184,7 @@ function resolveSourceLink(m: StatementItem): string | null {
 export default function AccountStatementPage() {
   const handleBack = useReturnToBack();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const thirdPartyId = searchParams.get("third_party_id") || "";
   const hasReturnTo = !!searchParams.get("returnTo");
 
@@ -198,6 +198,40 @@ export default function AccountStatementPage() {
   const [dateTo, setDateTo] = useState("");
   const [viewMode, setViewMode] = useState<"financial" | "operations">("financial");
   const [limit, setLimit] = useState<number | undefined>(undefined);
+
+  // Filtro de texto (plan-filtro-estado-cuenta C4): vive en la URL (`?q=`), como el tercero,
+  // para que al abrir un movimiento (EntityLink, #57) y volver con «Atrás» siga el mismo
+  // filtro y el scroll restaurado corresponda a la misma lista. El campo tiene su estado y
+  // la URL se actualiza con debounce y `replace`.
+  const urlQ = searchParams.get("q") ?? "";
+  const [qInput, setQInput] = useState(urlQ);
+  const lastPushedQ = useRef(urlQ);
+  useEffect(() => {
+    // Cambio de la URL que no hicimos nosotros (Atrás, un enlace): el campo lo sigue.
+    if (urlQ !== lastPushedQ.current) {
+      lastPushedQ.current = urlQ;
+      setQInput(urlQ);
+    }
+  }, [urlQ]);
+  useEffect(() => {
+    if (qInput === lastPushedQ.current) return;
+    const handle = setTimeout(() => {
+      // Solo espacios = sin filtro: la URL no lleva `q` y el campo conserva lo que se escribió.
+      const pushed = qInput.trim() ? qInput : "";
+      lastPushedQ.current = pushed;
+      setLimit(undefined);
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev);
+        if (pushed) next.set("q", pushed);
+        else next.delete("q");
+        return next;
+      }, { replace: true });
+    }, 400);
+    return () => clearTimeout(handle);
+  }, [qInput, setSearchParams]);
+  const textFilter = urlQ.trim();
+  const isFiltered = textFilter !== "";
+
   const [pdfFormat, setPdfFormat] = useState<AccountStatementPdfFormat>(() => {
     const saved = localStorage.getItem(PDF_FORMAT_STORAGE_KEY);
     return saved === "desktop" ? "desktop" : "mobile";
@@ -229,9 +263,10 @@ export default function AccountStatementPage() {
     ...(dateTo ? { date_to: dateTo } : {}),
     ...(viewMode === "operations" ? { view: "operations" } : {}),
     ...(limit !== undefined ? { limit } : {}),
+    ...(isFiltered ? { q: textFilter } : {}),
   };
 
-  const { data, isLoading } = useThirdPartyMovements(thirdPartyId, filters);
+  const { data, isLoading, isPlaceholderData } = useThirdPartyMovements(thirdPartyId, filters);
   const movements: StatementItem[] = data?.items ?? [];
   const total = data?.total ?? 0;
 
@@ -255,8 +290,14 @@ export default function AccountStatementPage() {
   // lista de terceros (cacheada), que se desfasa con movimientos recientes sin refrescar.
   const currentBalance = (data as { current_balance?: number } | undefined)?.current_balance
     ?? selectedThirdParty?.current_balance ?? 0;
+  // Con «Hasta» puesto, la tarjeta dice el saldo de esa fecha (el servidor lo calcula en el
+  // mismo bucle del saldo corrido, con la misma comparación que la ventana); el de hoy queda debajo.
+  const balanceAtDateTo = data?.balance_at_date_to ?? null;
+  const showCut = !!dateTo && balanceAtDateTo !== null;
 
-  const canExport = !!thirdPartyId && movements.length > 0;
+  // Mientras llega la lista nueva (placeholder) las filas son las del filtro anterior: un archivo armado ahora
+  // saldría con las filas viejas y el rótulo del filtro nuevo.
+  const canExport = !!thirdPartyId && movements.length > 0 && !isPlaceholderData;
   // Saldo proyectado (pedido de Gustavo): la misma consulta que la tarjeta; sin bandera o permisos no pide nada.
   const { data: projectedData } = useProjectedBalance(thirdPartyId || null);
   const projected = projectedData && hasProjectedContent(projectedData) ? toProjectedExport(projectedData) : undefined;
@@ -266,6 +307,8 @@ export default function AccountStatementPage() {
     dateFrom: dateFrom || undefined,
     dateTo: dateTo || undefined,
     currentBalance,
+    balanceAtDateTo: showCut ? balanceAtDateTo : null,
+    descriptionFilter: isFiltered ? textFilter : undefined,
     totalDebit,
     totalCredit,
     openingBalance,
@@ -280,7 +323,8 @@ export default function AccountStatementPage() {
       description: m.description,
       amount: m.amount,
       status: m.status,
-      balance_after: m.balance_after ?? null,
+      // Con filtro de texto el saldo corrido no se baja: faltan los demás movimientos.
+      balance_after: isFiltered ? null : (m.balance_after ?? null),
       isDebit: m.direction > 0,
       vehicle_plate: m.vehicle_plate,
       invoice_number: m.invoice_number,
@@ -329,13 +373,13 @@ export default function AccountStatementPage() {
       {/* Filtros */}
       <Card className="shadow-sm">
         <CardContent className="pt-6">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Tercero *</Label>
               <EntitySelect
                 value={thirdPartyId}
                 onChange={(v) => { setThirdPartyId(v); setLimit(undefined); }}
-                options={thirdParties.map((t) => ({ id: t.id, label: t.name }))}
+                options={thirdParties.map((t) => ({ id: t.id, label: t.name, inactive: !t.is_active }))}
                 placeholder="Seleccionar tercero..."
               />
             </div>
@@ -347,7 +391,36 @@ export default function AccountStatementPage() {
               <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Hasta</Label>
               <Input type="date" value={dateTo} onChange={(e) => { setDateTo(e.target.value); setLimit(undefined); }} />
             </div>
+            <div>
+              <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Descripción</Label>
+              <div className="relative">
+                <Input
+                  value={qInput}
+                  onChange={(e) => setQInput(e.target.value)}
+                  placeholder="Ej: comisión recolección"
+                  maxLength={100}
+                  className="pr-8"
+                  data-testid="statement-text-filter"
+                />
+                {qInput && (
+                  <button
+                    type="button"
+                    onClick={() => setQInput("")}
+                    aria-label="Quitar el filtro de descripción"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
+          {isFiltered && thirdPartyId && !isLoading && !isPlaceholderData && (
+            <p className="mt-3 text-xs text-slate-500" data-testid="statement-filter-note">
+              Filtrado por «{textFilter}»: {total.toLocaleString("es-CO")} {total === 1 ? "movimiento" : "movimientos"}.
+              El saldo corrido no se muestra porque faltan los demás movimientos.
+            </p>
+          )}
         </CardContent>
       </Card>
 
@@ -356,8 +429,18 @@ export default function AccountStatementPage() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <Card className="border-t-[3px] border-t-sky-500 shadow-sm">
             <CardContent className="p-4">
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">Saldo Contable</p>
-              <MoneyDisplay amount={currentBalance} className="text-xl font-bold" />
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1" data-testid="statement-balance-label">
+                {showCut ? `Saldo al ${formatDate(dateTo)}` : "Saldo Contable"}
+              </p>
+              <MoneyDisplay amount={showCut ? balanceAtDateTo! : currentBalance} className="text-xl font-bold" />
+              {showCut && (
+                <p className="mt-1 text-xs text-slate-500" data-testid="statement-balance-today">
+                  Hoy: <MoneyDisplay amount={currentBalance} className="text-xs font-medium" />
+                </p>
+              )}
+              {isFiltered && (
+                <p className="mt-1 text-xs text-slate-400">No cambia con el filtro</p>
+              )}
             </CardContent>
           </Card>
           <Card className="border-t-[3px] border-t-rose-500 shadow-sm">
@@ -407,13 +490,15 @@ export default function AccountStatementPage() {
             ) : movements.length === 0 ? (
               <EmptyState
                 title="Sin movimientos"
-                description="No se encontraron movimientos para este tercero en el periodo seleccionado."
+                description={isFiltered
+                  ? `Ningún movimiento de este tercero coincide con «${textFilter}» en el periodo seleccionado.`
+                  : "No se encontraron movimientos para este tercero en el periodo seleccionado."}
               />
             ) : viewMode === "financial" ? (
               <>
                 {/* Mobile cards */}
                 <div className="md:hidden space-y-2">
-                  {dateFrom && (
+                  {dateFrom && !isFiltered && (
                     <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 flex items-center justify-between text-sm">
                       <span className="font-medium text-slate-600">Saldo de apertura</span>
                       <MoneyDisplay amount={openingBalance} className="font-medium" />
@@ -431,7 +516,7 @@ export default function AccountStatementPage() {
                         amount={m.amount}
                         isInflow={!isDebit}
                         description={docDate(m) ? `${m.description} · doc ${formatDate(docDate(m)!)}` : m.description}
-                        balanceAfter={m.balance_after ?? undefined}
+                        balanceAfter={isFiltered ? undefined : (m.balance_after ?? undefined)}
                         annulled={isAnnulled}
                       />
                     );
@@ -449,11 +534,11 @@ export default function AccountStatementPage() {
                       <TableHead>Descripcion</TableHead>
                       <TableHead className="text-right">Debe</TableHead>
                       <TableHead className="text-right">Haber</TableHead>
-                      <TableHead className="text-right">Saldo</TableHead>
+                      {!isFiltered && <TableHead className="text-right">Saldo</TableHead>}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {dateFrom && (
+                    {dateFrom && !isFiltered && (
                       <TableRow className="bg-slate-50">
                         <TableCell colSpan={4} className="text-sm font-medium text-slate-600">
                           Saldo de apertura
@@ -487,9 +572,11 @@ export default function AccountStatementPage() {
                           <TableCell className="text-right">
                             {!isDebit ? <span className={`tabular-nums ${isAnnulled ? "text-emerald-300 line-through" : "text-emerald-600"}`}>{formatCurrency(m.amount)}</span> : null}
                           </TableCell>
-                          <TableCell className="text-right">
-                            {m.balance_after != null && <MoneyDisplay amount={m.balance_after} className="text-sm" />}
-                          </TableCell>
+                          {!isFiltered && (
+                            <TableCell className="text-right">
+                              {m.balance_after != null && <MoneyDisplay amount={m.balance_after} className="text-sm" />}
+                            </TableCell>
+                          )}
                         </TableRow>
                       );
                     })}
@@ -513,7 +600,7 @@ export default function AccountStatementPage() {
                     <>
                     {/* Mobile cards */}
                     <div className="md:hidden space-y-2">
-                      {dateFrom && (
+                      {dateFrom && !isFiltered && (
                         <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 flex items-center justify-between text-sm">
                           <span className="font-medium text-slate-600">Saldo de apertura</span>
                           <MoneyDisplay amount={openingBalance} className="font-medium" />
@@ -527,7 +614,7 @@ export default function AccountStatementPage() {
                           : (m.description || m.vehicle_plate || m.invoice_number || `#${m.source_number || ""}`);
                         const hasWeightDiff = m.is_line_item && m.received_quantity != null && m.quantity != null && m.received_quantity !== m.quantity;
                         const weightDiffMoney = hasWeightDiff && m.unit_price ? (m.received_quantity! - m.quantity!) * m.unit_price : null;
-                        const showBalance = !m.parent_source_id ? m.balance_after != null : lastIds.has(m.id) && m.balance_after != null;
+                        const showBalance = !isFiltered && (!m.parent_source_id ? m.balance_after != null : lastIds.has(m.id) && m.balance_after != null);
                         const extras = m.is_line_item && (m.material_code || m.quantity != null || m.unit_price != null) ? (
                           <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600">
                             {m.material_code && <span><span className="text-slate-400">Material:</span> {m.material_code}</span>}
@@ -568,11 +655,11 @@ export default function AccountStatementPage() {
                           <TableHead className="text-right">Dif Peso</TableHead>
                           <TableHead className="text-right">Debito</TableHead>
                           <TableHead className="text-right">Credito</TableHead>
-                          <TableHead className="text-right">Saldo</TableHead>
+                          {!isFiltered && <TableHead className="text-right">Saldo</TableHead>}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {dateFrom && (
+                        {dateFrom && !isFiltered && (
                           <TableRow className="bg-slate-50">
                             <TableCell colSpan={6} className="text-sm font-medium text-slate-600">
                               Saldo de apertura
@@ -594,9 +681,9 @@ export default function AccountStatementPage() {
                           const weightDiffMoney = hasWeightDiff && m.unit_price ? (m.received_quantity! - m.quantity!) * m.unit_price : null;
 
                           // Show balance on last item of a group, or on non-grouped items
-                          const showBalance = !m.parent_source_id
+                          const showBalance = !isFiltered && (!m.parent_source_id
                             ? m.balance_after != null
-                            : lastIds.has(m.id) && m.balance_after != null;
+                            : lastIds.has(m.id) && m.balance_after != null);
 
                           return (
                             <TableRow key={m.id} className={isAnnulled ? "opacity-50 bg-rose-50/50" : ""}>
@@ -629,9 +716,11 @@ export default function AccountStatementPage() {
                               <TableCell className="text-right">
                                 {!isDebit ? <span className={`tabular-nums ${isAnnulled ? "text-emerald-300 line-through" : "text-emerald-600"}`}>{formatCurrency(m.amount)}</span> : null}
                               </TableCell>
-                              <TableCell className="text-right">
-                                {showBalance && <MoneyDisplay amount={m.balance_after!} className="text-sm" />}
-                              </TableCell>
+                              {!isFiltered && (
+                                <TableCell className="text-right">
+                                  {showBalance && <MoneyDisplay amount={m.balance_after!} className="text-sm" />}
+                                </TableCell>
+                              )}
                             </TableRow>
                           );
                         })}

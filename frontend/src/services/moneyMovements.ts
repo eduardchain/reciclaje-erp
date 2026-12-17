@@ -212,7 +212,7 @@ export const moneyMovementService = {
   },
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getByThirdParty: async (thirdPartyId: string, filters: { date_from?: string; date_to?: string; view?: string; limit?: number } = {}): Promise<{ items: any[]; total: number; opening_balance: number }> => {
+  getByThirdParty: async (thirdPartyId: string, filters: { date_from?: string; date_to?: string; view?: string; limit?: number; q?: string } = {}): Promise<{ items: any[]; total: number; opening_balance: number; current_balance?: number; balance_at_date_to?: number | null }> => {
     const response = await apiClient.get(`/api/v1/money-movements/third-party/${thirdPartyId}`, { params: filters });
     return response.data;
   },
