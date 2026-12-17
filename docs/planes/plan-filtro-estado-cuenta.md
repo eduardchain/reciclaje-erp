@@ -168,3 +168,19 @@ Evidencia: `~/sac-evidencia/2026-12-17/coder-2-filtro-estado-cuenta/` (copia `re
 2. **El filtro corre sobre texto armado en Python**, sin índice. Es el mismo costo del saldo corrido (todos los eventos ya están en memoria), no suma una consulta.
 3. **La pantalla compartida cambia de forma** (un campo más y, con filtro, sin «Saldo»). A 390 hay que revisar las tarjetas y el encabezado de la tabla; va en E4.
 4. **Un filtro que oculta el saldo puede ser lo opuesto de lo que Johana espera.** Por eso O2 va a Daniel, con las tres opciones a la vista.
+
+## Adenda 1 — 17-dic, antes de la pasada 1: una premisa del golden estaba mal
+
+**Qué estaba mal.** §6 decía «las capturas no mandan `date_to` ni `q`» y por eso predecía que `balance_at_date_to` llegaría con valor `null` en las 4 capturas. Es falso: `golden_capture.py:139-141` pide el estado de cuenta con `date_from=2026-01-01` y `date_to=2026-07-23`. Lo leí al construir la declaración de `golden_diff.py`, no lo medí antes. El GO de QA 2 al plan v1.1 no lo vio tampoco; aquí queda corregido con el artefacto.
+
+**Consecuencias, todas dentro de lo ya aprobado (no cambia ninguna decisión de Daniel):**
+
+1. **La predicción cambia.** Las 4 capturas `tp_statement` (hot y busy de Costa y Meta) ganan UNA clave aditiva, `statement.balance_at_date_to`, con un **número**, no con `null`. Sigue valiendo 0 diferencias reales en todo lo demás.
+2. **Un valor exacto no sirve para perdonarla**, porque cambia en cada captura. Se perdona SOLO si es igual al `balance_after` de la última fila de la MISMA captura AFTER (o a `opening_balance` si la ventana no trae filas): es su invariante por construcción (§3 D6). `classify(capture, after=None)` en `golden_diff.py` calcula ese valor con `_balance_al_corte_esperado`. **Fail-closed:** si la ventana viene paginada (`total` distinto de las filas que llegaron) la última fila no es la última de la ventana, no se puede verificar y la clave sale como diff real. Medido en mi copia `_19` con la misma selección de terceros que `golden_capture.py` (`medir_capturas_golden.log`): 0, 299, 7 y 60 filas, y en las cuatro `total` es igual a las filas que llegaron, así que ninguna está paginada.
+3. **La guarda se actualiza en el mismo cambio (C2, lección (d) de CC-013):** `tests/test_golden_completeness.py::TestClaveAditivaFiltroEstadoCuenta` (6 casos: igual a la última fila se perdona en las dos capturas, un valor distinto es diff real, ventana vacía contra la apertura, ventana paginada no se perdona, las otras capturas no ganan el permiso).
+4. **Control positivo C6, con la predicción actualizada.** El defecto de la ruta SIN `q` (el filtro corre con `q` vacío y descarta los anulados) sigue siendo el control. En mi copia las capturas traen anulados en 3 de las 4 (Costa busy 28, Meta hot 6, Meta busy 18; Costa hot 0): se espera diferencias reales en `items` y `total` en esas 3, y en ninguna más. **Esa cifra es de mi copia, no del BEFORE real:** se vuelve a contar en las capturas BEFORE reales y se escribe en el log antes de capturar el AFTER.
+5. **Segundo control positivo, nuevo y propio de este ciclo:** la guarda de arriba solo se prueba de verdad si un valor equivocado de la clave llega al golden. Se planta `balance_at_date_to = current_balance` (ignora `date_to`) y se espera diff real en las capturas donde el saldo de la última fila ≠ el saldo de hoy: en mi copia, Costa hot, Costa busy y Meta busy; no en Meta hot (446.200.000 los dos). Predicción: 3 de 4.
+
+**Dos filas de la matriz que el plan no tenía bien:** `<=` en vez de `<` en el saldo al corte era un mutante equivalente (todo evento cae a mediodía UTC y el corte es una medianoche), así que se agrega T10c, que fecha un movimiento a la medianoche exacta del día siguiente; y «comparación propia» se planta como `date_to` sin el día completo (T10 y T10b).
+
+Nada más cambia: ni el endpoint, ni las decisiones D1–D8, ni lo que ve Daniel.

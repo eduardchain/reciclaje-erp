@@ -258,3 +258,68 @@ class TestClaveAditivaCC013:
 
 def mod_classify(nombre: str) -> dict:
     return _load().classify(nombre)
+
+
+class TestClaveAditivaFiltroEstadoCuenta:
+    """Espejo de las de CC-014/CC-013 para `balance_at_date_to` del estado de cuenta.
+
+    Las capturas `tp_statement` SI mandan `date_to`, asi que la clave llega con un numero
+    y no con None. Se perdona solo si es igual al saldo de la ultima fila de la MISMA
+    captura (o a la apertura si la ventana esta vacia): cualquier otro numero es un diff
+    real. Es el control positivo del golden de este ciclo: si la clave no aparece, los
+    dos puertos corrieron el mismo codigo.
+    """
+
+    @staticmethod
+    def _stmt(items, **extra):
+        return {"third_party_id": "t1", "statement": {
+            "items": items, "total": len(items), "opening_balance": 100.0, **extra}}
+
+    @pytest.mark.parametrize("captura", ["tp_statement", "tp_statement_busy"])
+    def test_igual_al_saldo_de_la_ultima_fila_se_perdona(self, captura):
+        mod = _load()
+        antes = self._stmt([{"id": "a", "balance_after": 120.0}, {"id": "b", "balance_after": 150.0}])
+        despues = self._stmt([{"id": "a", "balance_after": 120.0}, {"id": "b", "balance_after": 150.0}],
+                             balance_at_date_to=150.0)
+        real, expected = [], []
+        mod.diff(antes, despues, "", mod.classify(captura, despues), real, expected)
+        assert real == [], real
+        assert expected == ["statement.balance_at_date_to"]
+
+    def test_un_valor_distinto_es_diff_real(self):
+        """Si el corte se calculara con otra fecha (p. ej. el saldo de hoy), no coincide."""
+        mod = _load()
+        antes = self._stmt([{"id": "a", "balance_after": 150.0}])
+        despues = self._stmt([{"id": "a", "balance_after": 150.0}], balance_at_date_to=999.0)
+        real, expected = [], []
+        mod.diff(antes, despues, "", mod.classify("tp_statement", despues), real, expected)
+        assert len(real) == 1 and "CLAVE NUEVA" in real[0], real
+
+    def test_ventana_vacia_se_compara_con_la_apertura(self):
+        mod = _load()
+        antes = self._stmt([])
+        ok = self._stmt([], balance_at_date_to=100.0)
+        mal = self._stmt([], balance_at_date_to=0.0)
+        real, expected = [], []
+        mod.diff(antes, ok, "", mod.classify("tp_statement", ok), real, expected)
+        assert real == [] and expected == ["statement.balance_at_date_to"]
+        real, expected = [], []
+        mod.diff(antes, mal, "", mod.classify("tp_statement", mal), real, expected)
+        assert len(real) == 1, real
+
+    def test_ventana_paginada_no_se_perdona(self):
+        """Con `total` mayor que las filas que llegaron la ultima fila no es la ultima de la
+        ventana: no se puede verificar y el golden grita en vez de perdonar."""
+        mod = _load()
+        antes = {"statement": {"items": [{"id": "a", "balance_after": 1.0}], "total": 3, "opening_balance": 0.0}}
+        despues = {"statement": {"items": [{"id": "a", "balance_after": 1.0}], "total": 3,
+                                 "opening_balance": 0.0, "balance_at_date_to": 1.0}}
+        real, expected = [], []
+        mod.diff(antes, despues, "", mod.classify("tp_statement", despues), real, expected)
+        assert len(real) == 1 and "CLAVE NUEVA" in real[0], real
+
+    def test_las_otras_capturas_no_ganan_el_permiso(self):
+        mod = _load()
+        assert "balance_at_date_to" not in mod.classify("warehouses")
+        assert "balance_at_date_to" not in mod.classify("money_movements")
+        assert "balance_at_date_to" not in mod.classify("pnl_period")

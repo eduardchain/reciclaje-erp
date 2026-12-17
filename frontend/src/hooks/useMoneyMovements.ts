@@ -133,12 +133,22 @@ export function useAccountMovements(accountId: string, filters: { date_from?: st
   });
 }
 
-export function useThirdPartyMovements(thirdPartyId: string, filters: { date_from?: string; date_to?: string; view?: string; limit?: number } = {}) {
+export function useThirdPartyMovements(thirdPartyId: string, filters: { date_from?: string; date_to?: string; view?: string; limit?: number; q?: string } = {}) {
   return useQuery({
     queryKey: ["money-movements", "third-party", thirdPartyId, filters],
     queryFn: () => moneyMovementService.getByThirdParty(thirdPartyId, filters),
     enabled: !!thirdPartyId,
     staleTime: 0,
+    // Mientras se escribe en el filtro de texto, la lista anterior sigue a la vista hasta
+    // que llega la nueva (sin el parpadeo de «Cargando...»). Solo cuando lo ÚNICO que
+    // cambió es `q`: otro tercero, otras fechas u otra vista siguen mostrando «Cargando...».
+    placeholderData: (previous, previousQuery) => {
+      const prevKey = previousQuery?.queryKey as unknown[] | undefined;
+      if (!prevKey || prevKey[2] !== thirdPartyId) return undefined;
+      const { q: _qAnterior, ...restoAnterior } = (prevKey[3] ?? {}) as typeof filters;
+      const { q: _qActual, ...resto } = filters;
+      return JSON.stringify(restoAnterior) === JSON.stringify(resto) ? previous : undefined;
+    },
   });
 }
 

@@ -910,6 +910,30 @@ def get_by_account(
     }
 
 
+def _statement_filter_words(q: Optional[str]) -> list[str]:
+    """Palabras del filtro del estado de cuenta, normalizadas (sin tildes ni mayusculas).
+    Vacio o solo espacios = sin filtro."""
+    from app.services.retention_entities import normalize_entity_name
+
+    if not q or not q.strip():
+        return []
+    return normalize_entity_name(q).split()
+
+
+def _statement_row_matches(evt: dict, words: list[str]) -> bool:
+    """La fila coincide si TODAS las palabras estan contenidas en su texto visible:
+    descripcion, referencia, factura, placa y material. «Contiene», no difuso."""
+    from app.services.retention_entities import normalize_entity_name
+
+    text = normalize_entity_name(" ".join(
+        str(evt[k]) for k in (
+            "description", "reference_number", "invoice_number", "vehicle_plate",
+            "material_code", "material_name",
+        ) if evt.get(k)
+    ))
+    return all(w in text for w in words)
+
+
 @router.get("/third-party/{third_party_id}", response_model=dict)
 def get_by_third_party(
     third_party_id: UUID,
@@ -918,6 +942,15 @@ def get_by_third_party(
     date_from: Optional[date] = Query(None, description="Fecha desde"),
     date_to: Optional[date] = Query(None, description="Fecha hasta"),
     view: Optional[str] = Query(None, description="Vista: null=financiera, 'operations'=detalle comercial"),
+    q: Optional[str] = Query(
+        None,
+        max_length=100,
+        description=(
+            "Filtro de texto: cada palabra tiene que estar contenida en el texto de la fila "
+            "(descripcion, referencia, factura, placa, material), sin tildes ni mayusculas y en "
+            "cualquier orden. Vacio o solo espacios = sin filtro."
+        ),
+    ),
     org_context: dict = Depends(require_permission("treasury.view_statements")),
     db: Session = Depends(get_db),
 ):
@@ -934,6 +967,11 @@ def get_by_third_party(
 
     Cada item incluye source/source_id/source_number para trazar al registro original.
     Si no se provee date_from, default a 90 dias atras.
+
+    `q` filtra lo que se LISTA, igual que la ventana de fechas: corre DESPUES del saldo
+    corrido, asi que `balance_after` de cada fila, `opening_balance` y `current_balance`
+    son los reales con o sin filtro. `balance_at_date_to` (solo con `date_to`) es el saldo
+    del tercero al cierre de ese dia, con la misma comparacion que decide la ventana.
     """
     from sqlalchemy import select as sa_select
     from sqlalchemy.orm import joinedload
@@ -1760,6 +1798,10 @@ def get_by_third_party(
     # --- Calcular balance corrido (arranca desde initial_balance) ---
     balance = initial
     opening_balance = initial
+    # Saldo al cierre del dia `date_to`: se toma dentro del MISMO bucle y con la MISMA
+    # comparacion que decide la ventana (`filter_dt < date_to_dt`, el dia completo), nunca con
+    # una propia. Si ningun evento cae dentro, es el saldo inicial del tercero.
+    balance_at_date_to = initial
     all_items = []
     in_range_items = []
 
@@ -1774,6 +1816,9 @@ def get_by_third_party(
             balance += Decimal(str(evt["amount"])) * evt["direction"]
         evt["balance_after"] = float(balance)
 
+        if date_to_dt is not None and filter_dt < date_to_dt:
+            balance_at_date_to = balance
+
         if date_from_dt and filter_dt < date_from_dt:
             opening_balance = balance
             continue
@@ -1782,10 +1827,29 @@ def get_by_third_party(
 
         in_range_items.append(evt)
 
+    # Filtro de texto (`q`): descarta filas de lo que se lista y NO toca el saldo corrido, que
+    # ya se calculo arriba sobre todos los eventos. En la vista "operations" un documento (las
+    # lineas con el mismo `parent_source_id`) entra ENTERO si cualquiera de sus lineas coincide.
+    text_words = _statement_filter_words(q)
+    if text_words:
+        matched_ids = {id(e) for e in in_range_items if _statement_row_matches(e, text_words)}
+        if view == "operations":
+            matched_parents = {
+                e["parent_source_id"] for e in in_range_items
+                if id(e) in matched_ids and e.get("parent_source_id")
+            }
+            in_range_items = [
+                e for e in in_range_items
+                if id(e) in matched_ids or e.get("parent_source_id") in matched_parents
+            ]
+        else:
+            in_range_items = [e for e in in_range_items if id(e) in matched_ids]
+
     # Fila sintetica de saldo inicial: refleja el SALDO DE APERTURA de la ventana
     # (opening_balance, que ya incluye lo ocurrido antes del rango), NO el
-    # initial_balance crudo del tercero. Solo cuando el usuario no filtro por fecha.
-    if opening_balance != 0 and not date_from:
+    # initial_balance crudo del tercero. Solo cuando el usuario no filtro por fecha,
+    # ni por texto (no es un movimiento).
+    if opening_balance != 0 and not date_from and not text_words:
         all_items.append({
             "id": f"initial-{third_party_id}",
             "date": tp.created_at.isoformat() if tp.created_at else None,
@@ -1814,6 +1878,8 @@ def get_by_third_party(
         "skip": skip,
         "limit": limit,
         "opening_balance": float(opening_balance) if date_from_dt else None,
+        # Saldo del tercero al cierre del dia `date_to` (None sin `date_to`). No depende de `q`.
+        "balance_at_date_to": float(balance_at_date_to) if date_to_dt is not None else None,
         # Saldo actual del tercero, fresco desde BD — el KPI "Saldo Contable" debe
         # usar este y no el current_balance de la lista de terceros (cacheada en el
         # front), que se desfasa cuando hay movimientos recientes sin invalidar cache.
