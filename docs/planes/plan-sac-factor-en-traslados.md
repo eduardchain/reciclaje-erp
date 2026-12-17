@@ -1,4 +1,14 @@
-# Plan — SAC: elegir el factor de conversión por línea en los traslados (v1.0)
+# Plan — SAC: elegir el factor de conversión por línea en los traslados (v1.1)
+
+v1.1 (17-dic): responde el veredicto de QA 2 sobre la v1.0 (`qa-2-factor-traslados/plan_veredicto.md`, edfdb902…, GO con condiciones). Cambia:
+- C1: invariante de la vista previa del lingote (§4), T14b y P15.
+- C2: orden de la llamada en `receive`/`resolve` (§4), T14 ampliado y P16.
+- C3: golden y parity medidos contra la base del rebase (§7, D9).
+- C4: G-prod del día del deploy (§9).
+- C5: el selector usa la regla de sede de #94 (D7) y la PF intra-sede se planta con CV→Molino.
+- Notas N1 y N2 en T10 y D2; N3 aceptada en D8.
+
+v1.0 (17-dic): a5e8059.
 
 Autor: Eco Coder 2 · 17-dic · nivel **lógica** · base `develop` 646307a (head alembic `c3e5a7b9d1f4`) · rama `coder-2/plan-factor-traslados`.
 Pedido de Daniel (17-dic, vía el Coordinador): que el traslado deje escoger el factor cuando el material tiene más de uno, igual que la Entrada de Willard (#140).
@@ -55,7 +65,7 @@ Revisor: QA 2. Se leyó antes su `preparacion.md` (58430cd5…); cada punto se r
 - `_factor_from_snapshot` lee `applied.lead_percentage` y, si no está, `parameters.lead_percentage`. **Es la única fuente del factor.** La leen `kg_from_snapshot`, `compute_line_effects`, `receive`, `resolve`, las vistas previas, `_emit_line_effects` (que además copia el snapshot al movimiento kg, así que el libro dice qué factor se usó) y el backfill de Coder 1, todo sin cambiar una línea de esos llamadores.
 - Las líneas despachadas antes del cambio no tienen `applied`, así que dan el defecto, que es exactamente lo que emitieron. El C7 del backfill sigue cuadrando.
 
-**La respuesta conserva el contrato de #140** («NULL es el defecto, el nombre canónico si es una alternativa»), pero **derivado del snapshot**: `conversion_option = None` si no hay `applied` o si `applied.label` es el defecto, y si no, `applied.label`.
+**La respuesta conserva el contrato de #140** («NULL es el defecto, el nombre canónico si es una alternativa»), pero **derivado del snapshot**: `conversion_option = None` si no hay `applied` o si `applied.label` es el defecto, y si no, `applied.label`. (N2) La comparación es exacta: `applied` siempre se escribe con el nombre canónico que devuelve el helper. Vive en UNA función, `conversion_option_of(snapshot)`, que usan la respuesta y la vista previa.
 
 **Por qué no una columna como en #140.** En la Entrada, la columna `conversion_option` existe por la edición D18: revierte y vuelve a aplicar contra la fórmula VIGENTE, y la elección tiene que sobrevivir a esa reconstrucción. El traslado nunca reconstruye el snapshot, porque lo congela al despachar (E7). Una columna sería una segunda copia del mismo dato, que podría contradecir al snapshot, y cada lector tendría que elegir a cuál creerle. Además, sin migración no hay choque de cabezas de alembic con el ciclo de Coder 1. Si QA prefiere la columna, el costo es una migración aditiva en `transfer_lines` (tabla exclusiva de SAC) y una regla de coherencia con su test.
 
@@ -110,6 +120,7 @@ Las líneas sin alternativas salen como hoy, con las claves nuevas en null o `[]
 **Nuevo Traslado** (`TransferCreatePage`):
 - Por línea, cuando el material tiene alternativas en la fórmula vigente y el traslado cruza de sede, aparece el selector «Factor» con el defecto preseleccionado: «Seco pinza · 59 %», «Seco escurrido · 56 %». Reutiliza `factorOptions`/`pctText` de `utils/willardFactors.ts`, sin copia.
 - No aparece en un traslado intra-sede ni antes de elegir origen y destino. Si cambia el material, la elección vuelve al defecto.
+- (C5) «Cruza de sede» se decide con la **misma regla de #94** que ya pinta el aviso vivo de esta pantalla (`sedeOf`: `sede_warehouse_id`, y si es NULL la bodega es su propia sede; la pantalla no arma otra regla). Así, CV→Molino es intra-sede y no muestra selector, igual que el servidor no lo hace aportante.
 - **Las opciones salen de `useCurrentFormulas`**, la misma fórmula vigente que lee el servidor al despachar (`material_conversion_formula.get_current`). Ese endpoint exige `formulas.view`. Sin el permiso no hay selector y una nota gris dice «Se usará el factor por defecto; se puede cambiar al recibir». La recepción no depende de ese permiso, porque sus opciones vienen del snapshot (D6). Hoy los dos roles que despachan lo tienen (§2).
 - **Payload:** la clave `conversion_option` va como propiedad DIRECTA (`conversion_option: opt ?? undefined`) y solo en líneas con alternativas. Así el JSON de una línea sin alternativas no cambia (memoria `ts-spread-sin-chequeo-de-exceso`).
 - Grid a 1440: material 5, cantidad 3, factor 3, borrar 1. A 390 se apila.
@@ -123,7 +134,7 @@ Las líneas sin alternativas salen como hoy, con las claves nuevas en null o `[]
 
 ### D8 — Lo que NO se toca (decisiones de alcance)
 
-- **Descripción del movimiento kg.** #140 sumaba «· Seco escurrido 56 %». Aquí no se toca, porque vive en `_emit_line_effects`, que es de Coder 1. El snapshot del movimiento ya lleva `applied`, y el detalle del traslado lo muestra. Si Daniel lo quiere en el estado de cuenta en kg, es un ajuste chico después de los dos ciclos.
+- **Descripción del movimiento kg.** #140 sumaba «· Seco escurrido 56 %». Aquí no se toca, porque vive en `_emit_line_effects`, que es de Coder 1. El snapshot del movimiento ya lleva `applied`, y el detalle del traslado lo muestra. Si Daniel lo quiere en el estado de cuenta en kg, es un ajuste chico después de los dos ciclos. QA 2 lo aceptó (N3), y Daniel lo ve en localhost.
 - Crisol (#109) y Salidas de Plomo (#100) siguen leyendo el defecto de la fórmula vigente (Q-73 de #140).
 - Corregir el factor de una línea ya emitida: no se hace (D1, O2).
 
@@ -133,8 +144,8 @@ Las líneas sin alternativas salen como hoy, con las claves nuevas en null o `[]
   - ninguna de las 14 entradas / 11 rutas de `CAPTURES` toca traslados, Entradas ni fórmulas;
   - `transfer.py` corre solo detrás de `two_step_transfers_enabled` (router, 403 también para admin), y las otras orgs tienen 0 traslados;
   - el refactor de `inbound_order.py` (D3) corre solo en la confirmación de Willard, detrás de `kg_ledger_enabled`;
-  - el gate se re-mide sobre el árbol construido, con el mismo comando.
-- **Parity:** no aplica, porque no hay migración ni cambio de modelo. Se afirma con `git diff --name-only 646307a <sha> -- backend/alembic backend/app/models`, que tiene que salir vacío.
+  - el gate se re-mide sobre el árbol construido, con el mismo comando. (C3) Después del rebase se mide **contra el merge de Coder 1** (la base del rebase), no contra 646307a: contra 646307a, la migración de `write_seq` y `reports.py` de Coder 1 aparecerían como míos.
+- **Parity:** no aplica, porque no hay migración ni cambio de modelo. Se afirma con `git diff --name-only <base> <sha> -- backend/alembic backend/app/models`, que tiene que salir vacío. (C3) `<base>` es 646307a antes del rebase y el merge de Coder 1 después.
 
 ## 4. Integración con el ciclo de Coder 1 (lingote al recibir, a826e0a)
 
@@ -152,10 +163,12 @@ Acordado con Coder 1 el 17-dic (sus mensajes y los míos están en el log de la 
 | `preview_receive`, `preview_resolve` | lo suyo | calcular `snap` por línea y pasarlo |
 | `_emit_line_effects`, `annul`, `_get_or_404`, funciones del lingote, backfill | sí | — |
 
+- **(C2) Orden en `receive` y `resolve`.** `_apply_conversion_options` va ANTES de toda lectura de efectos: la precondición fail-fast del lingote (§3 de Coder 1), `_effect_inputs`, los avisos D10 y `_emit_line_effects`. En `receive`, justo después del chequeo «todas las líneas»; en `resolve`, justo después de armar `lines_by_id`, antes de `lock_sequences` y del bucle. Al rebasar, el orden lo verifica T14 sobre el código de los dos (P16), no basta con que la llamada exista.
+- **(C1) Invariante de la vista previa en el árbol integrado.** Todo lo que la vista previa diga del lingote (`converts_to_lingote`, el `blocked_reason` de C9, cualquier cifra de lingote o merma) sale del `fx` calculado con el `snap` del kwarg. **Nunca** relee `line.conversion_formula_snapshot`. Si al rebasar alguna parte de Coder 1 lo lee directo, la paso al `snap` (lo vigilan T14b y P15).
 - **Semántica:** Coder 1 convierte a lingote `kg_lead_equivalent`, que sale de `compute_line_effects`. Con el factor elegido, su lingote y su merma salen solos (con 100 %, merma 0). Su C7 compara contra `kg_from_snapshot`, que lee `applied`, así que cuadra en las líneas nuevas y en las viejas.
 - **Orden:** Coder 1 entra primero (lo dijo el Coordinador). Yo construyo sobre develop y, antes de la pasada 2, **rebaso mi rama sobre el merge de Coder 1**. El choque esperado es solo de texto (receive, resolve, preview, `_line_response`, schemas, la pantalla de detalle) y lo resuelvo yo.
   - Las dirigidas de la pasada 2 corren sobre el árbol rebasado: los tests de los dos ciclos juntos.
-  - **T14 (integración)** lo escribo yo, porque entro segundo: DROSS-CRI al 100 % hacia planta → lingote = cantidad recibida, merma 0; al 70 % → lingote = 0,7 × cantidad.
+  - **T14 y T14b (integración)** los escribo yo, porque entro segundo (§6).
 - **Si el orden se invierte** (entro primero yo): Coder 1 rebasa sobre mi merge y no tiene que cambiar nada de su lógica. T14 pasa a ser suyo.
 - **Sin migración de mi lado,** así que no hay dos cabezas de alembic. El gate `alembic heads = 1` del checkpoint igual se mide.
 
@@ -201,11 +214,12 @@ Archivo nuevo `tests/test_sac_factor_traslados.py`. Todos por HTTP salvo T9 y T1
 - **T9** el helper compartido:
   - las dos puertas de la Entrada (`confirm` y la edición D18) siguen dando sus textos byte a byte (los tests de #140 corren en las dirigidas);
   - la Entrada y el traslado llaman a `lead_factor.resolve_lead_factor` (se cuenta con `monkeypatch`).
-- **T10** re-semantizar T10 de #140: el snapshot del traslado sin `applied` da el defecto (se queda igual), y uno con `applied` da la alternativa. Se documenta en el docstring que ahora son dos casos.
+- **T10** re-semantizar T10 de #140: el snapshot del traslado sin `applied` da el defecto (se queda igual), y uno con `applied` da la alternativa. Se documenta en el docstring que ahora son dos casos. (N1) El docstring nombra también por qué importa: `kg_from_snapshot` con `applied` es lo que hace cuadrar el C7 del backfill de Coder 1 si una línea con alternativa llegara a ser candidata.
 - **T11** anular un traslado recibido con alternativa: kg y maquila revertidos exactos (saldo de la cuenta intersede y de la maquila iguales a los de antes del traslado).
 - **T12** líneas viejas: un snapshot con alternativas pero sin `applied` (como queda una línea despachada antes del deploy) se recibe sin opción → defecto; con opción → la acepta.
 - **T13** material repetido en dos líneas del mismo traslado, cada una con su factor: cada una emite el suyo.
-- **T14** integración con el lingote (§4), sobre el árbol rebasado.
+- **T14** (C2) integración con el lingote, sobre el árbol rebasado. DROSS-CRI CV→JM (planta) con «Drosses 100%» elegido al recibir: sobre la MISMA línea, el movimiento kg, la maquila y el destino de la transformación salen todos con el 100 % (lingote = cantidad recibida, merma 0). El par: la misma línea con el defecto da 0,7 × cantidad en los tres.
+- **T14b** (C1) `receive-preview` de esa línea con «Drosses 100%» → `kg_lead_equivalent` = cantidad, y lo que la vista previa diga del lingote (`converts_to_lingote` y sus cifras) es coherente con esa cifra.
 - **T15** respuesta del despacho: `conversion_option` y `factor_choices` llegan en el POST, no solo en el GET (lección de #112: el endpoint arma la respuesta campo por campo).
 
 Plantado: la matriz (`docs/planes/matriz-plantado-factor-en-traslados.md`) se commitea ANTES de plantar. Filas previstas:
@@ -226,9 +240,11 @@ Plantado: la matriz (`docs/planes/matriz-plantado-factor-en-traslados.md`) se co
 | P12 | se valida después de la primera escritura | T7 (2.ª línea) |
 | P13 | `_line_response` no asigna `factor_choices` | T1, T15 |
 | P14 | `applied` también sin alternativas | T3 |
+| P15 | (C1, árbol rebasado) la parte del lingote de la vista previa lee `line.conversion_formula_snapshot` | T14b |
+| P16 | (C2, árbol rebasado) `_apply_conversion_options` se mueve después de `_receive_line` | T14 (y T4) |
 
 Frente (PF), también en la matriz:
-- el selector aparece en un traslado intra-sede;
+- el selector aparece en un traslado intra-sede (C5: se planta con CV→Molino, donde una regla ingenua de «bodegas distintas» se equivoca);
 - el payload manda la clave en líneas sin alternativas;
 - la vista previa pinta la cifra con otro factor;
 - el selector de la recepción ofrece la lista vigente en vez de `factor_choices`.
@@ -266,7 +282,8 @@ Frente (PF), también en la matriz:
 
 ## 9. Riesgos declarados
 
-- Una línea despachada antes de que su material tuviera alternativas no las ofrece al recibir (E7). En prod, 0 líneas en vuelo con DROSS-CRI o SCR-SG (lectura del Coordinador, 17-dic). Se re-mide en la copia de las 18:00Z.
+- Una línea despachada antes de que su material tuviera alternativas no las ofrece al recibir (E7). En DROSS-CRI son las despachadas antes del 17-dic 11:16:11. En prod, 0 líneas en vuelo con DROSS-CRI o SCR-SG (lectura del Coordinador, 17-dic). Se re-mide en la copia de las 18:00Z.
+  - **(C4) G-prod del día del deploy, lo hace el Coordinador por GET:** las líneas en tránsito o retenidas con DROSS-CRI o SCR-SG cuyo snapshot NO trae `alternatives`. Si hay alguna, se le dice a Johana antes del deploy, porque su remedio es anular y despachar de nuevo.
 - Un usuario sin `formulas.view` despacha con el defecto (con nota) y corrige al recibir. Hoy, 0 usuarios en ese caso (§2).
 - El #80 ya está anulado (Johana, 16:21Z). Registrarlo de nuevo con el factor bueno lo hace ella después del deploy, no este ciclo.
 
