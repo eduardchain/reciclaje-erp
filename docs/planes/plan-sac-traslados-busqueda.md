@@ -1,9 +1,11 @@
 # Plan — Traslados: buscar por remisión, número de traslado o material, y filtrar por fecha de despacho (SAC)
 
-Versión 1.2 · 18-dic-2026 · autor: Eco Coder 1 · **nivel: lógica** (toca el contrato de `GET /transfers`) · base: `develop` `4327612` (rama `coder-1/plan-traslados-busqueda`)
+Versión 1.2 + adenda 1 · 18-dic-2026 · autor: Eco Coder 1 · **nivel: lógica** (toca el contrato de `GET /transfers`) · base: `develop` `4327612` (rama `coder-1/plan-traslados-busqueda`)
 Pedido: Daniel, 17-dic, relayado por el Coordinador: en la lista de Traslados no se puede buscar por remisión ni filtrar por fecha.
 Estado: **solo plan. Daniel autorizó construir (18-dic, por el Coordinador) apenas QA 1 apruebe esta v1.2; no se arranca antes de ese OK.** Sale en el deploy 23, junto con el filtro del Estado de cuenta.
 Evidencia: `~/sac-evidencia/2026-12-17/coder-1-traslados-busqueda/` (`golden_no_aplica.log`, `consumidores_fechas.log`, `medida_entero_grande.log`, `medida_bodegas.log`).
+
+**Adenda 1 (18-dic, tras la pasada 1 de QA 1; solo §6.3):** N3 y N4 del veredicto de la pasada 1, con evidencia propia y filas escritas antes de plantar. N3 (el espacio tecleado se perdía: «juan » + pausa + «mina» → «juanmina») se reprodujo con el teclado en el e2e (`e2e/e2e_r1.log`) y se corrige no recortando al escribir. N4 (`date_to=9999-12-31` → 500) se reprodujo por API y se cierra con una guarda de una línea. Filas nuevas: **P21**, **PF11**, y los casos **T14b** y **E10**.
 
 **v1.2:** Daniel respondió O1–O4 el 18-dic (§1.3): O1, O2 y O4 como se recomendaron; **O3 = SÍ, contra la recomendada: se busca también por el nombre de la bodega de origen o de destino.** Delta sobre la v1.1 (`d4f4815`, `cabcca0e…11a7`), pedido por QA 1 en una sola pasada:
 - **Rama de bodega** en D1 y §2.1: `Transfer.from_warehouse.has(...)` y `Transfer.to_warehouse.has(...)` con `Warehouse.name.icontains(term, autoescape=True)`, unidas por OR con las demás ramas. EXISTS, nunca join. Solo el **nombre**; la bodega de **tránsito NO se busca** (decisión escrita en D1, medida en §0, con test T17 y fila P17).
@@ -240,6 +242,19 @@ Cada predicción es «**al menos** estos» cuando el defecto vive en una vía co
 | PF8 | La barra de filtros queda dentro del bloque de carga (se desmonta al cargar: clase #163 A) | E1 |
 | PF9 | `q` y fechas se escriben con `push` en vez de `replace` | E7b |
 | PF10 | El placeholder queda como el de la v1.1, sin «bodega» | E1 (afirma el texto exacto) |
+
+### 6.3 Adenda 1 (N3 y N4 de la pasada 1; escrita ANTES de plantar)
+
+Casos nuevos:
+- **T14b, bordes de fecha (N4).** `date_to=9999-12-31` → 200 con todos los traslados (era 500 por `date_to + timedelta(days=1)`); `9999-12-30`, `date_from=0001-01-01` y la combinación → 200 con todos; `date_from=9999-12-31` y `date_to=0001-01-01` → vacío. «Hasta el 31-dic-9999» es «sin límite superior»: la guarda deja el límite en `None`, que es exactamente eso.
+- **E10, espacio tecleado (N3).** Con el teclado: «juan » (el espacio pegado a «juan», sin pausa entre los dos), pausa de 400 ms (el debounce dispara con «juan »), y «mina» → el campo queda en «juan mina» y la lista en 73 filas (medido en la base del localhost). Se corre a 1440 y a 390. El caso se reprodujo ANTES del arreglo: 1440 dejó «juanmina» y 0 filas.
+
+| Fila | Defecto | Cae |
+|---|---|---|
+| P21 | Se quita la guarda `date_to < date.max` del endpoint (`date_to + timedelta(days=1)` sin protección) | T14b (`date_to=9999-12-31` → `OverflowError`) |
+| PF11 | `q` se recorta al escribir (`onChange` con `v.trim()` y `value` recortado), como antes del arreglo | E10 («juanmina», 0 filas) |
+
+Sin el arreglo, N3 se reproduce hoy con el patrón de Salidas de control (preexistente): PF11 es justo ese estado.
 
 ## 7. Gates, en el orden del flujo con QA
 
