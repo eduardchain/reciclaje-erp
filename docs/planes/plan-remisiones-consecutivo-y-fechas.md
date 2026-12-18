@@ -160,10 +160,10 @@ Declarados equivalentes: la comparación `<=`/`<` del tope solo se distingue en 
 ### 6.3 Adenda 1 (escrita ANTES de construir y de plantar)
 
 **C1 — el tipo de documento (`doc_type`).**
-- *(a) Medición.* Costa prod, GET del Coordinador del 18-dic (`~/sac-evidencia/2026-12-18/costa-numeros-remision/02_tipos.log`): 17 remisiones, **un solo valor, «CHA» (17)**; los números van de 350 a 6824 y el 6815 aparece dos veces (una anulada, una en viaje).
+- *(a) Medición.* Costa prod, GET del Coordinador del 18-dic (`~/sac-evidencia/2026-12-18/costa-numeros-remision/02_tipos.log`, sha256 `960a8819…2111d`; el de `01_numeros.log` es `22dfa995…2f63`): 17 remisiones, **un solo valor, «CHA» (17)**; los números van de 350 a 6824 y el 6815 aparece dos veces (una anulada, una en viaje).
 - *(b) Decisión escrita:* **el número es único por sí solo**; la llave ignora el tipo. Razones: `next_number`, `remission_key` y el aviso de hoy ya lo ignoran; Gustavo habla de **un** consecutivo de talonario. Es **provisional**: el Coordinador se lo confirma a Daniel. No hay cambio de esquema ni se parte el lock (la llave sigue siendo `org:dispatch_remission_number`; el tipo no entra).
-- *Si Daniel elige (tipo, número):* `_require_unique_number` agrega `lower(trim(doc_type))` a la comparación y `update` también revisa cuando cambia el tipo; T-N11 se invierte (201) y se suma T-N11b (el mismo tipo con otra capitalización, «cha» contra «CHA», sigue chocando); P20 se invierte; el lock no cambia. El delta vuelve a QA 1 con su sha.
-- **T-N11** existe una viva «CHA 6744»; crear una «ABC» con el número 6744 → 409 y el mensaje nombra «CHA 6744»; cambiar el número de una remisión «ABC» a 6744 → 409; sin escritura.
+- *Si Daniel elige (tipo, número):* **no basta con cambiar la llave**: `_require_unique_number` agrega `lower(trim(doc_type))` a la comparación y `update` tiene que comprobar también cuando cambia el **tipo**, no solo el número (hoy el gate es `number_changed`); eso va en otra adenda que vuelve a QA 1 con su sha; T-N11 se invierte (201) y se suma T-N11b (el mismo tipo con otra capitalización, «cha» contra «CHA», sigue chocando); P20 se invierte; el lock no cambia. El delta vuelve a QA 1 con su sha.
+- **T-N11** (fija la decisión: si alguien la cambia a «único por tipo», este test se cae y el cambio no pasa sin querer) existe una viva «CHA 6744»; crear una «ABC» con el número 6744 → 409 y el mensaje nombra «CHA 6744»; cambiar el número de una remisión «ABC» a 6744 → 409; sin escritura.
 - **P20** la comparación incluye también `doc_type` → T-N11 cae (la «ABC» entra con 201).
 
 **C2 — la carrera de `update` y el lock tomado tarde.** `update` con número cambiado toma el lock igual que `create` (D3) y se prueba igual, con dos sesiones reales.
