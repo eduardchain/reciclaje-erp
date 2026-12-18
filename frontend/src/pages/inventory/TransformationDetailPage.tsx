@@ -97,7 +97,14 @@ export default function TransformationDetailPage() {
               <TableBody>
                 {t.lines.map((line) => (
                   <TableRow key={line.id}>
-                    <TableCell>{line.destination_material_code} - {line.destination_material_name}</TableCell>
+                    <TableCell>
+                      {line.destination_material_code} - {line.destination_material_name}
+                      {line.cost_reference_material_code && (
+                        <span className="block text-xs text-slate-500" data-testid="cost-reference-line">
+                          costo de {line.cost_reference_material_code}
+                        </span>
+                      )}
+                    </TableCell>
                     <TableCell>{line.destination_warehouse_name}</TableCell>
                     <TableCell className="text-right tabular-nums">{formatQty2(line.quantity)}</TableCell>
                     <TableCell className="text-right">{formatCurrency(line.unit_cost)}</TableCell>

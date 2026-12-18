@@ -38,7 +38,7 @@ _spec.loader.exec_module(C)
 
 from app.schemas.material_conversion_formula import MaterialConversionFormulaCreate  # noqa: E402
 from app.schemas.material_kg_profile import (  # noqa: E402
-    MaterialControlUpdate, MaterialFormOrderUpdate, MaterialKgProfileUpsert,
+    CostReferenceUpdate, MaterialControlUpdate, MaterialFormOrderUpdate, MaterialKgProfileUpsert,
 )
 from app.schemas.organization import OrgSettingsPayload, WillardTaxTemplateUpdate  # noqa: E402
 from app.schemas.service_tariff import ServiceTariffCreate  # noqa: E402
@@ -250,7 +250,10 @@ class Backend:
                     "permissions": [{"code": p} for p in sorted(r["permisos"])]}
         if ruta == "/material-kg-profiles":
             mats = {f["id"]: f for f in self.lista(oid, "materials")}
-            items = [{**p, "material_code": mats[mid]["code"], "material_id": mid}
+            items = [{**p, "material_code": mats[mid]["code"], "material_id": mid,
+                      "cost_reference_material_code": (
+                          mats[p["cost_reference_material_id"]]["code"]
+                          if p.get("cost_reference_material_id") else None)}
                      for mid, p in self.perfiles.get(oid, {}).items()]
             return {"items": items, "total": len(items)}
         if ruta == "/material-conversion-formulas/current":
@@ -401,7 +404,32 @@ class Backend:
                 raise Falla(404, "sin perfil")
             if datos.control_only and (p["willard_world"] != "none" or p["lead_product"] != "none"):
                 raise Falla(422, "no puede ser solo de control: tiene tipo Willard o plomo")
+            if datos.control_only and (
+                    p.get("cost_reference_material_id")
+                    or any(q.get("cost_reference_material_id") == m[1]
+                           for q in self.perfiles.get(oid, {}).values())):
+                raise Falla(422, "no puede ser solo de control: tiene referencia de costo")
             p["control_only"] = datos.control_only
+            return dict(p)
+        m = re.fullmatch(r"/material-kg-profiles/([^/]+)/cost-reference", ruta)
+        if m:
+            datos = CostReferenceUpdate.model_validate(cuerpo)
+            perfiles = self.perfiles.setdefault(oid, {})
+            p = perfiles.get(m[1])
+            if datos.reference_material_id is not None:
+                ref = str(datos.reference_material_id)
+                mats = {f["id"]: f for f in self.lista(oid, "materials")}
+                if ref not in mats or ref == m[1] or not mats[ref].get("is_active", True):
+                    raise Falla(422, "referencia invalida")
+                if (p and p.get("control_only")) or perfiles.get(ref, {}).get("control_only"):
+                    raise Falla(422, "uno de los dos es solo de control")
+                if perfiles.get(ref, {}).get("cost_reference_material_id") or any(
+                        q.get("cost_reference_material_id") == m[1] for q in perfiles.values()):
+                    raise Falla(422, "solo se permite un nivel")
+            if p is None:
+                raise Falla(404, "sin perfil")
+            p["cost_reference_material_id"] = (
+                str(datos.reference_material_id) if datos.reference_material_id else None)
             return dict(p)
         m = re.fullmatch(r"/material-kg-profiles/([^/]+)", ruta)
         if m:
@@ -546,10 +574,11 @@ class Backend:
         self.retenciones.setdefault(oid, []).append(r)
         return r
 
-    def perfil(self, oid, mid, mundo="none", compra=True, plomo="none", control=False, orden=None):
+    def perfil(self, oid, mid, mundo="none", compra=True, plomo="none", control=False, orden=None,
+               referencia=None):
         self.perfiles.setdefault(oid, {})[mid] = {
             "id": _nid(), "willard_world": mundo, "compra_regular": compra, "lead_product": plomo,
-            "control_only": control, "form_order": orden}
+            "control_only": control, "form_order": orden, "cost_reference_material_id": referencia}
 
 
 # ============================================================================
@@ -1709,3 +1738,122 @@ def test_numeros_canonicos():
     assert C.numero("1500.00") == "1500"
     assert C.objeto_canonico({"b": 0.590, "a": [1, "x"]}) == {"a": ["1", "x"], "b": "0.59"}
     assert list(itertools.islice(C.objeto_canonico({"z": 1, "a": 2}), 2)) == ["a", "z"]
+
+
+# ============================================================================
+# Costo de referencia (plan-sac-costo-referencia D13, C5 de QA 2, T21)
+# ============================================================================
+
+
+def _par_de_plomo(e, referencia=True):
+    """PLO-RET y PLO-RET-F solo en el ORIGEN; la nueva los crea el clonado."""
+    cat = e.b.por(e.o, "material-categories", name="Plomo")["id"]
+    un = e.b.por(e.o, "business-units", name="UN1")["id"]
+    ids = {}
+    for code in ("PLO-RET", "PLO-RET-F"):
+        ids[code] = e.b.agregar("materials", e.o, code=code, name=code, description=None,
+                                default_unit="kg", category_id=cat, business_unit_id=un)["id"]
+    e.b.perfil(e.o, ids["PLO-RET"], compra=False)
+    e.b.perfil(e.o, ids["PLO-RET-F"], compra=False,
+               referencia=ids["PLO-RET"] if referencia else None)
+    return ids
+
+
+def _perfil_de(e, oid, codigo):
+    mid = e.b.por(oid, "materials", code=codigo)["id"]
+    return mid, e.b.perfiles[oid][mid]
+
+
+def test_t21_la_referencia_viaja_por_codigo_con_ids_reasignados(tmp_path):
+    e = escenario()
+    ids = _par_de_plomo(e)
+    assert _ronda(e, tmp_path) == 0
+    grueso_d, _ = _perfil_de(e, e.d, "PLO-RET")
+    _, fino_d = _perfil_de(e, e.d, "PLO-RET-F")
+    assert fino_d["cost_reference_material_id"] == grueso_d
+    assert grueso_d != ids["PLO-RET"], "los ids se reasignan: la referencia no puede ir por id"
+    assert _comparar(e, tmp_path) == 0
+
+
+def test_t21_comparar_detecta_la_referencia_que_falta(tmp_path):
+    e = escenario()
+    _par_de_plomo(e)
+    _ronda(e, tmp_path)
+    _, fino_d = _perfil_de(e, e.d, "PLO-RET-F")
+    fino_d["cost_reference_material_id"] = None  # control positivo: el destino la perdio
+    _falla_de(e, tmp_path, "perfiles_kg", "PLO-RET-F", "referencia")
+
+
+def test_t21_comparar_detecta_una_referencia_distinta(tmp_path):
+    e = escenario()
+    _par_de_plomo(e)
+    _ronda(e, tmp_path)
+    _, fino_d = _perfil_de(e, e.d, "PLO-RET-F")
+    fino_d["cost_reference_material_id"] = e.b.por(e.d, "materials", code="BAT-G1")["id"]
+    _falla_de(e, tmp_path, "perfiles_kg", "PLO-RET-F", "referencia")
+
+
+def test_t21_segunda_corrida_no_escribe_nada(tmp_path):
+    e = escenario()
+    _par_de_plomo(e)
+    _ronda(e, tmp_path)
+    desde = len(e.b.llamadas)
+    C.correr(e.b, _args(tmp_path, aplicar=True, org_id=e.d))
+    assert [x for x in _escrituras(e.b, desde) if "cost-reference" in x[1]] == []
+
+
+def test_t21_referencia_vieja_conflictiva_se_quita_antes_de_marcar_control(tmp_path):
+    """QA 2 nota 1: un `--aplicar` repetido sobre una org con una referencia VIEJA
+    chocaria con el 422 de `set_control(mark)` si las referencias se quitaran
+    despues. En el origen ESTIBAS es de control y sin referencia; en el destino
+    ya existe con una referencia (de una corrida anterior o de la provision)."""
+    e = escenario()
+    _par_de_plomo(e)
+    _leer(e, tmp_path)
+    cat = e.b.agregar("material-categories", e.d, name="Interno")["id"]
+    un = e.b.por(e.d, "business-units", name="UN1")["id"]
+    est = e.b.agregar("materials", e.d, code="ESTIBAS", name="ESTIBAS", description=None,
+                      default_unit="unidad", category_id=cat, business_unit_id=un)["id"]
+    otra = e.b.agregar("materials", e.d, code="OTRA", name="OTRA", description=None,
+                       default_unit="unidad", category_id=cat, business_unit_id=un)["id"]
+    e.b.perfil(e.d, otra, compra=False)
+    e.b.perfil(e.d, est, referencia=otra)  # la referencia vieja
+    C.correr(e.b, _args(tmp_path, aplicar=True, org_id=e.d))
+    p = e.b.perfiles[e.d][est]
+    assert (p["control_only"], p["cost_reference_material_id"]) == (True, None)
+    # y el fino del origen sigue apuntando a su grueso en el destino
+    _, fino_d = _perfil_de(e, e.d, "PLO-RET-F")
+    assert fino_d["cost_reference_material_id"] == _perfil_de(e, e.d, "PLO-RET")[0]
+
+
+def test_t21_referencia_que_cambia_se_quita_y_se_pone_la_nueva(tmp_path):
+    e = escenario()
+    _par_de_plomo(e)
+    _leer(e, tmp_path)
+    cat = e.b.por(e.d, "material-categories", name="Plomo")["id"]
+    un = e.b.por(e.d, "business-units", name="UN1")["id"]
+    for code in ("PLO-RET", "PLO-RET-F"):
+        e.b.agregar("materials", e.d, code=code, name=code, description=None, default_unit="kg",
+                    category_id=cat, business_unit_id=un)
+    grueso = e.b.por(e.d, "materials", code="PLO-RET")["id"]
+    fino = e.b.por(e.d, "materials", code="PLO-RET-F")["id"]
+    e.b.perfil(e.d, grueso, compra=False)
+    # en el destino el fino apunta a OTRO material: el grueso no puede tomar referencia mientras tanto
+    e.b.perfil(e.d, fino, compra=False, referencia=e.b.por(e.d, "materials", code="BAT-G1")["id"])
+    C.correr(e.b, _args(tmp_path, aplicar=True, org_id=e.d))
+    assert e.b.perfiles[e.d][fino]["cost_reference_material_id"] == grueso
+    assert _comparar(e, tmp_path) == 0
+
+
+def test_t21_referencia_que_no_existe_en_el_destino_detiene(tmp_path):
+    e = escenario()
+    _par_de_plomo(e)
+    _leer(e, tmp_path)
+    v = tmp_path / "v.json"
+    cfg = json.loads(v.read_text())
+    cfg["secciones"]["perfiles_kg"]["PLO-RET-F"]["referencia"] = "NO-EXISTE"
+    v.unlink(), (tmp_path / "v.json.sha256").unlink()
+    C.escribir_volcado({k: cfg[k] for k in ("version", "org", "secciones")}, v, "x")
+    with pytest.raises(SystemExit):
+        C.correr(e.b, _args(tmp_path, aplicar=True, org_id=e.d))
+
