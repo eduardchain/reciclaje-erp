@@ -1,9 +1,11 @@
 # Plan — Remisiones de despacho de Costa: fechas futuras hasta 30 días, número que no se repite y lista por consecutivo
 
-Versión 1.0 · 18-dic-2026 · autor: Eco Coder 1 · **nivel: lógica** (cambia reglas del servicio y el orden del contrato de `GET /dispatch-remissions`) · base: `develop` `f153f9c` (rama `coder-1/plan-remisiones-ciclo-chico`)
+Versión 1.1 · 18-dic-2026 · autor: Eco Coder 1 · **nivel: lógica** (cambia reglas del servicio y el orden del contrato de `GET /dispatch-remissions`) · base: `develop` `f153f9c` (rama `coder-1/plan-remisiones-ciclo-chico`)
 Pedido: Gustavo (Costa), relayado por el Coordinador el 18-dic. Tres cosas del mismo módulo.
 Estado: **solo plan. Daniel autorizó construir apenas QA 1 dé el GO; no se arranca antes de ese OK.**
-Evidencia: `~/sac-evidencia/2026-12-18/coder-1-remisiones-chico/` (`experimento_numero_unico.patch`, `exp_lote1.log`, `exp_lote2.log`, `golden_no_aplica.log`, `dirigidas_lista_previa.log`).
+Evidencia: `~/sac-evidencia/2026-12-18/coder-1-remisiones-chico/` (`experimento_numero_unico.patch`, `exp_lote1.log`, `exp_lote2.log`, `golden_no_aplica.log`, `dirigidas_lista_previa.log`) y, del Coordinador, `~/sac-evidencia/2026-12-18/costa-numeros-remision/01_numeros.log`.
+
+**v1.1 (18-dic):** el Coordinador decidió O1–O4 (§1.3). Delta sobre la v1.0 (`57dffc6`, sha256 `92e81982…a17f`), solo en lo que esas respuestas cambian: **O1 = A** (el lock de #106 con una secuencia de solo lock; deja de ser opcional y se quita el «(opción A)» de T-N9, T-N10, P11 y P19), **O2 = sí** (Seguimiento ordena igual, con `_consecutive_order()` única; se quita el «(si O2 = sí)» de T-O5 y P17), **O3** (medido en Costa: 17 remisiones, 0 con número no numérico; la regla de #117 queda sin cambio y §3 escribe cómo se ordenaría uno si apareciera) y **O4 = la recomendada, provisional** (la remisión futura cuenta en «en camino» desde que se crea y T-F5 lo fija; si Daniel la cambia, va como adenda). No cambia ninguna otra fila de la matriz ni ningún otro caso.
 
 ---
 
@@ -18,7 +20,7 @@ Evidencia: `~/sac-evidencia/2026-12-18/coder-1-remisiones-chico/` (`experimento_
 | ¿Qué pasa si se aplica la regla del número? | **Experimento** (parche `experimento_numero_unico.patch`, sha256 `c0338f0b…1b9b`, aplicado y revertido; el árbol quedó limpio): se corrieron los 250 tests de los 10 archivos `test_dispatch_remissions*.py`. **248 pasan y 2 caen**: `test_numero_repetido_avisa_en_la_respuesta` (es el que fija el aviso viejo) y `TestAmarrarPasaMano::test_amarra_registrada_y_liquidada_sin_mover_nada` (el helper `_shared` crea dos remisiones con el número por defecto «6744»). Cada test corre en su propia transacción: el número por defecto solo choca dentro de un mismo test. |
 | ¿Quién más lee la fecha de la remisión? | `plates` y `print-suggestions` toman «la última» por `date DESC` (una remisión con fecha futura pasa a ser «la última» de su placa y de su producto). `in_transit` y `projected-balance` (#168, #177) **no miran la fecha**: cuentan toda remisión no anulada sin pasa mano vivo. `candidates` busca pasa manos a ±15 días de la fecha de la remisión. Detalle y consecuencias en §3. |
 | ¿El golden la ve? | No: ninguna de las capturas de `golden_capture.py` nombra remisiones (`golden_no_aplica.log`: 0 coincidencias). No hay migración ni esquema nuevo → parity no aplica. |
-| Producción (lo midió el Coordinador) | `remissions_enabled` está encendida en Costa. 0 duplicados vivos. Existe **el 6815**, repetido: una anulada y una viva. |
+| Producción (lo midió el Coordinador) | `remissions_enabled` está encendida en Costa. **17 remisiones, 0 con un número que no sea solo dígitos** (`01_numeros.log`, GET en prod: 9 en cargue, 6 en viaje, 1 facturada, 1 anulada). 0 duplicados vivos. Existe **el 6815**, repetido: una anulada y una viva. |
 
 ---
 
@@ -33,25 +35,25 @@ Sin alerta de huecos en la numeración («el 350 lo arreglan ellos»).
 ### 1.2 Decisiones de diseño (mías; QA las revisa)
 - **D1 — Fecha: máximo = hoy + 30 días, inclusive**, calculado con `business_today()` (reloj de negocio de Bogotá, #91). La misma regla en `create` y en `update`. Se sustituye `_validate_not_future` por `_validate_date_window` (constante `MAX_FUTURE_DAYS = 30`). Mensaje: «La fecha no puede pasar de 30 días desde hoy (máximo dd/mm/aaaa)». **No se pone fecha mínima**: las fechas pasadas siguen permitidas como hoy.
 - **D2 — Número único.** Se rechaza con **409** (el idioma del módulo para «ya existe/ya quedó en otra»: `LIVE_SALE_INDEX`, pasa mano repetido) si otra remisión **de la misma organización, en cualquier estado (anuladas incluidas)** tiene la misma `remission_key(...).llave`. Se excluye a la propia remisión. Mensaje que nombra a la otra: «El número 6744 ya lo tiene la remisión CHA 6744 del 05/12/2026 (anulada)». Se aplica **solo en `create`** y en **`update` cuando el número cambia** (`fields["number"] != remission.number`): reenviar el mismo número —y el 6815 completo— no se revisa. Se **borra** `_duplicate_warning` (queda sin llamadores) y el aviso de las otras fuentes del talonario (`remission_book.duplicate_remission_warning`, el cruce con Entradas, traslados y ventas de SAC) **no se toca**. La clave ignora `doc_type`, como el aviso de hoy.
-- **D3 — La carrera entre dos altas simultáneas.** Una guarda en código no cierra el hueco: dos transacciones que chequean a la vez ven ambas «libre». Un índice único en la base es imposible (el 6815 ya existe repetido). La solución del repo es el lock de numeración (#106): se registra `dispatch_remission_number` en `utils/advisory_locks.py` como **secuencia de solo lock** (rango 17: después de los documentos y de la factura de servicio, antes de la compra) y `create` —y `update` cuando el número cambia— lo toman **antes de comprobar**. `next_number` rechaza las secuencias de solo lock (no tienen contador). **Opción B, más barata y con una ventana declarada: sin lock** (dos altas con el mismo número en el mismo milisegundo pasarían las dos). §1.3 la deja para decidir; el plan se escribe con A.
-- **D4 — Orden.** `get_multi` ordena por `remission_order(number, desc=True, tiebreak=[date desc, created_at desc, id])`: **el consecutivo manda y la fecha desempata** (el 6815 doble queda con la más reciente primero). Una sola definición, `_consecutive_order()`, que usan la lista y **Seguimiento** (para que las dos vistas no diverjan; §1.3 pregunta si Seguimiento entra). Los números no numéricos siguen la regla única de #117 (texto antes que los numéricos en descendente); se pinta tal cual y se mide en producción cuántos hay (§1.3).
+- **D3 — La carrera entre dos altas simultáneas.** Una guarda en código no cierra el hueco: dos transacciones que chequean a la vez ven ambas «libre». Un índice único en la base es imposible (el 6815 ya existe repetido). La solución del repo es el lock de numeración (#106): se registra `dispatch_remission_number` en `utils/advisory_locks.py` como **secuencia de solo lock** (rango 17: después de los documentos y de la factura de servicio, antes de la compra) y `create` —y `update` cuando el número cambia— lo toman **antes de comprobar**. `next_number` rechaza las secuencias de solo lock (no tienen contador). **Decidido (O1): A.** La opción B (sin lock, con la ventana declarada de dos altas en el mismo milisegundo) queda descartada.
+- **D4 — Orden.** `get_multi` ordena por `remission_order(number, desc=True, tiebreak=[date desc, created_at desc, id])`: **el consecutivo manda y la fecha desempata** (el 6815 doble queda con la más reciente primero). Una sola definición, `_consecutive_order()`, que usan la lista y **Seguimiento** (decidido en O2: Seguimiento entra, para que las dos vistas no diverjan). Los números no numéricos siguen la regla única de #117; en Costa no hay ninguno (§0) y §3 dice cómo se ordenaría uno.
 - **D5 — Frontend.** `max` del campo fecha = hoy + 30 (constante `REMISSION_MAX_FUTURE_DAYS` en `types/dispatch-remission.ts`, la misma cifra del servidor); `canSubmit` exige `date <= max` (un valor tecleado fuera de rango no llega al servidor); una línea gris bajo el campo solo cuando la fecha es posterior a hoy: «Fecha posterior a hoy (máximo 30 días)». El 409 del número sale por el toast que ya existe (`getApiErrorMessage` lee `detail`). Sin lógica de orden en la pantalla.
 - **D6 — No se toca:** `sale`, `double_entry` ni el amarre; `remission_book`; ninguna tabla ni migración; los permisos; el PDF; `in_transit`, `projected-balance`, `plates`, `print-suggestions` (consecuencias en §3, pedidas a Daniel).
 
-### 1.3 Para decidir (las junta el Coordinador)
-- **O1 — carrera (técnica):** lock de numeración (A, recomendada, toca el módulo compartido de locks) o sin lock (B, ventana declarada).
-- **O2 — orden de Seguimiento:** que use el mismo orden por consecutivo (recomendada: una sola definición) o que se quede por fecha.
-- **O3 — números no numéricos:** ¿hay alguno en Costa? (el Coordinador lo mide con un GET). Por defecto, regla de #117 sin cambios.
-- **O4 — remisiones con fecha futura y «en camino» (de negocio, para Daniel):** hoy cuentan en «En camino por proveedor» y en el saldo proyectado (#177) desde que se crean, sin mirar la fecha (como ya cuentan las que están en «Cargue»). Recomendada: dejarlo igual y escribirlo; alternativa: no contarlas hasta el día de su fecha (más código en `in_transit` y `projected-balance`, que tienen pruebas de paridad propias).
+### 1.3 Decisiones (el Coordinador, 18-dic)
+- **O1 — carrera: A.** Lock de numeración de #106 con una secuencia nueva de solo lock; aditivo en `advisory_locks` y su guarda, respetando `RANK`; QA 1 lo revisa.
+- **O2 — Seguimiento: sí**, ordena por consecutivo con la misma definición que la lista.
+- **O3 — números no numéricos:** medido en Costa prod, ninguno (17 de 17 son solo dígitos). La regla de #117 queda sin cambio y se documenta en §3.
+- **O4 — remisiones con fecha futura y «en camino»: la recomendada, provisional.** Cuentan en «En camino por proveedor» y en el saldo proyectado (#177) desde que se crean, como una en «Cargue»; T-F5 lo fija. El Coordinador se lo pregunta a Daniel cuando vuelva; si lo cambia, va como adenda.
 
 ---
 
 ## 2. Diseño
 
-### 2.1 Backend (`services/dispatch_remission.py`; `utils/advisory_locks.py` con la opción A)
+### 2.1 Backend (`services/dispatch_remission.py` y `utils/advisory_locks.py`)
 1. `MAX_FUTURE_DAYS = 30`; `_validate_date_window(value)`: `value.date() > business_today() + timedelta(days=30)` → 422 con la fecha máxima en formato dd/mm/aaaa. Reemplaza a `_validate_not_future` en las dos llamadas.
 2. `_require_unique_number(db, org, number, remission_id | None)`: `select(DispatchRemission)` con `organization_id`, `id != remission_id` (sin filtro de estado), `remission_key(col).llave == remission_key(literal(number)).llave`, el más reciente por fecha → `409` con el mensaje de D2 (agrega «(anulada)» si lo está). Va **antes** de insertar (`create`) y antes de aplicar los cambios (`update`, solo con `number_changed`).
-3. Opción A: `lock_sequence(db, org, "dispatch_remission_number")` como primera línea de `create` y dentro del `if number_changed` de `update`, antes de `_require_unique_number`. En `advisory_locks.py`: entrada en `SEQUENCES` y `RANK` (17), el conjunto `LOCK_ONLY` y el rechazo de `next_number`. La guarda `TestMapa` compara contra `set(SEQUENCES) - LOCK_ONLY`.
+3. `lock_sequence(db, org, "dispatch_remission_number")` como primera línea de `create` y dentro del `if number_changed` de `update`, antes de `_require_unique_number`. En `advisory_locks.py`: entrada en `SEQUENCES` y `RANK` (17), el conjunto `LOCK_ONLY` y el rechazo de `next_number`. La guarda `TestMapa` compara contra `set(SEQUENCES) - LOCK_ONLY`.
 4. `_consecutive_order()` y su uso en `get_multi` y `tracking`. Se borra `_duplicate_warning`; `warnings` de `create`/`update` conserva solo lo que ya traía el amarre.
 
 ### 2.2 Frontend
@@ -62,11 +64,12 @@ Sin alerta de huecos en la numeración («el 350 lo arreglan ellos»).
 ## 3. Riesgos y caminos vecinos
 
 - **Orden visible para todos los usuarios de remisiones de Costa:** la lista deja de ir por fecha. Con un viaje programado para dentro de 3 semanas y numerado más bajo, aparece donde le toca por número, no arriba. Es lo que se pidió.
-- **Remisión futura = «en camino» ya (O4).** Valor y kilos de renglones de proveedor de una remisión de dentro de 3 semanas suman hoy a la tarjeta «En camino por proveedor» y restan del saldo proyectado del proveedor. No es un defecto nuevo: ya pasa con una remisión en «Cargue» sin salir. Se **pinta con una prueba** (T-F5) para que quede decidido y no accidental.
+- **Remisión futura = «en camino» ya (O4, provisional).** Valor y kilos de renglones de proveedor de una remisión de dentro de 3 semanas suman hoy a la tarjeta «En camino por proveedor» y restan del saldo proyectado del proveedor. No es un defecto nuevo: ya pasa con una remisión en «Cargue» sin salir. Se **fija con una prueba** (T-F5) para que quede decidido y no accidental; si Daniel lo cambia, va como adenda.
 - **`plates` y `print-suggestions`** ordenan por fecha: una remisión futura se vuelve «la última» de su placa (el conductor propuesto sale de ella) y de su producto. Se deja; se anota.
+- **Cómo se ordenaría un número no numérico (hoy no hay ninguno en Costa).** Con la regla de #117 en descendente, los de texto van **antes** que los numéricos —«R-12» y «A-1» quedarían arriba de «6744»— y entre ellos por `lower(texto)` en orden binario (`COLLATE "C"`), de mayor a menor; los vacíos, al final (no pueden existir: el número es obligatorio). T-O4 lo fija para que no sea una sorpresa. Si algún día Costa los usa, mandarlos abajo es un cambio de una línea en `remission_order`, pero toca a Entradas y Traslados de SAC, que comparten la función: ciclo propio.
 - **El 6815:** editar sus otros campos pasa porque el número no cambia. Cambiar el número de la viva a uno libre pasa; devolverlo a 6815 falla mientras la otra exista.
 - **Pasa manos y amarres:** no se tocan. La ventana de candidatas (±15 días de la fecha de la remisión) funciona igual con una fecha futura.
-- **Superficies compartidas (para QA 1):** *Tablas:* ninguna cambia ni se migra. *Código compartido:* `utils/advisory_locks.py` (12 flujos de numeración) **solo con la opción A**, de forma aditiva y con su guarda; `remission_book.remission_key/remission_order` se **reusan sin modificar**; `sale`, `double_entry` y `third_party` no se tocan. *Pantallas compartidas:* ninguna; `RemissionFormPage` es del módulo y todo el router está detrás de `remissions_enabled` (403 en las demás organizaciones).
+- **Superficies compartidas (para QA 1):** *Tablas:* ninguna cambia ni se migra. *Código compartido:* `utils/advisory_locks.py` (12 flujos de numeración), de forma aditiva y con su guarda; `remission_book.remission_key/remission_order` se **reusan sin modificar**; `sale`, `double_entry` y `third_party` no se tocan. *Pantallas compartidas:* ninguna; `RemissionFormPage` es del módulo y todo el router está detrás de `remissions_enabled` (403 en las demás organizaciones).
 - **Pruebas existentes que cambian de significado:** `test_numero_repetido_avisa_en_la_respuesta` (se reescribe: ahora es 409), el helper `_shared` de `TestAmarrarPasaMano` (número propio), y la aserción de «mañana → 422» de `test_encabezado_invalido` (pasa a «hoy + 31»).
 
 ---
@@ -79,7 +82,7 @@ Sin alerta de huecos en la numeración («el 350 lo arreglan ellos»).
 - **T-F2** `update`: la fecha a hoy + 30 → 200; a hoy + 31 → 422 y la fecha guardada no cambia; reenviar la misma fecha junto con otro campo → 200.
 - **T-F3** la remisión con fecha futura sale en `GET /dispatch-remissions` sin filtros, con `date_to` ≥ su fecha, y **no** sale con `date_to` = hoy.
 - **T-F4** Seguimiento la incluye con un rango que contiene su fecha y la deja fuera con `date_to` = hoy.
-- **T-F5** (pinta O4) con renglón de proveedor, sin pasa mano, la remisión futura **suma** a `in-transit` (kilos) igual que una de hoy.
+- **T-F5** (fija O4, provisional) con renglón de proveedor, sin pasa mano, la remisión futura **suma** a `in-transit` (kilos) igual que una de hoy.
 **Número**
 - **T-N1** repetido contra una **viva** → 409; no se escribió nada (conteo de remisiones y renglones igual); el mensaje nombra el número, el tipo y la fecha de la otra.
 - **T-N2** repetido contra una **anulada** → 409 (el cambio central); sin escritura.
@@ -89,14 +92,14 @@ Sin alerta de huecos en la numeración («el 350 lo arreglan ellos»).
 - **T-N6** otra organización con el mismo número → 201 (aislamiento).
 - **T-N7** `next-number` sigue contando las anuladas (la más alta anulada ya es parte del máximo).
 - **T-N8** alta secuencial: dos `POST` con el número que propone `next-number` → el segundo recibe 409.
-- **T-N9** (opción A) carrera real con dos sesiones, modelo de `TestBloqueo` de `test_advisory_locks.py`: A toma el lock y comprueba sin hacer commit; B queda esperando (`wait_event='advisory'` en `pg_stat_activity`); A inserta y confirma; B sale con 409. Limpieza en `finally`. Para la opción B este caso se retira y se declara.
-- **T-N10** (opción A) `dispatch_remission_number` está en `SEQUENCES` y `RANK` con rango 17; `next_number` lo rechaza; `RANK` sigue sin empates.
+- **T-N9** carrera real con dos sesiones, modelo de `TestBloqueo` de `test_advisory_locks.py`: A toma el lock y comprueba sin hacer commit; B queda esperando (`wait_event='advisory'` en `pg_stat_activity`); A inserta y confirma; B sale con 409. Limpieza en `finally`. 
+- **T-N10** `dispatch_remission_number` está en `SEQUENCES` y `RANK` con rango 17; `next_number` lo rechaza; `RANK` sigue sin empates.
 **Orden**
 - **T-O1** números «6740» (fecha hoy), «6741» (hoy + 5), «6742» (hoy − 10) → `[6742, 6741, 6740]` (el orden por fecha daría `[6741, 6740, 6742]`).
 - **T-O2** numérico, no lexicográfico: «99», «100», «1000», «13», «0012» → `[1000, 100, 99, 13, 0012]`.
 - **T-O3** desempate por fecha: dos con la misma llave por ORM, la más antigua creada **después** → la de fecha más reciente va primero; con `limit=1` las dos páginas concatenadas dan la lista completa sin repetir.
-- **T-O4** (pinta O3) «R-12», «A-1», «13» → `[R-12, A-1, 13]` (texto antes en descendente, #117).
-- **T-O5** (si O2 = sí) Seguimiento da las remisiones en el mismo orden que la lista.
+- **T-O4** (fija O3) «R-12», «A-1», «13» → `[R-12, A-1, 13]` (texto antes en descendente, #117).
+- **T-O5** Seguimiento da las remisiones en el mismo orden que la lista.
 - **T-O6** los filtros siguen combinándose con el orden (`status`, `supplier_id`, `search`) y `total` no cambia.
 **Guardas del módulo:** las del §5.
 
@@ -130,15 +133,15 @@ Oráculo SQL sobre mi copia de la base de dev. Control inicial: el e2e corre con
 | P8 | se compara el texto exacto del número en vez de la llave | T-N3 |
 | P9 | se quita `organization_id` del chequeo | T-N6 |
 | P10 | 422 en lugar de 409 | T-N1, T-N2 |
-| P11 | (A) se quita el lock | T-N9 |
+| P11 | se quita el lock | T-N9 |
 | P12 | `create` revisa el número **después** de insertar y sin excluir la fila nueva (toda alta se rechaza a sí misma) | cualquier alta: T-F1, T-N1, T-N8… |
 | P13 | la lista vuelve a `date DESC` primero | T-O1 |
 | P14 | orden ascendente | T-O1, T-O2 |
 | P15 | orden por texto (`number DESC` plano) | T-O2 |
 | P16 | se quita `date` del desempate (queda `created_at`) | T-O3 |
-| P17 | (si O2 = sí) Seguimiento conserva el orden viejo | T-O5 |
+| P17 | Seguimiento conserva el orden viejo | T-O5 |
 | P18 | `next_number` deja de contar las anuladas | T-N7 |
-| P19 | (A) `next_number` acepta la secuencia de solo lock | T-N10 |
+| P19 | `next_number` acepta la secuencia de solo lock | T-N10 |
 
 Declarados equivalentes: la comparación `<=`/`<` del tope solo se distingue en el día exacto (T-F1 lo cubre con hoy + 30 y hoy + 31); el `id` final del desempate no se puede plantar sin comportamiento no determinista de PostgreSQL (T-O3 sí mide el desempate por fecha).
 
