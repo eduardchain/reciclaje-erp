@@ -88,3 +88,13 @@ Base: develop `234ad1e` + construcción. Archivo de tests: `backend/tests/test_s
 | PF-P10 | el diálogo no dice quién usa el material como referencia (se quita el texto) | PF1 («dice quién la usa») |
 | PF-P11 | `setReference` no muestra el error del servidor (se quita el `toast.error`) | PF1 («el error del servidor sale en un toast») |
 | PF-P12 | la lista del diálogo no excluye a los que ya tienen su propia referencia (quita la condición de `referenceCandidates`) | PF1 («las opciones son exactamente los candidatos de la BD»; con el fino ya apuntando al grueso, el grueso lo ofrecería) |
+
+---
+
+## Adenda 2 (18-dic, después de plantar; la matriz y la adenda 1 no se tocan)
+
+**Resultado del plantado de backend:** 30 filas (P1–P3, P5a–P26 sin P4 ni P18, con P6a–P6e). 29 cayeron donde se predijo, ninguna sin que cayera algún test. Las que cayeron de más son vías compartidas, como pedía la regla de lectura: P13 (2), P14 (4), P17 (1), P21 (11) y P26 (10).
+
+**P24, mi predicción estaba sobrada.** Escribí que caerían dos tests y cayó uno, `test_t18_la_lista_hace_la_misma_cantidad_de_consultas_con_2_o_con_5_referencias`. El otro, `test_t18_la_lista_sin_referencias_no_hace_el_lookup_extra`, no puede distinguir el defecto: compara una lista sin referencias contra una con **una** referencia, y con una sola el lookup por perfil cuesta lo mismo que el lookup por lista (una consulta). Es un error de mi predicción, no un hueco del test: el defecto sí cae, por el test de 2 contra 5 (el de 5 hace 3 consultas más que el de 2). Lo dejo escrito aquí y no reescribo la fila.
+
+**Cierre del árbol.** El orquestador hasheó primero todo `backend/`; los tests de alcance de recolector escriben en `backend/uploads/` (ignorado por git) y P13 cortó la corrida con «árbol no restaurado» aunque `git status` estaba limpio. Desde P13 el hash cubre solo los archivos versionados (`git ls-files` de `backend` y `frontend/src`). Los dos logs se conservan: `plantado_backend_r3_P1_a_P13_parcial_hash_con_uploads.log` (P1–P13) y `plantado_backend_P13_a_P26.log`. P13 está en los dos con el mismo resultado.
