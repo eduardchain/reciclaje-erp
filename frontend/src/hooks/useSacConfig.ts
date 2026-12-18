@@ -174,23 +174,6 @@ export function useSetKgControl() {
   });
 }
 
-export function useSetKgCostReference() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({
-      materialId,
-      referenceMaterialId,
-    }: {
-      materialId: string;
-      referenceMaterialId: string | null;
-    }) => sacConfigService.setKgCostReference(materialId, referenceMaterialId),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["kg-profiles"] });
-    },
-    onError: (e: unknown) => toast.error(getApiErrorMessage(e, "Error al guardar la referencia de costo")),
-  });
-}
-
 /** Costo de HOY de la referencia del material, para proponerlo en el aumento
  *  (D7). `enabled` lo pasa quien se gatea por la bandera de la org y por tener
  *  material elegido: sin eso no sale ni una request (las otras 6 orgs). */
