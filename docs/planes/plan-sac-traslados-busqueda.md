@@ -5,7 +5,7 @@ Pedido: Daniel, 17-dic, relayado por el Coordinador: en la lista de Traslados no
 Estado: **solo plan. Daniel autorizó construir (18-dic, por el Coordinador) apenas QA 1 apruebe esta v1.2; no se arranca antes de ese OK.** Sale en el deploy 23, junto con el filtro del Estado de cuenta.
 Evidencia: `~/sac-evidencia/2026-12-17/coder-1-traslados-busqueda/` (`golden_no_aplica.log`, `consumidores_fechas.log`, `medida_entero_grande.log`, `medida_bodegas.log`).
 
-**Adenda 1 (18-dic, tras la pasada 1 de QA 1; solo §6.3):** N3 y N4 del veredicto de la pasada 1, con evidencia propia y filas escritas antes de plantar. N3 (el espacio tecleado se perdía: «juan » + pausa + «mina» → «juanmina») se reprodujo con el teclado en el e2e (`e2e/e2e_r1.log`) y se corrige no recortando al escribir. N4 (`date_to=9999-12-31` → 500) se reprodujo por API y se cierra con una guarda de una línea. Filas nuevas: **P21**, **PF11**, y los casos **T14b** y **E10**.
+**Adenda 1 (18-dic, tras la pasada 1 de QA 1; solo §6.3):** N3 y N4 del veredicto de la pasada 1, con evidencia propia y filas escritas antes de plantar. N3 (el espacio tecleado se perdía: «juan » + pausa + «mina» → «juanmina») se reprodujo con el teclado en el e2e (`e2e/e2e_r1.log`) y se corrige no recortando al escribir. N4 (`date_to=9999-12-31` → 500) se reprodujo por API y se cierra con una guarda de una línea. N5 (hallazgo del e2e a 390: el placeholder largo se cortaba, 336 px de texto en 316 útiles) se corrige con una clase en la página. Filas nuevas: **P21**, **PF11**, **PF12**, y los casos **T14b** y **E10**; E9 queda con una medición exacta del placeholder.
 
 **v1.2:** Daniel respondió O1–O4 el 18-dic (§1.3): O1, O2 y O4 como se recomendaron; **O3 = SÍ, contra la recomendada: se busca también por el nombre de la bodega de origen o de destino.** Delta sobre la v1.1 (`d4f4815`, `cabcca0e…11a7`), pedido por QA 1 en una sola pasada:
 - **Rama de bodega** en D1 y §2.1: `Transfer.from_warehouse.has(...)` y `Transfer.to_warehouse.has(...)` con `Warehouse.name.icontains(term, autoescape=True)`, unidas por OR con las demás ramas. EXISTS, nunca join. Solo el **nombre**; la bodega de **tránsito NO se busca** (decisión escrita en D1, medida en §0, con test T17 y fila P17).
@@ -253,6 +253,9 @@ Casos nuevos:
 |---|---|---|
 | P21 | Se quita la guarda `date_to < date.max` del endpoint (`date_to + timedelta(days=1)` sin protección) | T14b (`date_to=9999-12-31` → `OverflowError`) |
 | PF11 | `q` se recorta al escribir (`onChange` con `v.trim()` y `value` recortado), como antes del arreglo | E10 («juanmina», 0 filas) |
+| PF12 | Se quita `[&_input]:placeholder:text-sm` del `className` del buscador (el placeholder vuelve a la fuente del campo, 16 px en móvil) | E9 a 390, «el placeholder no se corta»: 336 px de texto contra 316 útiles. A 1440 no cae (294 de 334) |
+
+**E9, medición exacta del placeholder (N5).** El e2e mide, con `canvas`, el ancho del texto del placeholder con la fuente del **pseudo-elemento** `::placeholder` y lo compara con el ancho útil del campo; imprime los dos números, la fuente del placeholder y la del texto tecleado. Con el arreglo: 294 px de 316 a 390 (placeholder 14 px, campo 16 px: el texto tecleado conserva los 16 px que evitan el zoom de iOS) y 294 de 334 a 1440.
 
 Sin el arreglo, N3 se reproduce hoy con el patrón de Salidas de control (preexistente): PF11 es justo ese estado.
 
