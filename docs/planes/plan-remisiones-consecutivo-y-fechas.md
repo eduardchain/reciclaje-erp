@@ -1,9 +1,11 @@
 # Plan — Remisiones de despacho de Costa: fechas futuras hasta 30 días, número que no se repite y lista por consecutivo
 
-Versión 1.1 + adenda 1 · 18-dic-2026 · autor: Eco Coder 1 · **nivel: lógica** (cambia reglas del servicio y el orden del contrato de `GET /dispatch-remissions`) · base: `develop` `f153f9c` (rama `coder-1/plan-remisiones-ciclo-chico`)
+Versión 1.1 + adendas 1 y 2 · 18-dic-2026 · autor: Eco Coder 1 · **nivel: lógica** (cambia reglas del servicio y el orden del contrato de `GET /dispatch-remissions`) · base: `develop` `f153f9c` (rama `coder-1/plan-remisiones-ciclo-chico`)
 Pedido: Gustavo (Costa), relayado por el Coordinador el 18-dic. Tres cosas del mismo módulo.
 Estado: **solo plan. Daniel autorizó construir apenas QA 1 dé el GO; no se arranca antes de ese OK.**
 Evidencia: `~/sac-evidencia/2026-12-18/coder-1-remisiones-chico/` (`experimento_numero_unico.patch`, `exp_lote1.log`, `exp_lote2.log`, `golden_no_aplica.log`, `dirigidas_lista_previa.log`) y, del Coordinador, `~/sac-evidencia/2026-12-18/costa-numeros-remision/01_numeros.log`.
+
+**Adenda 2 (18-dic, pasada 1 de QA 1, C1; solo tests y matriz):** el formulario reenvía el número en cada guardado y ningún test del backend lo hacía sobre el par repetido: sin el gate `!= remission.number`, QA 1 midió que los 106 tests de consecutivo, remisiones y locks seguían pasando (P7 de la matriz no caía). Se agrega **T-N5b** a T-N5 y la fila **P22**; ver §6.3, «Adenda 2». Además, N8: los comentarios de `types/dispatch-remission.ts` quedan cada uno sobre su constante. `app/` no cambia.
 
 **Adenda 1 (18-dic, tras el GO de QA 1 a la v1.1, `b530fca`):** cumple C1 y C2 y recoge N1–N3 de su veredicto (`~/sac-evidencia/2026-12-18/qa-1-remisiones-chico/plan_v1_1_veredicto.md`, sha256 `bde03b8a…0022`). Solo §6.3 al final y esta nota. **C1:** en Costa prod los 17 documentos son del tipo «CHA» (`02_tipos.log`); queda decidido y escrito que el número es **único por sí solo** (provisional, el Coordinador lo confirma con Daniel). **C2:** la carrera de `update` con T-N9b1/T-N9b2 y las filas P11b y P11c. Además: la guarda de `LOCK_ONLY` (N1: T-N10 ampliado, P19b y P19c), el cálculo de la fecha del formulario por calendario y E1 contra un oráculo independiente (N2: PF7) y el texto del 409 cuando la otra está anulada (N3: T-N2 ampliado y P21). No cambia ninguna fila ni caso anterior, salvo T-N10 y T-N2, ampliados.
 
@@ -185,6 +187,13 @@ Declarados equivalentes: la comparación `<=`/`<` del tope solo se distingue en 
 **N3 — el mensaje cuando la otra está anulada.** El 409 de la viva dice «El número N ya lo tiene la remisión CHA N del dd/mm/aaaa.»; el de la anulada agrega «(anulada)» y la regla: «Un número anulado no se reutiliza: use otro número.» Consecuencia de producto, escrita: **una remisión anulada quema su número**; corregir un número equivocado es **editar el número de la remisión viva** (T-N4), no anular y recapturar.
 - **T-N2** se amplía: el mensaje contiene «anulada» y «no se reutiliza»; **T-N1** afirma que el de la viva **no** los contiene.
 - **P21** el mensaje no distingue a la anulada → cae T-N2.
+
+### Adenda 2 (pasada 1 de QA 1; escrita ANTES de plantar)
+
+- **T-N5b** (en T-N5): la viva del 6815 recibe `PATCH {number: "6815", notes: …}` —el número repetido reenviado sin cambiarlo, como lo manda el formulario— → 200, el número sigue siendo «6815» y no hay aviso. Es lo que mantiene editable el par vivo + anulada.
+- **P22** se quita la comparación `!= remission.number` del gate de `update` (se revisa cada PATCH que trae `number`, cambie o no) → cae **T-N5** (el PATCH de T-N5b da 409 contra la anulada del 6815). Es la misma mutación que P7 de la matriz: antes de T-N5b no caía y la diagonal quedaba sin medir; con T-N5b caen las dos y la diagonal la mide P22.
+- **P19b** (aclaración de QA 1, N5): `TestMapa` compara por igualdad en los dos sentidos, así que **también** cae al meter `purchase_number` en `LOCK_ONLY` (el generador de compras sigue en la lista de casos y ya no está en `set(SEQUENCES) - LOCK_ONLY`); la predicción de P19b queda «T-N10 (igualdad exacta), `TestMapa` y, por la vía compartida, toda alta de compra».
+- **N7 (sin acción):** el 409 cita la remisión de fecha más reciente con ese número aunque sea la anulada; es la que se muestra, y el mensaje dice que está anulada.
 
 ## 7. Gates, en el orden del flujo con QA
 1. Plan v1.0 → GO de QA 1 → construcción (solo lint y tests nuevos del autor).
