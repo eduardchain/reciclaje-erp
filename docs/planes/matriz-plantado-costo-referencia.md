@@ -63,3 +63,28 @@ Base: develop `234ad1e` + construcción. Archivo de tests: `backend/tests/test_s
 - Cada fila se corre con `--tb=line` y se escribe el motivo de la caída en el log; si cae algo más, se explica fila por fila.
 - El `.pyc` se valida por tamaño y mtime en segundos: tras plantar y tras restaurar, `find -name __pycache__` se vacía en los directorios tocados.
 - Backend de pantalla (`:8012`/`:5219` o los que use el e2e) detenido o consciente: un plantado lo ve la pantalla y escribe en dev; se planta con el backend apagado o se anota.
+
+---
+
+## Adenda 1 (18-dic, después de la pasada 1 de QA 2; la matriz de arriba no se toca)
+
+**Sobre los números que faltan.** La numeración de arriba salta P4 y P18. No hay una fila retirada que yo pueda nombrar: al escribir la matriz esos dos números quedaron sin usar y no los reutilizo. Al revisar la cobertura test por test para contestar la nota 2 de QA 2 encontré tres tests sin fila (T4, el lookup de la lista de perfiles de T18 y los campos de lectura de T18), y las agrego aquí como P24–P26. Predicción escrita antes de plantar.
+
+| # | Defecto plantado | Dónde | Debe caer (al menos) | Por qué |
+|---|---|---|---|---|
+| P24 | `_reference_map` busca el código de la referencia por perfil (una consulta por perfil) | `material_kg_profile._reference_map` / `list` | CR `test_t18_la_lista_hace_la_misma_cantidad_de_consultas_con_2_o_con_5_referencias` y `test_t18_la_lista_sin_referencias_no_hace_el_lookup_extra` | con 2 contra 5 referencias el contador de consultas deja de ser igual |
+| P25 | `_enrich` no llena `cost_reference_material_code/_name/_is_active` | `material_kg_profile._enrich` | CR `test_t18_el_perfil_trae_los_campos_de_lectura_…` | el perfil sale sin el código de la referencia |
+| P26 | el aviso se agrega aunque no haya referencia configurada (se quita el `if resolution.warning`) | `material_transformation.create` | CR `test_t4_sin_referencia_el_costo_es_el_propio_de_siempre` | `warnings` debe ser `[]`; con `None` dentro la respuesta no valida |
+
+**T19 y T20 son gates, no filas de plantado.**
+- T19, el artefacto `t19_grep_scripts.log`: quién llama a `material_transformation.create` y por dónde se crean transformaciones. Dos llamadores internos mandan `proportional_weight`, `seed_demo_org` crea en una org sin bandera, y `copiar_diciembre_sac.py` las reproduce por la API.
+- T20, el diferencial contra `234ad1e` en `t20/t20_diferencial.log`.
+
+**Frontend, filas nuevas.** QA 2 observó que desde el diálogo no se puede producir un ciclo, porque el select ya excluye candidatos y se deshabilita si el material es la referencia de otro. El e2e PF1 prueba lo que la pantalla sí produce: el select deshabilitado con su mensaje, y el error del servidor llegando a la pantalla cuando otra sesión fija la referencia mientras el diálogo sigue abierto.
+
+| # | Defecto plantado | Debe caer |
+|---|---|---|
+| PF-P9 | el select del diálogo no se deshabilita cuando el material es referencia de otro (se quita el `disabled`) | PF1 («queda deshabilitado») |
+| PF-P10 | el diálogo no dice quién usa el material como referencia (se quita el texto) | PF1 («dice quién la usa») |
+| PF-P11 | `setReference` no muestra el error del servidor (se quita el `toast.error`) | PF1 («el error del servidor sale en un toast») |
+| PF-P12 | la lista del diálogo no excluye a los que ya tienen su propia referencia (quita la condición de `referenceCandidates`) | PF1 («las opciones son exactamente los candidatos de la BD»; con el fino ya apuntando al grueso, el grueso lo ofrecería) |
