@@ -9,6 +9,7 @@ import type {
   MaterialConversionFormulaListResponse,
   MaterialConversionFormulaResponse,
   MaterialKgProfileListResponse,
+  CostReferenceSuggestion,
   MaterialKgProfileResponse,
   MaterialKgProfileUpsert,
   LeadMarketPriceCreate,
@@ -157,6 +158,29 @@ export const sacConfigService = {
       { control_only: controlOnly }
     );
     return response.data;
+  },
+
+  /** Costo de referencia: endpoint propio (el upsert reemplaza el perfil
+   *  entero y la borraria, #103 D4). `null` la quita. */
+  setKgCostReference: async (
+    materialId: string,
+    referenceMaterialId: string | null
+  ): Promise<MaterialKgProfileResponse> => {
+    const response = await apiClient.put<MaterialKgProfileResponse>(
+      `/api/v1/material-kg-profiles/${materialId}/cost-reference`,
+      { reference_material_id: referenceMaterialId }
+    );
+    return response.data;
+  },
+
+  /** Costo de HOY de la referencia del material, para proponerlo en el aumento. */
+  getKgCostReference: async (materialId: string): Promise<CostReferenceSuggestion> => {
+    const response = await apiClient.get<
+      Omit<CostReferenceSuggestion, "cost"> & { cost: number | string | null }
+    >(`/api/v1/material-kg-profiles/${materialId}/cost-reference`);
+    // FastAPI serializa Decimal como string: se coerciona en la frontera.
+    const d = response.data;
+    return { ...d, cost: d.cost == null ? null : num(d.cost) };
   },
 
   upsertKgProfile: async (

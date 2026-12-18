@@ -415,7 +415,10 @@ def _leer(api, org: dict) -> dict:
     s["perfiles_kg"] = unica([
         {"_id": str(p["id"]), "codigo": p.get("material_code"), "mundo": p.get("willard_world"),
          "compra_regular": bool(p.get("compra_regular")), "plomo": p.get("lead_product"),
-         "control": bool(p.get("control_only")), "orden": p.get("form_order")}
+         "control": bool(p.get("control_only")), "orden": p.get("form_order"),
+         # Costo de referencia (plan-sac-costo-referencia D13): por CODIGO del
+         # material, porque los ids se reasignan en el destino.
+         "referencia": p.get("cost_reference_material_code")}
         for p in todas(api, "/material-kg-profiles")], lambda f: f["codigo"], "perfiles kg")
 
     s["formulas"] = unica([
@@ -629,7 +632,7 @@ SECCIONES: list[tuple[str, tuple[str, ...], str]] = [
     ("roles", ("es_sistema", "permisos"), "falla"),
     ("usuarios", ("rol", "cuentas", "recolector"), "falla"),
     ("materiales", ("nombre", "descripcion", "unidad", "categoria", "un", "activo"), "falla"),
-    ("perfiles_kg", ("mundo", "compra_regular", "plomo", "control", "orden"), "falla"),
+    ("perfiles_kg", ("mundo", "compra_regular", "plomo", "control", "orden", "referencia"), "falla"),
     ("formulas", ("tipo", "parametros"), "falla"),
     ("tarifas", ("precio", "unidad", "kg_por_unidad"), "falla"),
     ("retenciones", ("tasa", "base", "activa"), "falla"),
@@ -1243,14 +1246,22 @@ class Aplicador:
 
     # 12 -----------------------------------------------------------------
     def perfiles(self):
-        """En este orden (C9 y #141): quitar la marca de control donde sobra,
-        despues el upsert (los tres campos SIEMPRE: el schema es extra=forbid y
-        uno faltante borraria la marca, #103 D4), despues poner la marca de
-        control. Al reves, el backend rechaza con 422 un material de control
-        con mundo o plomo."""
+        """En este orden (C9, #141 y el costo de referencia): quitar las
+        referencias de costo que sobran o cambian, quitar la marca de control
+        donde sobra, despues el upsert (los tres campos SIEMPRE: el schema es
+        extra=forbid y uno faltante borraria la marca, #103 D4), despues poner la
+        marca de control y al final las referencias deseadas. Al reves, el
+        backend rechaza con 422 un material de control con mundo o plomo, o con
+        una referencia de costo (y marcar uno con referencia)."""
         ids = {m["code"]: m["id"] for m in todas(self.api, "/materials")}
         dest = {p["material_code"]: p for p in todas(self.api, "/material-kg-profiles")}
         perfiles = self.o["perfiles_kg"]
+        for codigo, f in perfiles.items():
+            actual = dest.get(codigo)
+            hoy = actual.get("cost_reference_material_code") if actual else None
+            if hoy and hoy != f.get("referencia"):
+                self._put(f"/material-kg-profiles/{ids[codigo]}/cost-reference",
+                          {"reference_material_id": None}, f"referencia-off-{codigo}")
         for codigo, f in perfiles.items():
             actual = dest.get(codigo)
             if actual and actual.get("control_only") and not f["control"]:
@@ -1269,6 +1280,15 @@ class Aplicador:
             if f["control"] and not (actual and actual.get("control_only")):
                 self._put(f"/material-kg-profiles/{ids[codigo]}/control", {"control_only": True},
                           f"control-on-{codigo}")
+        for codigo, f in perfiles.items():
+            actual = dest.get(codigo)
+            deseada = f.get("referencia")
+            if deseada and (actual.get("cost_reference_material_code") if actual else None) != deseada:
+                if deseada not in ids:
+                    raise SystemExit(
+                        f"{codigo}: su referencia de costo {deseada} no existe en el destino")
+                self._put(f"/material-kg-profiles/{ids[codigo]}/cost-reference",
+                          {"reference_material_id": ids[deseada]}, f"referencia-{codigo}")
 
     # 13 -----------------------------------------------------------------
     def formulas(self):

@@ -52,7 +52,14 @@ SEQUENCES: dict[str, tuple[str, str, str | None]] = {
     "movement_number": ("money_movements", "movement_number", None),
     "adjustment_number": ("inventory_adjustments", "adjustment_number", None),
     "transformation_number": ("material_transformations", "transformation_number", None),
+    # Solo lock (ver LOCK_ONLY): el numero de una remision de despacho lo digita el usuario.
+    "dispatch_remission_number": ("dispatch_remissions", "number", None),
 }
+
+# Secuencias que SOLO serializan (no hay contador que generar): el numero lo escribe una persona
+# y lo unico que hace falta es que dos escrituras simultaneas del mismo numero se esperen.
+# `next_number` las rechaza. Un literal unico y cerrado: una secuencia con generador no entra aqui.
+LOCK_ONLY: frozenset[str] = frozenset({"dispatch_remission_number"})
 
 # Orden canonico de adquisicion dentro de UNA transaccion (D4): documento ->
 # compra -> venta -> movimiento -> ajuste. Un flujo puede tomar un lock de rango
@@ -77,6 +84,9 @@ RANK: dict[str, int] = {
     "movement_number": 30,
     "adjustment_number": 40,
     "transformation_number": 41,
+    # Remision de despacho (Costa): crea o cambia el numero y no numera nada mas en la transaccion;
+    # va despues de los documentos y de la factura de servicio, antes de la compra.
+    "dispatch_remission_number": 17,
 }
 
 assert set(RANK) == set(SEQUENCES), "toda secuencia tiene rango y viceversa"
@@ -170,6 +180,10 @@ def next_number(
     `SEQUENCES` (nunca de la entrada del usuario).
     """
     table, column, partition_col = _check_sequence(sequence)
+    if sequence in LOCK_ONLY:
+        raise ValueError(
+            f"La secuencia '{sequence}' solo serializa: su numero lo digita el usuario y no se genera"
+        )
     if partition_col and not partition:
         raise ValueError(f"La secuencia '{sequence}' se numera por '{partition_col}': falta la particion")
     if partition and not partition_col:

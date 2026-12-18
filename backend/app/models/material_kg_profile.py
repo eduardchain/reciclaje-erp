@@ -93,6 +93,19 @@ class MaterialKgProfile(Base, OrganizationMixin, TimestampMixin):
         comment="Material solo de control: se registra por el consecutivo, sin valor ni efectos",
     )
 
+    # Costo de referencia (plan-sac-costo-referencia v1.1): al entrar a una
+    # transformacion de costo promedio, este material toma el promedio VIVO del
+    # material de referencia (PLO-RET-F <- PLO-RET). NULL = sin referencia (todas
+    # las filas de hoy). Se escribe SOLO por PUT /material-kg-profiles/{id}/cost-reference:
+    # el upsert del perfil no la conoce, asi que no la puede borrar (#103 D4).
+    cost_reference_material_id: Mapped[Optional[UUID]] = mapped_column(
+        GUID(),
+        ForeignKey("materials.id"),
+        nullable=True,
+        index=True,
+        comment="Material cuyo costo promedio vivo toma este material al entrar a una transformacion",
+    )
+
     created_by: Mapped[Optional[UUID]] = mapped_column(
         GUID(), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -125,6 +138,9 @@ class MaterialKgProfile(Base, OrganizationMixin, TimestampMixin):
 
     # --- Relationships ---
     material: Mapped["Material"] = relationship("Material", foreign_keys=[material_id])
+    cost_reference_material: Mapped[Optional["Material"]] = relationship(
+        "Material", foreign_keys=[cost_reference_material_id]
+    )
 
     def __repr__(self) -> str:
         return (

@@ -159,6 +159,10 @@ export interface TransformationLineResponse {
   quantity: number;
   unit_cost: number;
   total_cost: number;
+  /** Si el costo de la linea salio del promedio vivo de otro material (SAC,
+   *  plan-sac-costo-referencia). null/ausente en todo lo demas. */
+  cost_reference_material_id?: string | null;
+  cost_reference_material_code?: string | null;
 }
 
 export interface MaterialTransformationResponse extends BaseEntity {

@@ -13,8 +13,12 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { EmptyState } from "@/components/shared/EmptyState";
+import { SearchInput } from "@/components/shared/SearchInput";
+import { DateRangePicker } from "@/components/shared/DateRangePicker";
+import { ResponsiveFilterBar } from "@/components/shared/ResponsiveFilterBar";
 import { PermissionGate } from "@/components/auth/PermissionGate";
 import { useTransfers } from "@/hooks/useTransfers";
+import { useScrollRestoration, saveScroll } from "@/hooks/useScrollRestoration";
 import { formatDate, formatWeight } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
 import {
@@ -61,31 +65,82 @@ const TABS: { value: string; label: string }[] = [
 export default function TransfersPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  // Pestana, busqueda y fechas viven SOLO en la URL (#50/#57): sin estado local.
   const tab = searchParams.get("tab") ?? "all";
+  // `qRaw` es lo que hay en la URL TAL CUAL (con los espacios tecleados) y es el
+  // `value` del buscador; `q` es el termino que va a la API (el servidor tambien
+  // hace strip). Si se recortara al ESCRIBIR, «juan » + pausa + «mina» perderia el
+  // espacio: la URL pasa a `q=juan`, el valor cambia y el buscador sincroniza su
+  // texto local con el recortado → «juanmina» (N3 de QA 1).
+  const qRaw = searchParams.get("q") ?? "";
+  const q = qRaw.trim();
+  const dateFrom = searchParams.get("date_from") ?? "";
+  const dateTo = searchParams.get("date_to") ?? "";
+  const hasFilters = Boolean(q || dateFrom || dateTo);
 
+  // Sin rango por defecto (O1): las fechas empiezan vacias y la lista se ve como
+  // siempre; un traslado despachado el mes pasado y por recibir no desaparece.
   const filters = useMemo(
     () => ({
       status: tab === "all" ? undefined : tab,
+      search: q || undefined,
+      date_from: dateFrom || undefined,
+      date_to: dateTo || undefined,
       sort: tab === "dispatched" ? ("oldest" as const) : ("newest" as const),
       limit: 200,
     }),
-    [tab]
+    [tab, q, dateFrom, dateTo]
   );
   const { data, isLoading } = useTransfers(filters);
+  // El hook de scroll va ANTES de cualquier return condicional (#93 bloqueante a)
+  useScrollRestoration(!isLoading);
   const items = data?.items ?? [];
+  const total = data?.total ?? 0;
   const pendingCount = data?.pending_receipt_count ?? 0;
 
-  const setTab = (value: string) => {
+  // La pestana se escribe con `push` (como siempre). La busqueda y las fechas
+  // con `replace`: teclear no llena el historial y «volver» sale de la lista.
+  const setParam = (key: string, value: string, replace = false) =>
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        // «all» es el valor por defecto SOLO de la pestana: un texto buscado «all» no se borra.
+        if (!value || (key === "tab" && value === "all")) next.delete(key);
+        else next.set(key, value);
+        return next;
+      },
+      { replace }
+    );
+  const setTab = (value: string) => setParam("tab", value);
+
+  // El atajo «Por recibir: N» abre la bandeja ENTERA: quita la busqueda y las
+  // fechas (el contador es de toda la organizacion y no mira ningun filtro).
+  const openPending = () =>
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
-      if (value === "all") next.delete("tab");
-      else next.set("tab", value);
+      next.set("tab", "dispatched");
+      next.delete("q");
+      next.delete("date_from");
+      next.delete("date_to");
       return next;
     });
-  };
 
-  const goDetail = (t: TransferResponse) =>
+  const clearFilters = () =>
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("q");
+        next.delete("date_from");
+        next.delete("date_to");
+        return next;
+      },
+      { replace: true }
+    );
+
+  const goDetail = (t: TransferResponse) => {
+    saveScroll(window.location.pathname + window.location.search);
     navigate(ROUTES.TRANSFER_DETAIL.replace(":id", t.id));
+  };
 
   return (
     <div>
@@ -98,7 +153,7 @@ export default function TransfersPage() {
             <Button
               variant="outline"
               className="border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 w-full sm:w-auto"
-              onClick={() => setTab("dispatched")}
+              onClick={openPending}
             >
               Por recibir: {pendingCount}
             </Button>
@@ -123,6 +178,30 @@ export default function TransfersPage() {
         </Tabs>
       </div>
 
+      {/* La barra queda FUERA del bloque de carga: si se desmontara al cargar,
+          el campo perderia el foco a cada letra (#163 A). */}
+      <ResponsiveFilterBar className="mb-4">
+        <SearchInput
+          value={qRaw}
+          onChange={(v) => setParam("q", v.trim() ? v : "", true)}
+          placeholder="Remisión, # de traslado, material o bodega…"
+          // `placeholder:text-sm`: en movil la fuente del campo es mayor y el placeholder
+          // largo se cortaba a 390 (336 px de texto en 316 utiles): se pinta a 14 px como en escritorio.
+          className="w-full sm:w-96 [&_input]:placeholder:text-sm"
+        />
+        <DateRangePicker
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={(v) => setParam("date_from", v, true)}
+          onDateToChange={(v) => setParam("date_to", v, true)}
+        />
+        {hasFilters && (
+          <Button variant="ghost" className="w-full sm:w-auto" onClick={clearFilters}>
+            Limpiar
+          </Button>
+        )}
+      </ResponsiveFilterBar>
+
       {isLoading ? (
         <p className="text-sm text-slate-500 py-8 text-center">Cargando…</p>
       ) : items.length === 0 ? (
@@ -130,13 +209,21 @@ export default function TransfersPage() {
           icon={<TruckIcon className="w-10 h-10 text-slate-300" />}
           title="Sin traslados"
           description={
-            tab === "dispatched"
-              ? "No hay traslados pendientes de recepción."
-              : "Registra un despacho para iniciar un traslado."
+            hasFilters
+              ? "Nada coincide con la búsqueda o el rango de fechas."
+              : tab === "dispatched"
+                ? "No hay traslados pendientes de recepción."
+                : "Registra un despacho para iniciar un traslado."
           }
         />
       ) : (
         <>
+          {/* Aviso de corte (#108): la lista pide 200 y no debe cortar en silencio. */}
+          {total > items.length && (
+            <p className="mb-2 text-sm text-amber-700">
+              Mostrando {items.length} de {total} traslados: afine la búsqueda o el rango.
+            </p>
+          )}
           {/* Desktop */}
           <div className="hidden md:block bg-white border rounded-lg">
             <Table>

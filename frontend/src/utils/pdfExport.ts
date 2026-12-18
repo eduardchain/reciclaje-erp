@@ -17,6 +17,10 @@ export interface AccountStatementExportData {
   totalDebit: number;
   totalCredit: number;
   openingBalance: number;
+  /** Saldo del tercero al cierre de «Hasta» (opcional). Con él, el resumen dice «Saldo al dd/mm/aaaa» y el de hoy va debajo. */
+  balanceAtDateTo?: number | null;
+  /** Texto del filtro por descripción (opcional). Con él no se imprime el saldo corrido ni el de apertura. */
+  descriptionFilter?: string;
   viewMode?: "financial" | "operations";
   movements: Array<{
     movement_number: string | number;
@@ -696,6 +700,12 @@ export function exportAccountStatementPDF(
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   let y = 20;
+  // Filtro por descripción: con él faltan los demás movimientos, así que no hay saldo corrido ni de apertura.
+  const isFiltered = !!data.descriptionFilter;
+  // «Hasta» puesto: el saldo del resumen es el de esa fecha y el de hoy va debajo.
+  const cutBalance = data.dateTo && data.balanceAtDateTo != null ? data.balanceAtDateTo : null;
+  const balanceLabel = cutBalance != null ? `Saldo al ${formatDate(data.dateTo!)}:` : "Saldo Actual:";
+  const balanceValue = cutBalance != null ? cutBalance : data.currentBalance;
 
   // Negativos en parentesis (convencion contable, consistente con Balance Detallado)
   const fmtBal = (value: number) => value < 0 ? `(${formatCurrency(Math.abs(value))})` : formatCurrency(value);
@@ -742,6 +752,14 @@ export function exportAccountStatementPDF(
   }
   y += isMobile ? 7 : 6;
 
+  if (isFiltered) {
+    const nFiltered = data.movements.length;
+    const filtroText = `Filtro: descripción contiene «${data.descriptionFilter}» (${nFiltered} ${nFiltered === 1 ? "movimiento" : "movimientos"})`;
+    doc.setFontSize(isMobile ? 11 : 10);
+    doc.text(ellipsis(filtroText, pageWidth - 28), 14, y);
+    y += isMobile ? 7 : 6;
+  }
+
   // Linea separadora
   doc.setDrawColor(200);
   doc.line(14, y, pageWidth - 14, y);
@@ -752,10 +770,17 @@ export function exportAccountStatementPDF(
   if (isMobile) {
     // Mobile: 3 lineas (cada total propia linea) para no sacrificar legibilidad
     doc.setFont("helvetica", "bold");
-    doc.text("Saldo Actual:", 14, y);
+    doc.text(balanceLabel, 14, y);
     doc.setFont("helvetica", "normal");
-    doc.text(fmtBal(data.currentBalance), pageWidth - 14, y, { align: "right" });
+    doc.text(fmtBal(balanceValue), pageWidth - 14, y, { align: "right" });
     y += 6.5;
+    if (cutBalance != null) {
+      doc.setFont("helvetica", "bold");
+      doc.text("Saldo de hoy:", 14, y);
+      doc.setFont("helvetica", "normal");
+      doc.text(fmtBal(data.currentBalance), pageWidth - 14, y, { align: "right" });
+      y += 6.5;
+    }
     doc.setFont("helvetica", "bold");
     doc.text("Total Debe:", 14, y);
     doc.setFont("helvetica", "normal");
@@ -769,9 +794,9 @@ export function exportAccountStatementPDF(
   } else {
     const colWidth = (pageWidth - 28) / 3;
     doc.setFont("helvetica", "bold");
-    doc.text("Saldo Actual:", 14, y);
+    doc.text(balanceLabel, 14, y);
     doc.setFont("helvetica", "normal");
-    doc.text(fmtBal(data.currentBalance), 50, y);
+    doc.text(fmtBal(balanceValue), cutBalance != null ? 62 : 50, y);
 
     doc.setFont("helvetica", "bold");
     doc.text("Total Debe:", 14 + colWidth, y);
@@ -782,6 +807,13 @@ export function exportAccountStatementPDF(
     doc.text("Total Haber:", 14 + colWidth * 2, y);
     doc.setFont("helvetica", "normal");
     doc.text(formatCurrency(data.totalCredit), 14 + colWidth * 2 + 36, y);
+    if (cutBalance != null) {
+      y += 6;
+      doc.setFont("helvetica", "bold");
+      doc.text("Saldo de hoy:", 14, y);
+      doc.setFont("helvetica", "normal");
+      doc.text(fmtBal(data.currentBalance), 62, y);
+    }
     y += 10;
   }
 
@@ -794,7 +826,7 @@ export function exportAccountStatementPDF(
       if (m.parent_source_id) lastByGroup.set(m.parent_source_id, i);
     });
 
-    if (data.dateFrom) {
+    if (data.dateFrom && !isFiltered) {
       doc.setFontSize(11);
       doc.setFont("helvetica", "italic");
       doc.text("Saldo de apertura", 14, y);
@@ -938,13 +970,13 @@ export function exportAccountStatementPDF(
     doc.text("Dif $", colO.difPeso, y, { align: "right" });
     doc.text("Debito", colO.debit, y, { align: "right" });
     doc.text("Credito", colO.credit, y, { align: "right" });
-    doc.text("Saldo", pageWidth - 14, y, { align: "right" });
+    if (!isFiltered) doc.text("Saldo", pageWidth - 14, y, { align: "right" });
     y += 8;
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9);
 
-    if (data.dateFrom) {
+    if (data.dateFrom && !isFiltered) {
       doc.setFont("helvetica", "italic");
       doc.text("Saldo de apertura", colO.date, y);
       doc.setFont("helvetica", "normal");
@@ -1000,13 +1032,13 @@ export function exportAccountStatementPDF(
     doc.text("Descripcion", colX.desc, y);
     doc.text("Debe", colX.debit, y, { align: "right" });
     doc.text("Haber", colX.credit, y, { align: "right" });
-    doc.text("Saldo", pageWidth - 14, y, { align: "right" });
+    if (!isFiltered) doc.text("Saldo", pageWidth - 14, y, { align: "right" });
     y += 8;
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(10);
 
-    if (data.dateFrom) {
+    if (data.dateFrom && !isFiltered) {
       doc.setFont("helvetica", "italic");
       doc.text("Saldo de apertura", colX.date, y);
       doc.setFont("helvetica", "normal");

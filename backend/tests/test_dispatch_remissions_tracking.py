@@ -555,9 +555,10 @@ class TestPermisos:
 
 class TestFiltrosYPaginacion:
     def _escenario(self, client, org_headers, dest, dest2, wh, mat, osleido, jorge, sidoc):
-        # mas nueva primero en la lista: T9A (sin documento), T9B (registrado), T9C (liquidado)
-        a = _remission(client, org_headers, dest, "T9A", [_line(osleido, mat, received_kg="100")], days_ago=0)
-        b = _remission(client, org_headers, dest, "T9B", [
+        # la lista va por consecutivo descendente (el numero mas alto primero), asi que el numero sube con la
+        # fecha: 9003 (sin documento, hoy), 9002 (registrado, hace 1 dia), 9001 (liquidado, hace 5 dias)
+        a = _remission(client, org_headers, dest, "9003", [_line(osleido, mat, received_kg="100")], days_ago=0)
+        b = _remission(client, org_headers, dest, "9002", [
             _line(osleido, mat, received_kg="200"), _line(jorge, mat, received_kg="300"),
         ], days_ago=1)
         # Osleido: pasa mano cancelado; Jorge: vivo registrado. Una regla «la remision tiene un pasa mano
@@ -566,7 +567,7 @@ class TestFiltrosYPaginacion:
         assert client.patch(f"{DOUBLE_ENTRIES}/{cancelado['id']}/cancel", headers=org_headers).status_code == 200
         _de_from_remission(client, org_headers, b["id"], jorge, sidoc, mat, quantity="300", sale="1000")
         sale = _sale(client, org_headers, wh, sidoc, [(mat, "50", "2000")])
-        _remission(client, org_headers, dest2, "T9C", [_bodega(mat, dispatched_kg="50")], sale_id=sale["id"],
+        _remission(client, org_headers, dest2, "9001", [_bodega(mat, dispatched_kg="50")], sale_id=sale["id"],
                    days_ago=5)
         r = client.patch(f"{SALES}/{sale['id']}/liquidate", headers=org_headers, json={})
         assert r.status_code == 200, r.text
@@ -578,18 +579,18 @@ class TestFiltrosYPaginacion:
         self._escenario(client, org_headers, dest, dest2, wh, mat, osleido, jorge, sidoc)
         todo = _tracking(client, org_headers)
         assert todo["total"] == 4 == len(todo["items"])
-        assert [i["remission_label"] for i in todo["items"]] == ["CHA T9A", "CHA T9B", "CHA T9B", "CHA T9C"]
+        assert [i["remission_label"] for i in todo["items"]] == ["CHA 9003", "CHA 9002", "CHA 9002", "CHA 9001"]
 
         # C4: el filtro de estado se aplica ANTES de paginar; la unica registrada esta en la pagina 1
         reg = _tracking(client, org_headers, document_status="registered", limit=1)
         assert reg["total"] == 1
-        assert [(i["remission_label"], i["supplier_name"]) for i in reg["items"]] == [("CHA T9B", "Jorge Malagon")]
+        assert [(i["remission_label"], i["supplier_name"]) for i in reg["items"]] == [("CHA 9002", "Jorge Malagon")]
         sin_doc = _tracking(client, org_headers, document_status="none")
         assert sorted((i["remission_label"], i["supplier_name"]) for i in sin_doc["items"]) == [
-            ("CHA T9A", "Osleido"), ("CHA T9B", "Osleido"),
+            ("CHA 9002", "Osleido"), ("CHA 9003", "Osleido"),
         ]
         liq = _tracking(client, org_headers, document_status="liquidated")
-        assert [i["remission_label"] for i in liq["items"]] == ["CHA T9C"]
+        assert [i["remission_label"] for i in liq["items"]] == ["CHA 9001"]
 
         # paginacion: total igual al conteo sin paginar; facturados iguales en la pagina 1 y en la 2 (N1)
         p1 = _tracking(client, org_headers, skip=0, limit=2)
@@ -602,14 +603,14 @@ class TestFiltrosYPaginacion:
 
         # los demas filtros
         assert [i["remission_label"] for i in _tracking(client, org_headers, destination_id=dest2["id"])["items"]] \
-            == ["CHA T9C"]
+            == ["CHA 9001"]
         assert {i["source"] for i in _tracking(client, org_headers, origin="bodega")["items"]} == {"bodega"}
         assert _tracking(client, org_headers, origin="proveedor")["total"] == 3
         jor = _tracking(client, org_headers, supplier_id=str(jorge.id))
-        assert [i["supplier_name"] for i in jor["items"]] == ["Jorge Malagon"]       # solo su renglon de T9B
+        assert [i["supplier_name"] for i in jor["items"]] == ["Jorge Malagon"]       # solo su renglon de 9002
         hoy = str(business_today())
         assert [i["remission_label"] for i in _tracking(client, org_headers, date_from=hoy, date_to=hoy)["items"]] \
-            == ["CHA T9A"]
+            == ["CHA 9003"]
         hace = str(business_today() - timedelta(days=5))
         assert _tracking(client, org_headers, date_to=hace)["total"] == 1
         nada = _tracking(client, org_headers, supplier_id=str(uuid4()))

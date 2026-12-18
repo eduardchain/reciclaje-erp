@@ -9,7 +9,11 @@ from sqlalchemy.orm import Session
 
 from app.models.material import Material
 from app.models.material_kg_profile import MaterialKgProfile
+from app.services import cost_reference
 from app.schemas.material_kg_profile import (
+    CostReferenceMaterial,
+    CostReferenceSuggestion,
+    CostReferenceUpdate,
     MaterialControlUpdate,
     MaterialFormOrderUpdate,
     MaterialKgProfileResponse,
@@ -60,7 +64,7 @@ class MaterialKgProfileService:
 
         db.commit()
         db.refresh(profile)
-        return self._enrich(profile, material)
+        return self._enrich(profile, material, self._reference_map(db, [profile]))
 
     def set_control(
         self,
@@ -89,6 +93,11 @@ class MaterialKgProfileService:
                 material, profile.willard_world, profile.lead_product,
                 "mark",
             )
+        if obj_in.control_only:
+            # Simetria con el costo de referencia (C4, #112 D4d): un material de
+            # control no lleva valor, asi que ni toma el costo de otro ni se lo
+            # presta a otro. El guard de fijar la referencia exige lo mismo.
+            self._reject_reference_conflict(db, organization_id, material, profile)
         if profile is None:
             profile = MaterialKgProfile(
                 organization_id=organization_id,
@@ -99,7 +108,109 @@ class MaterialKgProfileService:
         profile.control_only = obj_in.control_only
         db.commit()
         db.refresh(profile)
-        return self._enrich(profile, material)
+        return self._enrich(profile, material, self._reference_map(db, [profile]))
+
+    @staticmethod
+    def _reject_reference_conflict(
+        db: Session,
+        organization_id: UUID,
+        material: Material,
+        profile: Optional[MaterialKgProfile],
+    ) -> None:
+        """`set_control(mark)` da 422 si el material tiene una referencia de
+        costo o es la referencia de otro (plan-sac-costo-referencia C4)."""
+        found = []
+        if profile is not None and profile.cost_reference_material_id is not None:
+            ref = db.get(Material, profile.cost_reference_material_id)
+            found.append(
+                f"toma el costo de {ref.code if ref else 'otro material'}"
+            )
+        used_by = cost_reference.referenced_by(db, organization_id, material.id)
+        if used_by:
+            found.append(f"es la referencia de costo de {', '.join(used_by)}")
+        if found:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"{material.code} no puede ser solo de control: "
+                    + " y ".join(found)
+                    + ". Quite primero la referencia de costo"
+                ),
+            )
+
+    def set_cost_reference(
+        self,
+        db: Session,
+        material_id: UUID,
+        organization_id: UUID,
+        obj_in: CostReferenceUpdate,
+        user_id: UUID,
+    ) -> MaterialKgProfileResponse:
+        """Fija o quita el material de referencia del costo (D2/D3). Endpoint
+        propio: el upsert reemplaza el perfil entero y una columna nueva con
+        default ahi se borraria en silencio (#103 D4). Si el material no tiene
+        perfil, nace con los defaults. Marcar no reescribe nada del pasado."""
+        material = self._get_material(db, material_id, organization_id)
+        profile = db.execute(
+            select(MaterialKgProfile).where(
+                MaterialKgProfile.organization_id == organization_id,
+                MaterialKgProfile.material_id == material_id,
+            )
+        ).scalar_one_or_none()
+        if obj_in.reference_material_id is not None:
+            cost_reference.validate_reference(
+                db, organization_id, material, obj_in.reference_material_id
+            )
+        if profile is None:
+            if obj_in.reference_material_id is None:
+                # Nada que quitar y nada que crear.
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="El material no tiene clasificacion Willard",
+                )
+            profile = MaterialKgProfile(
+                organization_id=organization_id,
+                material_id=material_id,
+                created_by=user_id,
+            )
+            db.add(profile)
+        profile.cost_reference_material_id = obj_in.reference_material_id
+        db.commit()
+        db.refresh(profile)
+        return self._enrich(profile, material, self._reference_map(db, [profile]))
+
+    def cost_reference_suggestion(
+        self, db: Session, material_id: UUID, organization_id: UUID
+    ) -> CostReferenceSuggestion:
+        """Costo de HOY de la referencia del material, para que la pantalla del
+        aumento lo proponga (D7). Misma `resolve` que usa la transformacion:
+        una sola fuente del numero."""
+        material = self._get_material(db, material_id, organization_id)
+        resolution = cost_reference.resolve(db, organization_id, material)
+        if not resolution.configured:
+            return CostReferenceSuggestion()
+        if resolution.usable:
+            ref = resolution.reference
+            return CostReferenceSuggestion(
+                reference=CostReferenceMaterial(id=ref.id, code=ref.code, name=ref.name),
+                cost=resolution.cost,
+            )
+        profile = db.execute(
+            select(MaterialKgProfile).where(
+                MaterialKgProfile.organization_id == organization_id,
+                MaterialKgProfile.material_id == material_id,
+            )
+        ).scalar_one()
+        ref = db.get(Material, profile.cost_reference_material_id)
+        return CostReferenceSuggestion(
+            reference=(
+                CostReferenceMaterial(id=ref.id, code=ref.code, name=ref.name)
+                if ref is not None
+                else None
+            ),
+            cost=None,
+            reason=resolution.warning,
+        )
 
     @staticmethod
     def _reject_control_conflict(
@@ -145,7 +256,7 @@ class MaterialKgProfileService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="El material no tiene clasificacion Willard",
             )
-        return self._enrich(profile, material)
+        return self._enrich(profile, material, self._reference_map(db, [profile]))
 
     def list(
         self,
@@ -164,7 +275,9 @@ class MaterialKgProfileService:
         if willard_world is not None:
             query = query.where(MaterialKgProfile.willard_world == willard_world)
         query = query.order_by(Material.code)
-        return [self._enrich(row[0], row[1]) for row in db.execute(query).all()]
+        rows = db.execute(query).all()
+        refs = self._reference_map(db, [row[0] for row in rows])
+        return [self._enrich(row[0], row[1], refs) for row in rows]
 
     def set_form_order(
         self,
@@ -243,8 +356,26 @@ class MaterialKgProfileService:
         return material
 
     @staticmethod
+    def _reference_map(db: Session, profiles: List[MaterialKgProfile]) -> dict:
+        """Los materiales de referencia de `profiles`, en UNA consulta; cero
+        consultas si ningun perfil tiene referencia (C6, T18)."""
+        ids = {
+            p.cost_reference_material_id
+            for p in profiles
+            if p.cost_reference_material_id is not None
+        }
+        if not ids:
+            return {}
+        return {
+            m.id: m
+            for m in db.execute(select(Material).where(Material.id.in_(ids))).scalars().all()
+        }
+
+    @staticmethod
     def _enrich(
-        profile: MaterialKgProfile, material: Optional[Material]
+        profile: MaterialKgProfile,
+        material: Optional[Material],
+        refs: Optional[dict] = None,
     ) -> MaterialKgProfileResponse:
         resp = MaterialKgProfileResponse.model_validate(profile)
         if material is not None:
@@ -252,6 +383,11 @@ class MaterialKgProfileService:
             resp.material_name = material.name
             resp.material_unit = material.default_unit or "kg"
             resp.material_is_active = material.is_active
+        ref = (refs or {}).get(profile.cost_reference_material_id)
+        if ref is not None:
+            resp.cost_reference_material_code = ref.code
+            resp.cost_reference_material_name = ref.name
+            resp.cost_reference_material_is_active = ref.is_active
         return resp
 
 

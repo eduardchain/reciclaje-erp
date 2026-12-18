@@ -34,6 +34,7 @@ from app.schemas.material_transformation import MaterialTransformationCreate
 
 
 from app.services.inventory_costing import incorporate_into_pool, remove_from_pool
+from app.services import cost_reference
 from app.services.material_cost_history import material_cost_history_service
 from app.utils.dates import business_today
 
@@ -181,13 +182,25 @@ class CRUDMaterialTransformation:
 
         line_costs = []
         value_difference = Decimal("0")
+        # Indice de linea -> material de la referencia, solo para las lineas cuyo
+        # costo salio del promedio VIVO de otro material (plan-sac-costo-referencia).
+        reference_used: dict[int, Material] = {}
 
         if data.cost_distribution == "average_cost":
-            # Usar costo promedio del material DESTINO
+            # Usar costo promedio del material DESTINO. Si el destino tiene un
+            # material de referencia (perfil kg, SAC), el costo es el promedio VIVO
+            # de la referencia al registrar — aunque el documento tenga fecha atras —
+            # y se lee ACA, antes de aplicar cualquier efecto del documento (T10).
             total_dest_value = Decimal("0")
-            for line_data in data.lines:
+            for idx, line_data in enumerate(data.lines):
                 dest_material = self._validate_material(db, line_data.destination_material_id, organization_id)
                 unit_cost = dest_material.current_average_cost or Decimal("0")
+                resolution = cost_reference.resolve(db, organization_id, dest_material)
+                if resolution.usable:
+                    unit_cost = resolution.cost
+                    reference_used[idx] = resolution.reference
+                elif resolution.warning:
+                    warnings.append(resolution.warning)
                 line_total = line_data.quantity * unit_cost
                 total_dest_value += line_total
                 line_costs.append((unit_cost, line_total))
@@ -263,6 +276,9 @@ class CRUDMaterialTransformation:
                 quantity=line_data.quantity,
                 unit_cost=unit_cost,
                 total_cost=total_cost,
+                cost_reference_material_id=(
+                    reference_used[i].id if i in reference_used else None
+                ),
             )
             db.add(line)
             created_lines.append(line)
@@ -325,6 +341,18 @@ class CRUDMaterialTransformation:
             )
             dest_material.current_average_cost = new_avg
             created_lines[i].cost_adjustment = cost_adjustment
+            if i in reference_used:
+                hole_warning = cost_reference.hole_warning(
+                    material=dest_material,
+                    reference=reference_used[i],
+                    old_liquidated=old_liquidated,
+                    quantity=line_data.quantity,
+                    old_avg=old_cost,
+                    new_avg=new_avg,
+                    cost_adjustment=cost_adjustment,
+                )
+                if hole_warning:
+                    warnings.append(hole_warning)
 
             dest_material.current_stock_liquidated += line_data.quantity
             dest_material.current_stock += line_data.quantity

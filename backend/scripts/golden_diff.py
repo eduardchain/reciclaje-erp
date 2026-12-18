@@ -10,6 +10,11 @@ Diffs esperados (aditivos, documentados):
   - balance_detailed / balance_detailed_asof: ganan la seccion tax_advances
     vacia (CC-013). Las CUATRO son el control positivo del ciclo: si no
     aparecen, los dos puertos corrieron el mismo codigo.
+  - tp_statement / tp_statement_busy: ganan `statement.balance_at_date_to` (filtro del
+    estado de cuenta). Las capturas SI mandan `date_to`, asi que la clave llega con un
+    NUMERO, no con None; se perdona SOLO si es igual al `balance_after` de la ultima fila
+    de la misma captura (o a `opening_balance` si la ventana no trae filas), que es su
+    invariante por construccion. Ver `_balance_al_corte_esperado`.
 Cualquier otra diferencia = FALLO del golden.
 """
 import json
@@ -74,7 +79,39 @@ ALLOWED_ADDED = {
 }
 
 
-def classify(capture_name: str) -> dict:
+class _NoVerificable:
+    """Valor esperado que nunca es igual a nada: la captura no permite comprobar la clave."""
+
+    def __eq__(self, other):
+        return False
+
+    def __repr__(self):
+        return "<no verificable: la ventana esta paginada>"
+
+
+def _balance_al_corte_esperado(after):
+    """Valor que debe traer `balance_at_date_to` en una captura del estado de cuenta.
+
+    El saldo al corte es, por construccion, el saldo corrido tras el ultimo evento de la
+    ventana: igual al `balance_after` de la ultima fila (o a `opening_balance` si la
+    ventana no trae filas, porque entonces el saldo al corte es el de apertura). Con la
+    ventana paginada (`total` mayor que las filas que llegaron) la ultima fila no es la
+    ultima de la ventana y no se puede comprobar: se devuelve un valor que nunca coincide,
+    asi el golden grita en vez de perdonar un numero que no pudo verificar.
+    """
+    st = (after or {}).get("statement") or {}
+    items = st.get("items") or []
+    total = st.get("total")
+    if total is not None and total != len(items):
+        return _NoVerificable()
+    if items:
+        return items[-1].get("balance_after")
+    return st.get("opening_balance")
+
+
+def classify(capture_name: str, after=None) -> dict:
+    if capture_name.startswith("tp_statement"):
+        return {"balance_at_date_to": _balance_al_corte_esperado(after)}
     if capture_name.startswith("pnl_"):
         return ALLOWED_ADDED["pnl"]
     if capture_name in ("warehouses", "money_accounts", "money_movements",
@@ -172,9 +209,9 @@ def main() -> None:
         if f.name not in after_names:
             continue
         capture = f.stem.split("__", 1)[1]
-        allowed = classify(capture)
         b = json.loads(f.read_text())
         a = json.loads((after_dir / f.name).read_text())
+        allowed = classify(capture, a)
         real: list[str] = []
         expected: list[str] = []
         diff(b, a, "", allowed, real, expected)

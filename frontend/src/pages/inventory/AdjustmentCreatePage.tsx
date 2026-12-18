@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -11,8 +11,11 @@ import { PageHeader } from "@/components/shared/PageHeader";
 import { EntitySelect } from "@/components/shared/EntitySelect";
 import { useCreateAdjustment } from "@/hooks/useInventory";
 import { useMaterials, useWarehouses } from "@/hooks/useMasterData";
+import { useKgCostReference } from "@/hooks/useSacConfig";
+import { useOrgSettings } from "@/hooks/useOrgSettings";
 import { MoneyInput } from "@/components/shared/MoneyInput";
-import { toLocalDateInput } from "@/utils/formatters";
+import { PriceSuggestion } from "@/components/shared/PriceSuggestion";
+import { formatCurrency, toLocalDateInput } from "@/utils/formatters";
 import { ROUTES } from "@/utils/constants";
 
 type AdjType = "increase" | "decrease" | "recount" | "zero_out";
@@ -50,10 +53,45 @@ export default function AdjustmentCreatePage() {
   const [reason, setReason] = useState("");
   const [notes, setNotes] = useState("");
 
+  // Costo de referencia (plan-sac-costo-referencia D7): si el material toma el costo
+  // de otro (PLO-RET-F <- PLO-RET), la pantalla PROPONE el costo de hoy de la
+  // referencia en el aumento y el usuario lo confirma o lo cambia. El servidor no
+  // cambia: el costo de un aumento vale lo que el usuario diga. Sin la bandera de
+  // SAC no sale ni una request (las otras orgs quedan byte a byte iguales).
+  const { flagEnabled } = useOrgSettings();
+  const kgEnabled = flagEnabled("kg_ledger_enabled");
+  const { data: refSuggestion } = useKgCostReference(
+    materialId || undefined,
+    kgEnabled && adjType === "increase"
+  );
+  // Pesos enteros, como el campo (MoneyInput sin decimales).
+  const suggestedCost =
+    refSuggestion?.reference && refSuggestion.cost ? Math.round(refSuggestion.cost) : null;
+  const [costTouched, setCostTouched] = useState(false);
+  const autoFilled = useRef(false);
+  useEffect(() => {
+    setCostTouched(false);
+  }, [materialId]);
+  useEffect(() => {
+    if (adjType !== "increase") return;
+    if (suggestedCost !== null) {
+      if (!costTouched) {
+        setUnitCost(suggestedCost);
+        autoFilled.current = true;
+      }
+    } else if (autoFilled.current && !costTouched) {
+      // El material cambio a uno sin referencia: no dejar el costo del anterior.
+      setUnitCost(0);
+      autoFilled.current = false;
+    }
+  }, [suggestedCost, costTouched, adjType]);
+
   const handleTypeChange = (v: string) => {
     setAdjType(v as AdjType);
     setQuantity(0);
     setUnitCost(0);
+    setCostTouched(false);
+    autoFilled.current = false;
     setCountedQuantity(0);
   };
 
@@ -132,7 +170,24 @@ export default function AdjustmentCreatePage() {
             {adjType === "increase" && (
               <div>
                 <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Costo Unitario *</Label>
-                <MoneyInput value={unitCost} onChange={setUnitCost} placeholder="0" />
+                <MoneyInput
+                  value={unitCost}
+                  onChange={(v) => {
+                    setUnitCost(v);
+                    setCostTouched(true);
+                  }}
+                  placeholder="0"
+                />
+                {suggestedCost !== null && refSuggestion?.reference && (
+                  <PriceSuggestion
+                    suggestedPrice={suggestedCost}
+                    label={`Sugerido: ${formatCurrency(suggestedCost)} (costo de ${refSuggestion.reference.code} hoy)`}
+                    onApply={(price) => {
+                      setUnitCost(price);
+                      setCostTouched(false);
+                    }}
+                  />
+                )}
               </div>
             )}
 

@@ -57,6 +57,7 @@ from app.services.remission_book import remission_key, remission_order
 from app.services.retention_entities import normalize_entity_name
 from app.services.sale import crud_sale as sale_service
 from app.services.third_party import third_party as third_party_service
+from app.utils.advisory_locks import lock_sequence
 from app.utils.dates import business_today
 
 LIVE_SALE_INDEX = "uq_dispatch_remissions_live_sale"
@@ -64,6 +65,11 @@ LINK_UNIQUE = "uq_dispatch_remission_double_entries_entry"
 EXEMPT_LIVE_INDEX = "uq_dispatch_remission_exempt_sales_live"
 # «Ventas sin remision»: las liquidadas de estos ultimos dias (las registradas, todas).
 PENDING_LIQUIDATED_DAYS = 30
+# Una remision se puede fechar hasta este numero de dias despues de hoy (pedido de Gustavo, 18-dic).
+MAX_FUTURE_DAYS = 30
+# Secuencia de SOLO lock (utils/advisory_locks.py): serializa las altas y los cambios de numero
+# de una organizacion para que dos escrituras simultaneas no dejen el mismo numero.
+NUMBER_LOCK = "dispatch_remission_number"
 # Candidatas a amarrar: dobles partidas a estos dias de la fecha de la remision.
 CANDIDATE_WINDOW_DAYS = 15
 CANDIDATE_LIMIT = 50
@@ -560,19 +566,17 @@ class DispatchRemissionService:
             filters.append(DispatchRemission.date <= _day_end(date_to))
 
         total = db.execute(select(func.count()).select_from(DispatchRemission).where(*filters)).scalar_one()
-        order = [DispatchRemission.date.desc()] + remission_order(
-            DispatchRemission.number, desc=True,
-            tiebreak=[DispatchRemission.created_at.desc(), DispatchRemission.id],
-        )
         rows = db.execute(
-            self._query(organization_id).where(*filters).order_by(*order).offset(skip).limit(limit)
+            self._query(organization_id).where(*filters).order_by(*self._consecutive_order())
+            .offset(skip).limit(limit)
         ).scalars().all()
         return list(rows), total
 
     def create(
         self, db: Session, obj_in: RemissionCreate, organization_id: UUID, user_id: UUID
     ) -> tuple[DispatchRemission, list[str]]:
-        self._validate_not_future(obj_in.date)
+        self._validate_date_window(obj_in.date)
+        self._require_unique_number(db, organization_id, obj_in.number, None)
         data = obj_in.model_dump(exclude={"lines", "sale_id"})
         self._validate_header(db, data, organization_id)
         if obj_in.driver_id is not None:
@@ -592,7 +596,6 @@ class DispatchRemissionService:
         if obj_in.sale_id is not None:
             # Una remision nueva no tiene tercero propio: nunca escribe en la venta.
             warnings += self._link_sale(db, remission, obj_in.sale_id, organization_id, user_id, False)
-        warnings += self._duplicate_warning(db, organization_id, remission.number, remission.id)
         self._commit(db)
         return self.get(db, remission.id, organization_id), warnings
 
@@ -608,18 +611,18 @@ class DispatchRemissionService:
         if "lines" in obj_in.model_fields_set and obj_in.lines is None:
             raise _err("La remision necesita al menos un renglon")
         if "date" in fields:
-            self._validate_not_future(obj_in.date)
+            self._validate_date_window(obj_in.date)
         self._validate_header(db, fields, organization_id, current=remission)
 
-        number_changed = "number" in fields and fields["number"] != remission.number
+        # El numero solo se revisa si se escribe o cambia: una remision con un numero ya repetido
+        # (el 6815 de Costa) se sigue editando en todo lo demas.
+        if "number" in fields and fields["number"] != remission.number:
+            self._require_unique_number(db, organization_id, fields["number"], remission.id)
         for key, value in fields.items():
             setattr(remission, key, value)
         if obj_in.lines is not None:
             self._replace_lines(db, remission, obj_in.lines, organization_id)
-        warnings = (
-            self._duplicate_warning(db, organization_id, remission.number, remission.id)
-            if number_changed else []
-        )
+        warnings: list[str] = []
         self._commit(db)
         return self.get(db, remission.id, organization_id), warnings
 
@@ -1494,11 +1497,9 @@ class DispatchRemissionService:
         if line_conditions:
             # EXISTS y no join: el renglon se vuelve a filtrar abajo, una remision no se repite.
             filters.append(exists().where(DispatchRemissionLine.remission_id == DispatchRemission.id, *line_conditions))
-        order = [DispatchRemission.date.desc()] + remission_order(
-            DispatchRemission.number, desc=True,
-            tiebreak=[DispatchRemission.created_at.desc(), DispatchRemission.id],
-        )
-        remissions = db.execute(self._query(organization_id).where(*filters).order_by(*order)).scalars().all()
+        remissions = db.execute(
+            self._query(organization_id).where(*filters).order_by(*self._consecutive_order())
+        ).scalars().all()
 
         rows = []
         for remission in remissions:
@@ -1726,9 +1727,14 @@ class DispatchRemissionService:
                 status.HTTP_409_CONFLICT,
             )
 
-    def _validate_not_future(self, value: datetime) -> None:
-        if value.date() > business_today():
-            raise _err("La fecha no puede ser futura")
+    def _validate_date_window(self, value: datetime) -> None:
+        """Hasta MAX_FUTURE_DAYS dias despues de hoy (reloj de negocio, #91); el pasado queda libre."""
+        latest = business_today() + timedelta(days=MAX_FUTURE_DAYS)
+        if value.date() > latest:
+            raise _err(
+                f"La fecha no puede pasar de {MAX_FUTURE_DAYS} días desde hoy "
+                f"(máximo {latest.strftime('%d/%m/%Y')})"
+            )
 
     def _validate_header(
         self, db: Session, data: dict, organization_id: UUID, current: Optional[DispatchRemission] = None
@@ -1775,25 +1781,46 @@ class DispatchRemissionService:
         remission.lines = new_rows
         db.flush()
 
-    def _duplicate_warning(
-        self, db: Session, organization_id: UUID, number: str, remission_id: UUID
-    ) -> list[str]:
-        """El numero repetido AVISA, no se rechaza. Las anuladas no cuentan."""
-        other = db.execute(
-            select(DispatchRemission).where(
-                DispatchRemission.organization_id == organization_id,
-                DispatchRemission.status != "anulada",
-                DispatchRemission.id != remission_id,
-                remission_key(DispatchRemission.number).llave
-                == remission_key(literal(number, String)).llave,
-            ).order_by(DispatchRemission.date.desc()).limit(1)
-        ).scalars().first()
+    def _require_unique_number(
+        self, db: Session, organization_id: UUID, number: str, remission_id: Optional[UUID]
+    ) -> None:
+        """El numero no se repite en la organizacion, ni contra las anuladas.
+
+        «Mismo numero» es `remission_key` (la definicion unica del talonario: «0012» = «12»,
+        el texto sin distinguir mayusculas); el tipo de documento no entra. Primero se toma el
+        lock de numeracion y despues se comprueba: dos escrituras simultaneas se esperan y la
+        segunda ve la fila de la primera. Solo se llama al crear o al cambiar el numero.
+        """
+        lock_sequence(db, organization_id, NUMBER_LOCK)
+        query = select(DispatchRemission).where(
+            DispatchRemission.organization_id == organization_id,
+            remission_key(DispatchRemission.number).llave == remission_key(literal(number, String)).llave,
+        )
+        if remission_id is not None:
+            query = query.where(DispatchRemission.id != remission_id)
+        other = db.execute(query.order_by(DispatchRemission.date.desc()).limit(1)).scalars().first()
         if other is None:
-            return []
-        return [
-            f"El numero {number} ya lo tiene otra remision ({_label(other)} del "
-            f"{other.date.strftime('%d/%m/%Y')})."
-        ]
+            return
+        message = f"El número {number} ya lo tiene la remisión {_label(other)} del {other.date.strftime('%d/%m/%Y')}"
+        if other.status == "anulada":
+            message += " (anulada). Un número anulado no se reutiliza: use otro número."
+        else:
+            message += "."
+        raise _err(message, status.HTTP_409_CONFLICT)
+
+    @staticmethod
+    def _consecutive_order() -> list:
+        """Orden de la lista y de Seguimiento: el consecutivo manda, la fecha desempata.
+
+        `remission_order` es la definicion unica del orden de remisiones (#117: numericas por
+        valor, texto antes que numericas en descendente, vacias al final). Con la misma llave
+        repetida (el 6815) gana la de fecha mas reciente; `created_at` e `id` cierran el orden
+        para que la paginacion no repita filas.
+        """
+        return remission_order(
+            DispatchRemission.number, desc=True,
+            tiebreak=[DispatchRemission.date.desc(), DispatchRemission.created_at.desc(), DispatchRemission.id],
+        )
 
     def _commit(self, db: Session) -> None:
         try:

@@ -354,16 +354,16 @@ class TestDocumento:
         again = client.post(f"{URL}/{rid}/annul", headers=org_headers, json={"reason": "otra vez"})
         assert again.status_code == 400
 
-    def test_numero_repetido_avisa_en_la_respuesta(self, client, org_headers, dest, mat):
+    def test_numero_repetido_se_rechaza_tambien_contra_anuladas(self, client, org_headers, dest, mat):
+        """Desde el 18-dic el numero repetido ya no avisa: se rechaza con 409 (viva o anulada).
+        El detalle de la regla vive en `test_dispatch_remissions_consecutivo.py`."""
         first = _create(client, org_headers, dest, mat, number="6744")
         assert first["warnings"] == []
-        second = _create(client, org_headers, dest, mat, number=" 6744 ")
-        assert len(second["warnings"]) == 1
-        assert "6744" in second["warnings"][0]
-        # La anulada no cuenta.
-        for rid in (first["id"], second["id"]):
-            client.post(f"{URL}/{rid}/annul", headers=org_headers, json={"reason": "prueba"})
-        assert _create(client, org_headers, dest, mat, number="6744")["warnings"] == []
+        again = _create(client, org_headers, dest, mat, number=" 6744 ", expect=409)
+        assert "6744" in again["detail"]
+        client.post(f"{URL}/{first['id']}/annul", headers=org_headers, json={"reason": "prueba"})
+        annulled = _create(client, org_headers, dest, mat, number="6744", expect=409)
+        assert "anulada" in annulled["detail"]
 
     def test_proximo_numero(self, client, org_headers, dest, mat):
         r = client.get(f"{URL}/next-number", headers=org_headers)
@@ -411,7 +411,7 @@ class TestValidaciones:
     def test_encabezado_invalido(self, client, org_headers, dest, mat, sidoc):
         _create(client, org_headers, dest, mat, expect=422, lines=[])
         _create(client, org_headers, dest, mat, expect=422, number="   ")
-        _create(client, org_headers, dest, mat, expect=422, date=str(business_today() + timedelta(days=1)))
+        _create(client, org_headers, dest, mat, expect=422, date=str(business_today() + timedelta(days=31)))
         # El tercero y el estado «anulada» no entran por aqui.
         _create(client, org_headers, dest, mat, expect=422, third_party_id=str(sidoc.id))
         _create(client, org_headers, dest, mat, expect=422, status="anulada")
@@ -673,8 +673,8 @@ class TestAmarre:
 # ---------------------------------------------------------------- pasa mano ---
 
 class TestPasaMano:
-    def _shared(self, client, org_headers, dest, mat, supplier):
-        return _create(client, org_headers, dest, mat, lines=[
+    def _shared(self, client, org_headers, dest, mat, supplier, number="6744"):
+        return _create(client, org_headers, dest, mat, number=number, lines=[
             _line(mat, dispatched_kg="7170", received_kg="7170"),
             _line(mat, "proveedor", supplier, dispatched_kg="24120", received_kg="23380")])["id"]
 
@@ -883,7 +883,8 @@ class TestAmarrarPasaMano:
         self, client, org_headers, dest, mat, sidoc, osleido, db_session, test_organization,
     ):
         for liquidate in (False, True):
-            rid = self._shared(client, org_headers, dest, mat, osleido)
+            # El numero ya no se puede repetir (ni contra anuladas): una remision por vuelta.
+            rid = self._shared(client, org_headers, dest, mat, osleido, number=f"6744-{int(liquidate)}")
             made = _own_double_entry(client, org_headers, osleido, sidoc, mat, auto_liquidate=liquidate)
             before = _footprint(db_session, test_organization.id), _de_get(client, org_headers, made["id"])
             r = _link(client, org_headers, rid, made["id"])

@@ -9,6 +9,8 @@ import { entitySearchScore } from "@/utils/searchMatch";
 interface EntityOption {
   id: string;
   label: string;
+  /** Opt-in: la opción se pinta en gris con «· inactivo». Es solo visual: el texto que se busca sigue siendo `label`. */
+  inactive?: boolean;
 }
 
 interface EntitySelectProps {
@@ -38,7 +40,8 @@ export function EntitySelect({
     }
   }, [open]);
 
-  const selectedLabel = options.find((opt) => opt.id === value)?.label;
+  const selectedOption = options.find((opt) => opt.id === value);
+  const selectedLabel = selectedOption?.label;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -51,8 +54,9 @@ export function EntitySelect({
           disabled={disabled || loading}
           className="w-full justify-between font-normal"
         >
-          <span className="truncate" title={selectedLabel}>
+          <span className="truncate" title={selectedOption?.inactive ? `${selectedLabel} · inactivo` : selectedLabel}>
             {loading ? "Cargando..." : selectedLabel || placeholder}
+            {!loading && selectedOption?.inactive && <span className="text-slate-400 whitespace-nowrap"> · inactivo</span>}
           </span>
           <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
         </Button>
@@ -79,7 +83,12 @@ export function EntitySelect({
                   }}
                 >
                   <Check className={cn("mr-2 h-4 w-4", value === opt.id ? "opacity-100" : "opacity-0")} />
-                  {opt.label}
+                  {opt.inactive ? (
+                    <span className="text-slate-500">
+                      {opt.label}
+                      <span className="text-slate-400 whitespace-nowrap"> · inactivo</span>
+                    </span>
+                  ) : opt.label}
                 </CommandItem>
               ))}
             </CommandGroup>

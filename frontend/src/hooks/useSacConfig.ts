@@ -174,6 +174,17 @@ export function useSetKgControl() {
   });
 }
 
+/** Costo de HOY de la referencia del material, para proponerlo en el aumento
+ *  (D7). `enabled` lo pasa quien se gatea por la bandera de la org y por tener
+ *  material elegido: sin eso no sale ni una request (las otras 6 orgs). */
+export function useKgCostReference(materialId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: ["kg-profiles", "cost-reference", materialId],
+    queryFn: () => sacConfigService.getKgCostReference(materialId as string),
+    enabled: enabled && !!materialId,
+  });
+}
+
 export function useUpsertKgProfile() {
   const qc = useQueryClient();
   return useMutation({

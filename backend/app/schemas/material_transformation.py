@@ -91,6 +91,10 @@ class TransformationLineResponse(BaseModel):
     quantity: float
     unit_cost: float
     total_cost: float
+    # Si el costo de la linea salio del promedio vivo de otro material (plan-sac-
+    # costo-referencia v1.1). null en todo lo que existe y en las orgs que no lo usan.
+    cost_reference_material_id: Optional[UUID] = None
+    cost_reference_material_code: Optional[str] = None
 
     model_config = {"from_attributes": True}
 

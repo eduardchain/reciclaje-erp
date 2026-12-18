@@ -229,8 +229,12 @@ export function useCreateTransformation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (data: MaterialTransformationCreate) => inventoryService.createTransformation(data),
-    onSuccess: () => {
+    onSuccess: (t) => {
       toast.success("Transformacion creada exitosamente");
+      // Los avisos del servidor (stock insuficiente, hueco del destino, referencia
+      // de costo que no se uso) llegan en `warnings[]`; antes se descartaban y se
+      // calculaban sin entregarse a nadie (patron de useTransfers/usePurchases).
+      (t?.warnings ?? []).forEach((w) => toast.warning(w, { duration: 8000 }));
       invalidateAfterInventoryChange(qc);
     },
     onError: (error: unknown) => {

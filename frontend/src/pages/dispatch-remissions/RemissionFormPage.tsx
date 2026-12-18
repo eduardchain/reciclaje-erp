@@ -32,6 +32,7 @@ import { buildRoute, ROUTES } from "@/utils/constants";
 import { formatDate, formatWeight, toLocalDateInput } from "@/utils/formatters";
 import { fullSum, lineNetKg, splitReceived } from "@/utils/remissionWeights";
 import {
+  REMISSION_MAX_FUTURE_DAYS,
   REMISSION_STATUS_LABELS,
   VEHICLE_TYPES,
   type LineSource,
@@ -74,6 +75,13 @@ const newLine = (over: Partial<DraftLine> = {}): DraftLine => ({
 
 /** En el formulario 0 es «sin dato». */
 const orNull = (v: number) => (v > 0 ? v : null);
+
+/** Última fecha permitida: hoy + 30 días de CALENDARIO desde la fecha local (nunca sumando milisegundos). */
+function maxRemissionDate(): string {
+  const d = new Date();
+  d.setDate(d.getDate() + REMISSION_MAX_FUTURE_DAYS);
+  return toLocalDateInput(d);
+}
 const weights = (l: DraftLine) => ({
   source: l.source,
   tare_kg: orNull(l.tare_kg),
@@ -355,9 +363,11 @@ export default function RemissionFormPage() {
   const netTotal = fullSum(lines.map((l) => lineNetKg(weights(l))));
   const receivedTotal = fullSum(lines.map((l) => orNull(l.received_kg)));
   const badPair = lines.some((l) => l.tare_kg > 0 && l.gross_kg > 0 && l.gross_kg <= l.tare_kg);
+  const maxDate = maxRemissionDate();
   const canSubmit =
     !!header.number.trim() &&
     !!header.date &&
+    header.date <= maxDate &&
     !!header.destination_id &&
     lines.length > 0 &&
     !badPair &&
@@ -443,7 +453,12 @@ export default function RemissionFormPage() {
           </div>
           <div className="space-y-1">
             <Label>Fecha *</Label>
-            <Input type="date" value={header.date} max={toLocalDateInput()} onChange={(e) => set({ date: e.target.value })} />
+            <Input type="date" value={header.date} max={maxDate} onChange={(e) => set({ date: e.target.value })} />
+            {header.date > maxDate ? (
+              <p className="text-xs text-red-600">La fecha no puede pasar de {REMISSION_MAX_FUTURE_DAYS} días desde hoy (máximo {formatDate(maxDate)}).</p>
+            ) : header.date > toLocalDateInput() ? (
+              <p className="text-xs text-muted-foreground">Fecha posterior a hoy (máximo {REMISSION_MAX_FUTURE_DAYS} días).</p>
+            ) : null}
           </div>
           <div className="space-y-1">
             <Label>Estado</Label>
