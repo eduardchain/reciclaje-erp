@@ -186,7 +186,23 @@ export interface MaterialKgProfileResponse {
    *  consecutivo (estibas, tubulares, electrolito a $0). Solo lectura aca: se
    *  escribe por `setKgControl`, nunca por el upsert (#103 D4). */
   control_only: boolean;
+  /** Costo de referencia (plan-sac-costo-referencia): el material cuyo costo
+   *  promedio VIVO toma este material al entrar a una transformacion. Solo
+   *  lectura aca: se escribe por `setKgCostReference`, nunca por el upsert. */
+  cost_reference_material_id?: string | null;
+  cost_reference_material_code?: string | null;
+  cost_reference_material_name?: string | null;
+  cost_reference_material_is_active?: boolean | null;
   created_at: string;
+}
+
+/** Sugerencia de costo para el aumento de inventario: el costo de HOY de la
+ *  referencia. `reference` es null sin referencia; con referencia no usable,
+ *  `cost` es null y `reason` dice por que. */
+export interface CostReferenceSuggestion {
+  reference: { id: string; code: string; name: string } | null;
+  cost: number | null;
+  reason: string | null;
 }
 
 export interface MaterialKgProfileUpsert {

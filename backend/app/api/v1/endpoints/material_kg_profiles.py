@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_org_flag, require_permission
 from app.schemas.material_kg_profile import (
+    CostReferenceSuggestion,
+    CostReferenceUpdate,
     MaterialControlUpdate,
     MaterialFormOrderUpdate,
     MaterialKgProfileListResponse,
@@ -72,6 +74,41 @@ def set_material_control(
         organization_id=org_context["organization_id"],
         obj_in=control_in,
         user_id=org_context["user_id"],
+    )
+
+
+@router.put("/{material_id}/cost-reference", response_model=MaterialKgProfileResponse)
+def set_material_cost_reference(
+    material_id: UUID,
+    reference_in: CostReferenceUpdate,
+    org_context: dict = Depends(require_permission("materials.edit")),
+    db: Session = Depends(get_db),
+):
+    """Fija o quita el material cuyo costo promedio vivo toma este material al
+    entrar a una transformacion (plan-sac-costo-referencia). La referencia NO
+    viaja por el upsert del perfil (#103 D4). Fuera de `SCOPED_ENDPOINTS`: un
+    usuario con alcance de recolector recibe 403."""
+    return material_kg_profile_service.set_cost_reference(
+        db,
+        material_id=material_id,
+        organization_id=org_context["organization_id"],
+        obj_in=reference_in,
+        user_id=org_context["user_id"],
+    )
+
+
+@router.get("/{material_id}/cost-reference", response_model=CostReferenceSuggestion)
+def get_material_cost_reference(
+    material_id: UUID,
+    org_context: dict = Depends(require_permission("inventory.adjust")),
+    db: Session = Depends(get_db),
+):
+    """Costo de HOY de la referencia del material, para que la pantalla del
+    aumento lo proponga. Permiso `inventory.adjust`: es el unico consumidor."""
+    return material_kg_profile_service.cost_reference_suggestion(
+        db,
+        material_id=material_id,
+        organization_id=org_context["organization_id"],
     )
 
 

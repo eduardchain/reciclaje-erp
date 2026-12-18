@@ -207,6 +207,8 @@ export default function FormulasPage() {
   const [leadProduct, setLeadProduct] = useState<LeadProduct>("none");
   const [kgPerUnit, setKgPerUnit] = useState("");
   const [batteryRef, setBatteryRef] = useState<string>("none");
+  // Costo de referencia (plan-sac-costo-referencia): "none" = sin referencia
+  const [costReferenceId, setCostReferenceId] = useState<string>("none");
   const [leadPct, setLeadPct] = useState("");
   // plan-sac-factor-willard D7: nombre del factor por defecto y alternativas
   const [factorLabel, setFactorLabel] = useState("");
@@ -235,6 +237,7 @@ export default function FormulasPage() {
     setAlsoCompra(false);
     setKgPerUnit("");
     setBatteryRef("none");
+    setCostReferenceId("none");
     setLeadPct("");
     setFactorLabel("");
     setAltDrafts([]);
@@ -254,6 +257,7 @@ export default function FormulasPage() {
     setClassification(cls === "unclassified" ? "compra" : cls);
     setAlsoCompra(isWillardClass(cls) ? (row.profile?.compra_regular ?? false) : false);
     setLeadProduct(row.profile?.lead_product ?? "none");
+    setCostReferenceId(row.profile?.cost_reference_material_id ?? "none");
     const f = row.formula;
     setFactorLabel("");
     setAltDrafts([]);
@@ -278,6 +282,39 @@ export default function FormulasPage() {
     setNotes("");
     setDialogOpen(true);
   };
+
+  // Costo de referencia: candidatos para el material del diálogo. Mismo criterio
+  // que el servidor (D3): activos, de la misma unidad, distintos del propio, no
+  // de control y sin referencia propia (un solo nivel). El valor actual siempre
+  // se ofrece, aunque ya no cumpla, para que se vea y se pueda quitar.
+  const referenceCandidates = useMemo(() => {
+    const own = editRow?.material.id;
+    const profiles = new Map(
+      (profilesData?.items ?? []).map((p) => [p.material_id, p] as const)
+    );
+    return (materialsData?.items ?? [])
+      .filter((m) => {
+        if (m.id === own) return false;
+        if (m.id === costReferenceId) return true;
+        if (!m.is_active) return false;
+        if ((m.default_unit ?? "kg").trim().toLowerCase() !== unit) return false;
+        const p = profiles.get(m.id);
+        if (p?.control_only) return false;
+        if (p?.cost_reference_material_id) return false;
+        return true;
+      })
+      .sort((a, b) => a.code.localeCompare(b.code));
+  }, [materialsData, profilesData, editRow, unit, costReferenceId]);
+
+  // Materiales que toman el costo de ESTE (un solo nivel: no puede tener referencia)
+  const usedAsReferenceBy = useMemo(() => {
+    const own = editRow?.material.id;
+    if (!own) return [] as string[];
+    return (profilesData?.items ?? [])
+      .filter((p) => p.cost_reference_material_id === own)
+      .map((p) => p.material_code ?? "")
+      .filter(Boolean);
+  }, [profilesData, editRow]);
 
   // Parámetros del factor (solo Willard); null = inválidos/incompletos
   const parameters = useMemo((): Record<string, unknown> | null => {
@@ -422,8 +459,28 @@ export default function FormulasPage() {
         }
       }
 
+      // Costo de referencia: endpoint propio (el upsert no la conoce, #103 D4).
+      // Un material de control no puede llevarla: se quita ANTES de marcarlo.
+      const prevReference = prevProfile?.cost_reference_material_id ?? null;
+      const wantedReference = effControlOnly || costReferenceId === "none" ? null : costReferenceId;
+      const setReference = async (value: string | null): Promise<boolean> => {
+        try {
+          await sacConfigService.setKgCostReference(materialId, value);
+          return true;
+        } catch (e) {
+          toast.error(
+            getApiErrorMessage(e, "Fallo la referencia de costo") +
+              " — el material quedó guardado; corríjala desde Editar"
+          );
+          return false;
+        }
+      };
+      if (prevReference && wantedReference === null && !(await setReference(null))) return;
+
       // Marcar DESPUÉS: la clasificación ya quedó sin Willard ni plomo
       if (!prevControl && effControlOnly && !(await setControl(true))) return;
+
+      if (wantedReference !== null && wantedReference !== prevReference && !(await setReference(wantedReference))) return;
 
       if (factorChanged() && parameters) {
         try {
@@ -545,6 +602,12 @@ export default function FormulasPage() {
                 <TableRow key={row.material.id}>
                   <TableCell className="font-medium">
                     {row.material.code} - {row.material.name}
+                    {row.profile?.cost_reference_material_code && (
+                      <span className="block text-xs font-normal text-slate-500" data-testid="cost-reference-note">
+                        costo = {row.profile.cost_reference_material_code}
+                        {row.profile.cost_reference_material_is_active === false ? " (inactivo)" : ""}
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell className="text-slate-600">{row.material.default_unit ?? "kg"}</TableCell>
                   <TableCell className="text-slate-600">{row.material.category_name ?? "—"}</TableCell>
@@ -710,6 +773,39 @@ export default function FormulasPage() {
                 El crudo se entrega en las tres modalidades; el puro normalmente se vende.
               </p>
             </div>
+            )}
+
+            {/* Costo de referencia: el material toma el costo promedio VIVO de otro
+                al entrar a una transformación (PLO-RET-F ← PLO-RET). Un material de
+                control no lleva valor, así que no la ofrece. */}
+            {!effControlOnly && (
+              <div>
+                <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  Valorar con el costo promedio de
+                </Label>
+                <Select
+                  value={costReferenceId}
+                  onValueChange={setCostReferenceId}
+                  disabled={usedAsReferenceBy.length > 0}
+                >
+                  <SelectTrigger className="w-full" data-testid="cost-reference-select">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Ninguno (su propio costo promedio)</SelectItem>
+                    {referenceCandidates.map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.code} - {m.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-slate-400 mt-1">
+                  {usedAsReferenceBy.length > 0
+                    ? `${usedAsReferenceBy.join(", ")} toma(n) el costo de este material: quite esa referencia primero (solo se permite un nivel).`
+                    : "En las transformaciones con método costo promedio, este material entra al costo promedio de hoy del material elegido. Vale hacia adelante: no cambia lo ya registrado."}
+                </p>
+              </div>
             )}
 
             {isWillard && (

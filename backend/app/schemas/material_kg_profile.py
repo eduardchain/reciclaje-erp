@@ -1,5 +1,6 @@
 """Schemas de MaterialKgProfile (SAC, CC-005). Upsert 1:1 por material."""
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal, Optional
 from uuid import UUID
 
@@ -46,6 +47,13 @@ class MaterialKgProfileResponse(BaseModel):
     # F3: un material del formato puede desactivarse despues y conserva su
     # renglon. Config lo marca para que el usuario lo pueda quitar.
     material_is_active: Optional[bool] = None
+    # Costo de referencia (solo lectura; se escribe por /{id}/cost-reference, el
+    # upsert no la conoce — #103 D4). Codigo y nombre salen de UN lookup por
+    # lista (cero consultas si ningun perfil tiene referencia).
+    cost_reference_material_id: Optional[UUID] = None
+    cost_reference_material_code: Optional[str] = None
+    cost_reference_material_name: Optional[str] = None
+    cost_reference_material_is_active: Optional[bool] = None
     created_at: datetime
 
 
@@ -69,3 +77,26 @@ class MaterialControlUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     control_only: bool
+
+
+class CostReferenceUpdate(BaseModel):
+    """Fija o quita el material de referencia del costo (plan-sac-costo-referencia
+    D2). Endpoint propio: el upsert del perfil no la conoce. `null` la quita."""
+    model_config = ConfigDict(extra="forbid")
+
+    reference_material_id: Optional[UUID]
+
+
+class CostReferenceMaterial(BaseModel):
+    id: UUID
+    code: str
+    name: str
+
+
+class CostReferenceSuggestion(BaseModel):
+    """Sugerencia de costo para la pantalla del aumento (D7): el costo de HOY de
+    la referencia. `reference` es null si el material no tiene referencia; si la
+    tiene pero no se puede usar, `cost` es null y `reason` dice por que."""
+    reference: Optional[CostReferenceMaterial] = None
+    cost: Optional[Decimal] = None
+    reason: Optional[str] = None

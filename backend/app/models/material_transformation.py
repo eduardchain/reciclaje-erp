@@ -315,6 +315,16 @@ class MaterialTransformationLine(Base, TimestampMixin):
                 "negativo): COGS ya cargado vs costo real de entrada. Entra al P&L.",
     )
 
+    # Plan-sac-costo-referencia v1.1: si el costo de esta linea salio del costo
+    # promedio VIVO de otro material (la «referencia» del perfil kg), cual fue.
+    # NULL = la linea uso su propio promedio (todo lo que existe hoy).
+    cost_reference_material_id: Mapped[Optional[UUID]] = mapped_column(
+        GUID(),
+        ForeignKey("materials.id"),
+        nullable=True,
+        comment="Material cuyo costo promedio vivo uso esta linea (NULL = promedio propio)",
+    )
+
     # --- Relationships ---
     transformation: Mapped["MaterialTransformation"] = relationship(
         "MaterialTransformation",
