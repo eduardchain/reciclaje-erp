@@ -29,6 +29,7 @@ from sqlalchemy import inspect, text
 from app.models.organization import Organization
 from app.utils import advisory_locks as al
 from app.utils.advisory_locks import (
+    LOCK_ONLY,
     RANK,
     SEQUENCES,
     LockOrderError,
@@ -247,7 +248,42 @@ class TestMapa:
                     s.rollback()  # suelta el lock y limpia el orden entre casos
         finally:
             s.close()
-        assert {e[0] for _, e in casos} == set(SEQUENCES), "todo contador tiene su generador"
+        # Las de SOLO LOCK no tienen contador que generar (TestSoloLock): todas las demas, si.
+        assert {e[0] for _, e in casos} == set(SEQUENCES) - LOCK_ONLY, "todo contador tiene su generador"
+
+
+# ---------------------------------------------------------------------------
+# T-N10 — secuencias de SOLO lock (remision de despacho, 18-dic): la guarda no tiene puerta abierta
+# ---------------------------------------------------------------------------
+class TestSoloLock:
+    def test_la_lista_cerrada_y_su_rango(self):
+        """N1/N5 de QA 1: la lista es EXACTAMENTE la de la remision de despacho. Quien amplie
+        `LOCK_ONLY` tumba este test, que lo dice: una guarda con una puerta para «las excepciones»
+        es una guarda mas debil si la lista puede crecer sin que nadie la mire."""
+        assert LOCK_ONLY == frozenset({"dispatch_remission_number"})
+        assert LOCK_ONLY <= set(SEQUENCES), "una secuencia de solo lock fantasma"
+        assert RANK["dispatch_remission_number"] == 17
+        assert RANK["service_invoice_number"] < RANK["dispatch_remission_number"] < RANK["purchase_number"]
+        assert len(set(RANK.values())) == len(RANK)
+
+    def test_next_number_las_rechaza(self):
+        """Sin contador no hay numero que generar: pedirlo es un error nombrado, no un MAX
+        sobre una columna de texto."""
+        for sequence in LOCK_ONLY:
+            with pytest.raises(ValueError, match="solo serializa"):
+                next_number(None, uuid4(), sequence)
+
+    def test_lock_sequence_si_funciona(self, db_session):
+        """La secuencia de solo lock se toma como cualquier otra y respeta el orden canonico."""
+        org = uuid4()
+        s = TestingSessionLocal()
+        try:
+            lock_sequence(s, org, "dispatch_remission_number")
+            with pytest.raises(LockOrderError):
+                lock_sequence(s, org, "service_invoice_number")  # rango 16 < 17 retenido
+        finally:
+            s.rollback()
+            s.close()
 
 
 # ---------------------------------------------------------------------------

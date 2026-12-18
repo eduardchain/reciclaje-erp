@@ -16,6 +16,9 @@ export const LINE_SOURCE_LABELS: Record<LineSource, string> = {
   proveedor: "Proveedor",
 };
 
+/** Una remisión se puede fechar hasta este número de días después de hoy (el servidor aplica la misma cifra). */
+export const REMISSION_MAX_FUTURE_DAYS = 30;
+
 /** Los de la hoja BDATA de Costa. El campo es texto libre en el servidor. */
 export const VEHICLE_TYPES = ["MULA", "SENCILLO", "PATINETA", "AMPLIROLL", "PLANCHA", "DOBLETROQUE"];
 
