@@ -20,6 +20,8 @@ export interface TransferFilters {
   from_warehouse_id?: string;
   to_warehouse_id?: string;
   material_id?: string;
+  // Remision, # de traslado, material o nombre de bodega (origen o destino).
+  search?: string;
   date_from?: string;
   date_to?: string;
   skip?: number;
