@@ -1,9 +1,11 @@
 # Plan — Remisiones de despacho de Costa: fechas futuras hasta 30 días, número que no se repite y lista por consecutivo
 
-Versión 1.1 · 18-dic-2026 · autor: Eco Coder 1 · **nivel: lógica** (cambia reglas del servicio y el orden del contrato de `GET /dispatch-remissions`) · base: `develop` `f153f9c` (rama `coder-1/plan-remisiones-ciclo-chico`)
+Versión 1.1 + adenda 1 · 18-dic-2026 · autor: Eco Coder 1 · **nivel: lógica** (cambia reglas del servicio y el orden del contrato de `GET /dispatch-remissions`) · base: `develop` `f153f9c` (rama `coder-1/plan-remisiones-ciclo-chico`)
 Pedido: Gustavo (Costa), relayado por el Coordinador el 18-dic. Tres cosas del mismo módulo.
 Estado: **solo plan. Daniel autorizó construir apenas QA 1 dé el GO; no se arranca antes de ese OK.**
 Evidencia: `~/sac-evidencia/2026-12-18/coder-1-remisiones-chico/` (`experimento_numero_unico.patch`, `exp_lote1.log`, `exp_lote2.log`, `golden_no_aplica.log`, `dirigidas_lista_previa.log`) y, del Coordinador, `~/sac-evidencia/2026-12-18/costa-numeros-remision/01_numeros.log`.
+
+**Adenda 1 (18-dic, tras el GO de QA 1 a la v1.1, `b530fca`):** cumple C1 y C2 y recoge N1–N3 de su veredicto (`~/sac-evidencia/2026-12-18/qa-1-remisiones-chico/plan_v1_1_veredicto.md`, sha256 `bde03b8a…0022`). Solo §6.3 al final y esta nota. **C1:** en Costa prod los 17 documentos son del tipo «CHA» (`02_tipos.log`); queda decidido y escrito que el número es **único por sí solo** (provisional, el Coordinador lo confirma con Daniel). **C2:** la carrera de `update` con T-N9b1/T-N9b2 y las filas P11b y P11c. Además: la guarda de `LOCK_ONLY` (N1: T-N10 ampliado, P19b y P19c), el cálculo de la fecha del formulario por calendario y E1 contra un oráculo independiente (N2: PF7) y el texto del 409 cuando la otra está anulada (N3: T-N2 ampliado y P21). No cambia ninguna fila ni caso anterior, salvo T-N10 y T-N2, ampliados.
 
 **v1.1 (18-dic):** el Coordinador decidió O1–O4 (§1.3). Delta sobre la v1.0 (`57dffc6`, sha256 `92e81982…a17f`), solo en lo que esas respuestas cambian: **O1 = A** (el lock de #106 con una secuencia de solo lock; deja de ser opcional y se quita el «(opción A)» de T-N9, T-N10, P11 y P19), **O2 = sí** (Seguimiento ordena igual, con `_consecutive_order()` única; se quita el «(si O2 = sí)» de T-O5 y P17), **O3** (medido en Costa: 17 remisiones, 0 con número no numérico; la regla de #117 queda sin cambio y §3 escribe cómo se ordenaría uno si apareciera) y **O4 = la recomendada, provisional** (la remisión futura cuenta en «en camino» desde que se crea y T-F5 lo fija; si Daniel la cambia, va como adenda). No cambia ninguna otra fila de la matriz ni ningún otro caso.
 
@@ -154,6 +156,35 @@ Declarados equivalentes: la comparación `<=`/`<` del tope solo se distingue en 
 | PF4 | la constante del front vale 29 | E1 (+30 se rechaza) |
 | PF5 | el toast del 409 se pierde (mensaje genérico) | E2 |
 | PF6 | la pantalla reordena por fecha en el cliente | E3 |
+
+### 6.3 Adenda 1 (escrita ANTES de construir y de plantar)
+
+**C1 — el tipo de documento (`doc_type`).**
+- *(a) Medición.* Costa prod, GET del Coordinador del 18-dic (`~/sac-evidencia/2026-12-18/costa-numeros-remision/02_tipos.log`): 17 remisiones, **un solo valor, «CHA» (17)**; los números van de 350 a 6824 y el 6815 aparece dos veces (una anulada, una en viaje).
+- *(b) Decisión escrita:* **el número es único por sí solo**; la llave ignora el tipo. Razones: `next_number`, `remission_key` y el aviso de hoy ya lo ignoran; Gustavo habla de **un** consecutivo de talonario. Es **provisional**: el Coordinador se lo confirma a Daniel. No hay cambio de esquema ni se parte el lock (la llave sigue siendo `org:dispatch_remission_number`; el tipo no entra).
+- *Si Daniel elige (tipo, número):* `_require_unique_number` agrega `lower(trim(doc_type))` a la comparación y `update` también revisa cuando cambia el tipo; T-N11 se invierte (201) y se suma T-N11b (el mismo tipo con otra capitalización, «cha» contra «CHA», sigue chocando); P20 se invierte; el lock no cambia. El delta vuelve a QA 1 con su sha.
+- **T-N11** existe una viva «CHA 6744»; crear una «ABC» con el número 6744 → 409 y el mensaje nombra «CHA 6744»; cambiar el número de una remisión «ABC» a 6744 → 409; sin escritura.
+- **P20** la comparación incluye también `doc_type` → T-N11 cae (la «ABC» entra con 201).
+
+**C2 — la carrera de `update` y el lock tomado tarde.** `update` con número cambiado toma el lock igual que `create` (D3) y se prueba igual, con dos sesiones reales.
+- **T-N9b1** A (una sesión) cambia el número de R1 a N con `update` y se queda en `_commit` sin confirmar, ya con el lock tomado, el chequeo hecho y la fila modificada; B intenta **crear** una remisión con N: B queda esperando (`wait_event_type='Lock'`, `wait_event='advisory'` en `pg_stat_activity`, con el sondeo del `_wait_event` de `test_advisory_locks.py`); se libera A y confirma; B sale con 409 y existe **una sola** fila con N.
+- **T-N9b2** igual, pero B **cambia** el número de otra remisión R2 a N (`update` contra `update`).
+- Mecánica común de T-N9, T-N9b1 y T-N9b2: A se detiene con un evento dentro de `_commit` (parche del método en el hilo de A); el hilo principal espera con tope de 10 s a que B aparezca esperando por el lock y, si no aparece, **falla con un mensaje que lo dice** (así quitar el lock da un error legible y no un cuelgue); sesiones propias (`TestingSessionLocal()`), filas con identificadores propios y limpieza en `finally`.
+- **P11b** el lock se toma **después** de comprobar → T-N9, T-N9b1 y T-N9b2 caen (B comprueba «libre», espera y escribe el duplicado: 201 o 200 en vez de 409).
+- **P11c** se quita el lock **solo** en `update` → T-N9b1 y T-N9b2 caen (A no retiene nada, B no espera y escribe el duplicado); T-N9 **no** cae (es el alta, que conserva su lock) y esa es la distinción que P11 no hacía.
+- No se declara ninguna carrera sin prueba: las dos puertas llevan caso.
+
+**N1 — la guarda del lock.** T-N10 se amplía: `LOCK_ONLY` es **un solo `frozenset` literal** en `advisory_locks.py`; el test afirma `LOCK_ONLY <= set(SEQUENCES)` (no hay entradas fantasma), que `next_number` rechaza con `ValueError` que nombra cada secuencia de solo lock, y que `TestMapa` compara contra `set(SEQUENCES) - LOCK_ONLY` (todo lo demás sigue exigiendo su generador).
+- **P19b** se agrega al `LOCK_ONLY` una secuencia que sí tiene generador (`purchase_number`) → cae `TestMapa` y T-N10; además, como `next_number` la rechazaría, cae **de más** toda alta de compra: predicción «al menos estos» (vía compartida).
+- **P19c** se agrega al `LOCK_ONLY` un nombre que no está en `SEQUENCES` → cae T-N10 (el subconjunto).
+
+**N2 — la fecha del formulario.** El `max` se calcula por calendario desde la fecha local (`const d = new Date(); d.setDate(d.getDate() + 30); toLocalDateInput(d)`), nunca sumando milisegundos. E1 compara contra un oráculo **independiente del código de la pantalla**: la fecha máxima sale de SQL (`(now() at time zone 'America/Bogota')::date + 30`) y hoy, 18-dic, da **2027-01-17**: el caso cruza el fin de año por sí solo.
+- **PF7** el `max` se calcula como «hoy + 1 mes» (`setMonth(getMonth() + 1)`) → cae E1 (18-ene ≠ 17-ene).
+- Sumar milisegundos en vez de días de calendario da el mismo resultado en Bogotá (sin horario de verano): equivalente, **no se planta**.
+
+**N3 — el mensaje cuando la otra está anulada.** El 409 de la viva dice «El número N ya lo tiene la remisión CHA N del dd/mm/aaaa.»; el de la anulada agrega «(anulada)» y la regla: «Un número anulado no se reutiliza: use otro número.» Consecuencia de producto, escrita: **una remisión anulada quema su número**; corregir un número equivocado es **editar el número de la remisión viva** (T-N4), no anular y recapturar.
+- **T-N2** se amplía: el mensaje contiene «anulada» y «no se reutiliza»; **T-N1** afirma que el de la viva **no** los contiene.
+- **P21** el mensaje no distingue a la anulada → cae T-N2.
 
 ## 7. Gates, en el orden del flujo con QA
 1. Plan v1.0 → GO de QA 1 → construcción (solo lint y tests nuevos del autor).
