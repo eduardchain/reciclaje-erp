@@ -5,7 +5,7 @@ para admins sin flag. Permisos: inventory.transfer (despacho/anular),
 inventory.transfer_receive (recepcion/resolucion — separacion de funciones,
 base de la politica "utilidad cero JM"), inventory.view (bandeja/detalle).
 """
-from datetime import datetime
+from datetime import date, datetime, time as dt_time, timedelta, timezone as tz
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID
@@ -170,12 +170,29 @@ def list_transfers(
     from_warehouse_id: Optional[UUID] = Query(None),
     to_warehouse_id: Optional[UUID] = Query(None),
     material_id: Optional[UUID] = Query(None),
-    date_from: Optional[datetime] = Query(None),
-    date_to: Optional[datetime] = Query(None),
+    # Busqueda de texto (plan-sac-traslados-busqueda v1.2 D1): remision, numero
+    # de traslado, material y nombre de la bodega de origen o de destino.
+    search: Optional[str] = Query(None, max_length=100),
+    # Fecha de DESPACHO por DIA (D2): `date`, no `datetime`. Los despachos se
+    # guardan a mediodia UTC y un `YYYY-MM-DD` convertido a medianoche dejaba
+    # fuera el ultimo dia del rango (patron de Ventas y Ajustes).
+    date_from: Optional[date] = Query(None),
+    date_to: Optional[date] = Query(None),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     sort: str = Query("newest"),
 ):
+    date_from_dt = (
+        datetime.combine(date_from, dt_time.min, tzinfo=tz.utc) if date_from else None
+    )
+    # Exclusivo: medianoche UTC del dia siguiente al ultimo dia pedido. Con
+    # `date.max` no hay «dia siguiente» (`+ timedelta` desborda, 500): «hasta el
+    # 31-dic-9999» es «sin limite superior» y queda en None (N4 de QA 1).
+    date_to_dt = (
+        datetime.combine(date_to + timedelta(days=1), dt_time.min, tzinfo=tz.utc)
+        if date_to and date_to < date.max
+        else None
+    )
     items, total, pending_count = transfer_service.get_multi(
         db,
         organization_id=org_context["organization_id"],
@@ -184,8 +201,9 @@ def list_transfers(
         from_warehouse_id=from_warehouse_id,
         to_warehouse_id=to_warehouse_id,
         material_id=material_id,
-        date_from=date_from,
-        date_to=date_to,
+        search=search,
+        date_from=date_from_dt,
+        date_to=date_to_dt,
         skip=skip,
         limit=limit,
         sort=sort,

@@ -16,6 +16,7 @@ Gating (E10): el router gatea two_step_transfers_enabled; el par de maquila
 se gatea INLINE con internal_maquila_enabled (get_org_setting).
 """
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -23,7 +24,7 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, text
+from sqlalchemy import String, cast, func, or_, select, text
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.utils.advisory_locks import next_number, lock_sequences
@@ -43,7 +44,7 @@ from app.models.transfer import Transfer, TransferLine
 from app.models.user import User
 from app.models.warehouse import Warehouse
 from app.schemas.inventory_adjustment import DecreaseCreate, IncreaseCreate
-from app.services.remission_book import duplicate_remission_warning
+from app.services.remission_book import duplicate_remission_warning, remission_key
 from app.services.lead_factor import LeadFactorMessages, resolve_lead_factor
 from app.schemas.transfer import (
     TransferDispatchCreate,
@@ -53,6 +54,7 @@ from app.schemas.transfer import (
     TransferResolveRequest,
 )
 from app.utils.org_settings import get_org_setting
+from app.utils.search import exact_number
 from app.utils.dates import business_today, business_today_noon
 
 logger = logging.getLogger(__name__)
@@ -1924,6 +1926,45 @@ class TransferService:
     ) -> Transfer:
         return self._get_or_404(db, transfer_id, organization_id, eager=True)
 
+    @staticmethod
+    def _search_condition(term: str):
+        """Busqueda de la lista (plan-sac-traslados-busqueda v1.2, D1).
+
+        «#N» es ese numero exacto y nada mas (`exact_number`, #163). Cualquier
+        otro texto, sin distinguir mayusculas y con `%` y `_` literales, se
+        busca CONTENIDO en: la remision, el numero de traslado, el codigo o el
+        nombre de algun material de las lineas, y el NOMBRE de la bodega de
+        origen o de la de destino. La bodega de TRANSITO no se busca (un
+        traslado de dos pasos no aparece por el nombre de su transito).
+
+        Material y bodegas van con EXISTS (`any`/`has`), nunca con join: un
+        traslado con dos lineas que coinciden no se duplica ni infla `total`.
+        Las dos bodegas son DOS condiciones del mismo OR (una sola union a
+        `Warehouse` sin alias exigiria que origen y destino fueran la misma).
+        """
+        number = exact_number(term)
+        if number is not None:
+            return Transfer.transfer_number == number
+
+        def has(column):
+            return column.icontains(term, autoescape=True)
+
+        conditions = [
+            has(Transfer.remission_number),
+            has(cast(Transfer.transfer_number, String)),
+            Transfer.lines.any(
+                TransferLine.material.has(or_(has(Material.code), has(Material.name)))
+            ),
+            Transfer.from_warehouse.has(has(Warehouse.name)),
+            Transfer.to_warehouse.has(has(Warehouse.name)),
+        ]
+        # Solo digitos ASCII (nunca `isdigit()`: «²» y «٣» lo pasan y no son
+        # numeros; `Decimal("²")` revienta): la remision se compara tambien por
+        # su llave numerica (#141), asi «0012» encuentra «12», « 12 » y «012».
+        if re.fullmatch(r"[0-9]+", term):
+            conditions.append(remission_key(Transfer.remission_number).numerica == Decimal(term))
+        return or_(*conditions)
+
     def get_multi(
         self,
         db: Session,
@@ -1933,6 +1974,7 @@ class TransferService:
         from_warehouse_id: Optional[UUID] = None,
         to_warehouse_id: Optional[UUID] = None,
         material_id: Optional[UUID] = None,
+        search: Optional[str] = None,
         date_from: Optional[datetime] = None,
         date_to: Optional[datetime] = None,
         skip: int = 0,
@@ -1956,10 +1998,15 @@ class TransferService:
                     )
                 )
             )
+        term = (search or "").strip()
+        if term:
+            filters.append(self._search_condition(term))
+        # `date_from` inclusivo y `date_to` EXCLUSIVO: el endpoint ya convirtio
+        # los dias a medianoche UTC (el ultimo dia entra completo, D2).
         if date_from:
             filters.append(Transfer.dispatch_date >= date_from)
         if date_to:
-            filters.append(Transfer.dispatch_date <= date_to)
+            filters.append(Transfer.dispatch_date < date_to)
 
         total = db.scalar(select(func.count(Transfer.id)).where(*filters)) or 0
         pending_count = db.scalar(
